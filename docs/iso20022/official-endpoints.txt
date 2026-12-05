@@ -1,0 +1,10 @@
+pacs.008.001.08 https://www.iso20022.org/message/14231/download cf048155f70cacd03f1f1dfadf66cba8752be93c249c267351782fd6adb023f7
+pacs.002.001.10 https://www.iso20022.org/message/14061/download d14da6304db5178b1afc7d8ed6cc6073e6e1a143fc79d9ba66d3246d4a654e90
+pacs.004.001.09 https://www.iso20022.org/message/14146/download e2b13023bed19429bd8347ed9e13d31e6dec33fa4a8ef07dd03138d5442826b9
+pacs.028.001.03 https://www.iso20022.org/message/14301/download b683ae636887af4ff9d71e05b95e9a27aa54b96b4cb6d1858adc2e8d23b17499
+camt.056.001.08 https://www.iso20022.org/message/12856/download 16691301a355a7b2429d3da1217f2ae646e4ed207618d00832d170b1e2b39e6d
+camt.053.001.08 https://www.iso20022.org/message/12736/download 338e9cb0c9989b5181802a7b773eece070d6815fc9d6483ac0579117bc24ccba
+head.001.001.02 https://www.iso20022.org/message/19186/download 730d4f342859b57be250b4215973adc36c7e60b0c48f171e1b4b5584dc355247
+camt.052.001.08 https://www.iso20022.org/message/12696/download UNPINNED
+pain.013.001.07 https://www.iso20022.org/message/14636/download UNPINNED
+pain.014.001.07 https://www.iso20022.org/message/14671/download UNPINNED

@@ -1,0 +1,26 @@
+name: ISO 20022 official-source verification
+on:
+  pull_request:
+    paths:
+      - 'docs/iso20022/**'
+      - 'scripts/verify-iso-official.sh'
+      - '.github/workflows/iso-official.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  official-download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Fetch exact official XSDs and compare SHA-256
+        run: bash scripts/verify-iso-official.sh "$RUNNER_TEMP/ipn-official-xsd"
+      - name: Save downloaded XSDs and observed hashes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ipn-official-xsd
+          path: ${{ runner.temp }}/ipn-official-xsd/
+          if-no-files-found: warn
+          retention-days: 14
