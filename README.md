@@ -22,6 +22,7 @@ Start with these docs:
 | `db/migrations/0001_core_schema.sql` | §5, Task 1 | Settlement ledger. Positions with the `prefund = available + reserved` invariant. `transfers` with a database trigger that enforces the state machine. Append-only postings and hash chain that even the table owner can't change. Least-privilege roles. |
 | `db/migrations/0002_ledgers_governance.sql` | §7, §8 | Dual control, KillSwitch audit trail, sponsor sub-accounts, returns, BRIDGE tier, fees ledger, RTGS reconciliation, liquidity alerts, Merkle checkpoints. |
 | `db/migrations/0003_alias_directory.sql` | Task 4 | HMAC-keyed alias index, DICT claims, anti-harvesting counters, shared fraud marks. |
+| `db/migrations/0004_fee_neutrality.sql`, `db/seed/scheme_fees_default.sql` | Fees | Neutral pricing: a published 0.5% default, cheaper negotiated agreements only, and customer pricing left to each bank. |
 | `services/positions_ledger/` | Task 2 | Reserve, settle and release; returns; sub-accounts; liquidity; fee accrual; chain sealer; reconciliation across all books (`ledger.py`, `chain.py`). Also `fees.py`, `rtgs.py`, `liquidity.py`, `checkpoints.py`. |
 | `services/fraud_risk_hub/` | Task 5 | Velocity, 3× baseline, geo-velocity, mule graph, fraud marks, scoring (p99 well under 120 ms), KillSwitch triggers. |
 | `services/alias_directory/` | Task 4 | Phone, email and handle normalisation; masked names; lookup with anti-harvesting limits; portability and ownership claims. |
@@ -29,7 +30,7 @@ Start with these docs:
 | `packages/elepay_crypto/` | Invariant 2 | ML-DSA-65 + ECDSA P-256 hybrid detached JWS, key registry with rotation and revocation. |
 | `packages/elepay_governance/` | §7 | Dual control (four-eyes) and KillSwitch. |
 | `packages/elepay_iso20022/` | Invariant 5 | Hardened XML validator. |
-| `tests/` | Task 7 | 136 tests against a real PostgreSQL 16, no mocks of the database. |
+| `tests/` | Task 7 | 146 tests against a real PostgreSQL 16, no mocks of the database. |
 
 ## How to run
 
@@ -44,7 +45,7 @@ Each test gets a fresh database cloned from a migrated template.
 
 ## Measured results (development sandbox, not production-equivalent)
 
-- **Whole suite:** 136 passed.
+- **Whole suite:** 146 passed.
 - **Mixed concurrent workload:** reserve, settle, receiver rejection, inquiry timeout, dual-control release, partial returns, sponsored participants and fee accrual all run at once. Results: 0 reconciliation discrepancies across all five books, hash chain verified, money conserved, exactly one fee per settlement. Figures are in `docs/LOAD_RESULTS.md`.
 - **Hybrid post-quantum signature verification:** under 10 ms each, which fits the 30 ms ingress budget.
 - **Fraud scoring:** p99 under 120 ms over 20,000 events.
@@ -58,7 +59,8 @@ These numbers are not evidence for the spec's 2,500 TPS / 300 ms targets, which 
 - **Network services.** There is no HTTP/mTLS service yet. Everything here is library modules with tests, so the per-participant gateway processes, queues and network policies are still to build (Invariant 1).
 - **Official ISO 20022 XSDs.** Tests use a small schema labelled TEST ONLY.
 - **Task 3 wiring.** pacs.008 → pacs.002 message handling, the deadline timer, pacs.028/camt.056/pacs.004 endpoints, and the outbox publisher.
-- **Task 6 and Phase 3.** Request to Pay (pain.013/014) and the live GhIPSS bridge adapter. The bridge's ledger side is built.
+- **Task 6.** Request to Pay (pain.013/014).
+- **Phase 3, optional.** The non-member GhIPSS adapter. The switch is self-sufficient without it, and the bridge's ledger side is built.
 - **Shared state for multiple instances.** The fraud hub, replay cache and rate limits each run in a single process.
 - **Infrastructure.** `infra/`, dual-DC replication and fenced failover.
 - **ELEPAY module reuse.** The existing modules from §8 weren't available, so nothing was reused.

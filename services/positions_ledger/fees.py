@@ -1,6 +1,10 @@
 """Fees ledger: schedules (dual-controlled), accrual (done inside settlement/return
 transactions by PositionsLedger), period invoicing, and outstanding balances.
 
+Neutral pricing: one published default per tier (0.5% per credit transfer, billed to the
+sending participant), cheaper negotiated agreements that can never exceed it, and no
+switch fee on end customers: each bank decides whether to absorb or pass on its fee.
+
 Fees never touch instant-settlement positions. Invoices are paid over RTGS and matched by
 RtgsReconciler (FEE_PAYMENT). Entries that arrive after a period closed (e.g. a settlement
 just before midnight committed just after the close) are picked up by the next close.
@@ -20,8 +24,13 @@ from packages.elepay_governance import DualControl
 from .money import parse_amount
 
 FEE_SCHEDULE_CHANGE = "FEE_SCHEDULE_CHANGE"
+FEE_AGREEMENT = "FEE_AGREEMENT"
 BILLING_LOCK_KEY = 0x1E9A0003
 INVOICE_NS = uuid.UUID("6f1d3c52-8a0e-4b8e-9a51-1f4a2b7c9e01")
+
+
+class NotNeutral(ValueError):
+    """A negotiated rate would cost more than the published default in some case."""
 
 
 class FeeBook:
@@ -84,6 +93,87 @@ class FeeBook:
                 created.append({"invoice_id": invoice_id, "participant_id": pid, "currency": ccy,
                                 "total_amount": total, "line_count": len(lines)})
         return created
+
+    # ---------------------------------------------------------------- neutral pricing
+    @staticmethod
+    def _dominated_by_default(cur, participant_id: str, event_type: str, currency: str, terms: dict) -> None:
+        """Raise NotNeutral unless every term is <= the participant's published default.
+        Fee = clamp(fixed + bps*x, min, max) is monotone in each term, so term-by-term
+        dominance proves the agreement is never dearer than the default, for every amount."""
+        cur.execute("""SELECT s.* FROM fee_schedule s JOIN participants p ON p.tier = s.tier
+                       WHERE p.participant_id = %s AND s.event_type = %s AND s.currency = %s
+                         AND s.effective_from <= now() ORDER BY s.effective_from DESC LIMIT 1""",
+                    (participant_id, event_type, currency))
+        d = cur.fetchone()
+        if d is None:
+            raise NotNeutral("no published default for this participant's tier; publish one first")
+        for k in ("fixed_fee", "rate_bps", "min_fee"):
+            if Decimal(terms[k]) > d[k]:
+                raise NotNeutral(f"{k} {terms[k]} is above the published default {d[k]}")
+        if d["max_fee"] is not None and (terms["max_fee"] is None or Decimal(terms["max_fee"]) > d["max_fee"]):
+            raise NotNeutral(f"max_fee must be <= the published cap {d['max_fee']}")
+
+    def request_agreement(self, dc: DualControl, *, participant_id: str, contract_ref: str,
+                          effective_from: datetime, effective_to: Optional[datetime] = None,
+                          event_type: str = "CREDIT_TRANSFER", currency: str = "GHS", fixed_fee="0",
+                          rate_bps="0", min_fee="0", max_fee: Optional[str] = None, requested_by: str) -> uuid.UUID:
+        """A negotiated (cheaper) rate for one participant. Checked for neutrality now and again
+        when executed, since the published default may change in between."""
+        if effective_from.tzinfo is None or (effective_to is not None and effective_to.tzinfo is None):
+            raise ValueError("agreement dates must be timezone-aware")
+        terms = {"event_type": event_type, "currency": currency, "fixed_fee": str(fixed_fee),
+                 "rate_bps": str(rate_bps), "min_fee": str(min_fee),
+                 "max_fee": None if max_fee is None else str(max_fee), "contract_ref": contract_ref,
+                 "effective_from": effective_from.isoformat(),
+                 "effective_to": None if effective_to is None else effective_to.isoformat()}
+        with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            self._dominated_by_default(cur, participant_id, event_type, currency, terms)
+        return dc.request(FEE_AGREEMENT, participant_id, terms, requested_by)
+
+    def execute_agreement(self, request_id: uuid.UUID, participant_id: str) -> uuid.UUID:
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            t = DualControl.consume(cur, request_id, FEE_AGREEMENT, participant_id)
+            self._dominated_by_default(cur, participant_id, t["event_type"], t["currency"], t)
+            aid = uuid.uuid4()
+            cur.execute("""INSERT INTO fee_agreements (agreement_id, participant_id, event_type, currency, fixed_fee,
+                               rate_bps, min_fee, max_fee, effective_from, effective_to, contract_ref, dual_control_request)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (aid, participant_id, t["event_type"], t["currency"], t["fixed_fee"], t["rate_bps"], t["min_fee"],
+                         t["max_fee"], datetime.fromisoformat(t["effective_from"]),
+                         datetime.fromisoformat(t["effective_to"]) if t["effective_to"] else None,
+                         t["contract_ref"], request_id))
+            return aid
+
+    def declare_customer_fee_policy(self, participant_id: str, policy: str, declared_by: str, note: str = "") -> None:
+        """The bank's own choice: ABSORB the scheme fee, PASS_THROUGH to customers, or PARTIAL.
+        The switch never charges end customers; this is recorded for transparency only."""
+        if policy not in ("ABSORB", "PASS_THROUGH", "PARTIAL"):
+            raise ValueError(policy)
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute("""INSERT INTO customer_fee_policy_declarations (participant_id, policy, customer_fee_note, declared_by)
+                            VALUES (%s, %s, %s, %s)""", (participant_id, policy, note[:280], declared_by))
+
+    def rate_card(self, event_type: str = "CREDIT_TRANSFER", currency: str = "GHS") -> list[dict]:
+        """The published default for each tier: the same for every participant of that tier."""
+        with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            return cur.execute("""SELECT DISTINCT ON (tier) tier, fee_code, fixed_fee, rate_bps, min_fee, max_fee, effective_from
+                                  FROM fee_schedule WHERE event_type = %s AND currency = %s AND effective_from <= now()
+                                  ORDER BY tier, effective_from DESC""", (event_type, currency)).fetchall()
+
+    def transparency_report(self, period_start: date, period_end: date) -> list[dict]:
+        """Per participant: volume, what the published rate would have charged, what was charged,
+        the discount, and the participant's declared customer-fee policy."""
+        with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            return cur.execute("""
+                SELECT e.participant_id, e.currency, count(*) AS transactions, SUM(e.base_amount) AS volume,
+                       SUM(COALESCE(e.default_fee, e.fee_amount)) AS at_published_rate, SUM(e.fee_amount) AS charged,
+                       SUM(COALESCE(e.default_fee, e.fee_amount) - e.fee_amount) AS discount,
+                       count(*) FILTER (WHERE e.agreement_id IS NOT NULL) AS discounted_transactions,
+                       (SELECT d.policy FROM customer_fee_policy_declarations d WHERE d.participant_id = e.participant_id
+                        ORDER BY d.declaration_id DESC LIMIT 1) AS customer_fee_policy
+                FROM fee_entries e WHERE e.business_date BETWEEN %s AND %s
+                GROUP BY e.participant_id, e.currency ORDER BY e.participant_id""",
+                               (period_start, period_end)).fetchall()
 
     def outstanding(self, invoice_id: uuid.UUID) -> Decimal:
         with self._pool.connection() as conn:
