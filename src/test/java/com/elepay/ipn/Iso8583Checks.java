@@ -55,6 +55,7 @@ public final class Iso8583Checks {
         var limited=new Iso8583Codec(Iso8583Codec.Bitmap.BINARY,Map.of(48,new Iso8583Codec.Field(Iso8583Codec.Kind.PRINTABLE_ASCII,Iso8583Codec.Length.LLLVAR,100)),36);
         expect(()->limited.encode(new Iso8583Codec.Message("0800",Map.of(48,b("X".repeat(40))))),"frame_too_large");
         check(!v.toString().contains("TEST"),"no field values in diagnostic string");
+        edition2023();
         var random=new Random(8583);
         int valid=0;
         for(int i=0;i<10000;i++){
@@ -71,6 +72,46 @@ public final class Iso8583Checks {
             check(Arrays.equals(encoded,variable.encode(variable.decode(encoded))),"generated round trip");
         }
         System.out.println("PASS: ISO8583 literal ASCII/binary bitmap vectors, echo, length bounds, unsupported fields, defensive copies, 10000 malformed-input probes and 1000 generated round trips; random valid="+valid);
+    }
+    private static void edition2023(){
+        var c=new Iso8583Edition2023(Iso8583Codec.Bitmap.HEX_ASCII);
+        String life="2ABCDEFGHIJKLMNO010000",amount="9362000000001025";
+        var original=new Iso8583Codec.Message("200",Map.of(3,b("400000"),4,b(amount),11,b("000000000001"),
+            21,b(life),32,b("12345")));
+        // Independent bitmap for DE3/4/11/21/32 and exact fixed-field values.
+        byte[] literal=b("2003020080100000000400000"+amount+"000000000001"+life+"0512345");
+        check(Arrays.equals(literal,c.encode(original)),"2023 literal three-position MTI");
+        check(Arrays.equals(literal,c.encode(c.decode(literal))),"2023 canonical decode");
+        check(Iso8583Edition2023.amount(amount).decimal().toPlainString().equals("10.25"),"constructed GHS amount");
+        expect(()->c.encode(new Iso8583Codec.Message("200",Map.of(4,b("9363000000001025")))),"2023_amount");
+        expect(()->c.encode(new Iso8583Codec.Message("200",Map.of(11,b("123456")))),"invalid_field_length");
+        expect(()->c.encode(new Iso8583Codec.Message("0200",original.fields())),"2023_mti");
+        var legacy=new Iso8583Development(Iso8583Codec.Bitmap.HEX_ASCII).codec();
+        expect(()->legacy.encode(original),"invalid_mti");
+        var rev=new Iso8583Codec.Message("420",Map.of(3,b("400000"),4,b("9362000000000500"),
+            11,b("000000000002"),21,b(life),30,b(amount+"9362000000001025"),32,b("12345")));
+        var response=new Iso8583Codec.Message("430",Map.of(11,b("000000000002"),39,b("4000")));
+        check(Iso8583Edition2023.messageMatches(rev,response),"same exchange STAN");
+        check(!Iso8583Edition2023.messageMatches(original,response),"separate exchange STAN");
+        check(Iso8583Edition2023.checkReversalAmount(original,rev).decimal().toPlainString().equals("5.00"),"partial reversal precheck");
+        expect(()->Iso8583Edition2023.checkReversalAmount(rev,rev),"2023_reversal_class");
+        var wrong=new TreeMap<>(rev.fields());wrong.put(21,b("2ABCDEFGHIJKLMNO020000"));
+        expect(()->Iso8583Edition2023.checkReversalAmount(original,new Iso8583Codec.Message("420",wrong)),"2023_lifecycle_mismatch");
+        var a=Iso8583Edition2023.lifecycle(life);var d=Iso8583Edition2023.lifecycle("2ABCDEFGHIJKLMNO020000");
+        check(!Iso8583Edition2023.sameLifecycle(a,d)&&Iso8583Edition2023.sameAuthorizationGroup(a,d),"split presentment matching scope");
+        var missing=new TreeMap<>(rev.fields());missing.remove(30);
+        expect(()->Iso8583Edition2023.checkReversalAmount(original,new Iso8583Codec.Message("420",missing)),"2023_original_amount");
+        var oversized=new TreeMap<>(rev.fields());oversized.put(4,b("9362000000001026"));
+        expect(()->Iso8583Edition2023.checkReversalAmount(original,new Iso8583Codec.Message("420",oversized)),"2023_reversal_amount");
+        expect(()->Iso8583Edition2023.lifecycle("120000623000000100"),"2023_lifecycle");
+        expect(()->c.encode(new Iso8583Codec.Message("200",Map.of(12,b("20260230010101")))),"2023_date");
+        var l4=new Iso8583Codec(Iso8583Codec.Bitmap.BINARY,Map.of(48,new Iso8583Codec.Field(
+            Iso8583Codec.Kind.BINARY,Iso8583Codec.Length.LLLLVAR,9999)),8192,3);
+        byte[] payload=new byte[1234];var m=new Iso8583Codec.Message("800",Map.of(48,payload));
+        byte[] frame=l4.encode(m);check(new String(frame,11,4,StandardCharsets.US_ASCII).equals("1234"),"four digit length");
+        check(Arrays.equals(frame,l4.encode(l4.decode(frame))),"LLLLVAR round trip");
+        expect(()->l4.encode(new Iso8583Codec.Message("800",Map.of(48,new byte[8190]))),"frame_too_large");
+        System.out.println("PASS: 2023 annex-derived MTI, amount, STAN, lifecycle, reversal prechecks and LLLLVAR; legacy profile retained");
     }
     private static byte[] b(String v){return v.getBytes(StandardCharsets.US_ASCII);}
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
