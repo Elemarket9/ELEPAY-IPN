@@ -8,7 +8,7 @@ import pytest
 
 from services.positions_ledger import (DualControlRequired, IdempotencyConflict, IllegalTransition, InvalidAmount,
                                        PositionsLedger, TerminalConflict, reconcile)
-from tests.helpers import fund, position, req
+from tests.helpers import allocate, fund, position, req
 
 
 def settle_flow(ledger, r):
@@ -92,8 +92,9 @@ def test_participant_status_rules(ledger, sql):
     assert ledger.reserve_position(req("GH-BANK-001", "GH-BANK-003")).reason_code == "AG01"
 
 
-def test_sponsored_participant_settles_through_sponsor(ledger, sql):
+def test_sponsored_participant_settles_through_sponsor(ledger, sql, dc):
     fund(ledger, "GH-BANK-001", "1000")
+    allocate(ledger, dc, "GH-EMI-002", "100")
     r = req("GH-EMI-002", "GH-BANK-002", amount="40")
     assert settle_flow(ledger, r).state == "SETTLED_FINAL"
     assert position(sql, "GH-BANK-001")[0] == D("960")

@@ -183,6 +183,69 @@ def reconcile(pool: ConnectionPool, *, system_participant: str = "IPN-SETTLEMENT
             WHERE COALESCE(u.used_amount, 0) <> COALESCE(e.v, 0)""", (list(USAGE_STATES),))
         out += [f"daily usage {r['pid']} {r['d']}: {r['used']} vs {r['expected']}" for r in cur.fetchall()]
 
+        # 4a. Sponsor sub-accounts: balance = movements, reserved = open holds, carve-out fits sponsor.
+        cur.execute("""
+            WITH mv AS (SELECT sponsored_id, currency,
+                               SUM(CASE WHEN movement_type IN ('ALLOCATE', 'TRANSFER_IN', 'RETURN_IN')
+                                        THEN amount ELSE -amount END) AS net
+                        FROM sub_account_movements GROUP BY 1, 2),
+            held AS (SELECT instructing_participant AS pid, currency, SUM(amount) AS v FROM transfers
+                     WHERE state = ANY(%s) AND instructing_participant <> debit_participant GROUP BY 1, 2)
+            SELECT s.sponsored_id, s.available_balance, s.reserved_balance,
+                   COALESCE(mv.net, 0) AS net, COALESCE(held.v, 0) AS held
+            FROM sponsor_sub_accounts s
+            LEFT JOIN mv ON mv.sponsored_id = s.sponsored_id AND mv.currency = s.currency
+            LEFT JOIN held ON held.pid = s.sponsored_id AND held.currency = s.currency
+            WHERE s.available_balance + s.reserved_balance <> COALESCE(mv.net, 0)
+               OR s.reserved_balance <> COALESCE(held.v, 0)""", (list(OPEN_STATES),))
+        out += [f"sub-account {r['sponsored_id']}: balance {r['available_balance'] + r['reserved_balance']} vs "
+                f"movements {r['net']}; reserved {r['reserved_balance']} vs holds {r['held']}" for r in cur.fetchall()]
+        cur.execute("""
+            SELECT p.participant_id, p.available_balance, p.reserved_balance,
+                   SUM(s.available_balance) AS sub_av, SUM(s.reserved_balance) AS sub_res
+            FROM participant_positions p JOIN sponsor_sub_accounts s
+                 ON s.sponsor_id = p.participant_id AND s.currency = p.currency
+            GROUP BY p.participant_id, p.currency, p.available_balance, p.reserved_balance
+            HAVING SUM(s.available_balance) > p.available_balance OR SUM(s.reserved_balance) > p.reserved_balance""")
+        out += [f"sponsor {r['participant_id']}: carve-outs ({r['sub_av']}/{r['sub_res']}) exceed position "
+                f"({r['available_balance']}/{r['reserved_balance']})" for r in cur.fetchall()]
+
+        # 4b. Returns <-> RETURN postings, and never more than the original.
+        cur.execute("""
+            SELECT r.return_id AS id, 'return without matching posting' AS issue
+            FROM transfer_returns r LEFT JOIN ledger_postings p ON p.transfer_id = r.return_id AND p.posting_type = 'RETURN'
+            WHERE p.posting_seq IS NULL OR p.amount <> r.amount OR p.debit_participant <> r.debit_participant
+               OR p.credit_participant <> r.credit_participant
+            UNION ALL
+            SELECT p.transfer_id, 'RETURN posting without return record'
+            FROM ledger_postings p LEFT JOIN transfer_returns r ON r.return_id = p.transfer_id
+            WHERE p.posting_type = 'RETURN' AND r.return_id IS NULL
+            UNION ALL
+            SELECT t.transfer_id, 'returns exceed original amount'
+            FROM transfers t JOIN transfer_returns r ON r.original_transfer_id = t.transfer_id
+            GROUP BY t.transfer_id, t.amount HAVING SUM(r.amount) > t.amount""")
+        out += [f"return {r['id']}: {r['issue']}" for r in cur.fetchall()]
+
+        # 4c. Fee invoices equal their lines.
+        cur.execute("""
+            SELECT i.invoice_id FROM fee_invoices i
+            LEFT JOIN fee_invoice_lines l ON l.invoice_id = i.invoice_id
+            LEFT JOIN fee_entries e ON e.fee_entry_id = l.fee_entry_id
+            GROUP BY i.invoice_id, i.total_amount, i.line_count
+            HAVING COALESCE(SUM(e.fee_amount), 0) <> i.total_amount OR count(e.fee_entry_id) <> i.line_count""")
+        out += [f"invoice {r['invoice_id']}: total or line count does not match its lines" for r in cur.fetchall()]
+
+        # 4d. RTGS matches agree with the statement line they claim.
+        cur.execute("""
+            SELECT m.line_id FROM rtgs_matches m
+            JOIN rtgs_statement_lines s ON s.line_id = m.line_id
+            LEFT JOIN ledger_postings p ON p.posting_seq = m.posting_seq
+            WHERE m.match_type <> 'FEE_PAYMENT' AND (
+                  p.amount <> s.amount OR p.currency <> s.currency OR p.posting_type <> m.match_type
+               OR (m.match_type = 'LIQUIDITY_TOPUP' AND (s.direction <> 'CREDIT' OR p.credit_participant <> s.counterparty))
+               OR (m.match_type = 'LIQUIDITY_SWEEP' AND (s.direction <> 'DEBIT' OR p.debit_participant <> s.counterparty)))""")
+        out += [f"RTGS line {r['line_id']}: match disagrees with statement" for r in cur.fetchall()]
+
         # 4. Double-entry closure: system account mirrors the sum of all participant prefunding.
         cur.execute("""SELECT currency,
                               SUM(CASE WHEN credit_participant = %(s)s THEN amount ELSE 0 END)

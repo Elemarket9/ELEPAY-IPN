@@ -48,9 +48,11 @@ INSERT INTO participants (participant_id, tier, sponsor_id, status, per_tx_limit
  ('GH-BANK-002',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-b',   'https://b/jwks'),
  ('GH-BANK-003',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-c',   'https://c/jwks'),
  ('GH-EMI-002',    'SPONSORED','GH-BANK-001','ACTIVE', 5000,     20000,      'fp-e',   'https://e/jwks'),
- ('GH-PISP-009',   'OVERLAY',  NULL,         'ACTIVE', 5000,     20000,      'fp-o',   'https://o/jwks');
+ ('GH-PISP-009',   'OVERLAY',  NULL,         'ACTIVE', 5000,     20000,      'fp-o',   'https://o/jwks'),
+ ('GH-GHIPSS-BR',  'BRIDGE',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-g',   'internal:');
 INSERT INTO participant_positions (participant_id, prefund_balance, available_balance, reserved_balance) VALUES
- ('GH-BANK-001', 0, 0, 0), ('GH-BANK-002', 0, 0, 0), ('GH-BANK-003', 0, 0, 0);
+ ('GH-BANK-001', 0, 0, 0), ('GH-BANK-002', 0, 0, 0), ('GH-BANK-003', 0, 0, 0), ('GH-GHIPSS-BR', 0, 0, 0);
+INSERT INTO sponsor_sub_accounts (sponsored_id, sponsor_id) VALUES ('GH-EMI-002', 'GH-BANK-001');
 """
 
 
@@ -81,6 +83,12 @@ def ledger(pool):
 @pytest.fixture
 def sealer(pool):
     return ChainSealer(pool)
+
+
+@pytest.fixture
+def dc(pool):
+    from packages.elepay_governance import DualControl
+    return DualControl(pool)
 
 
 @pytest.fixture

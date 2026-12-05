@@ -25,7 +25,9 @@ Sequence values are handed out before commit, so transaction 7 can commit after 
 ### R4: `REVOKE UPDATE, DELETE ... FROM PUBLIC` doesn't make the ledger immutable (High)
 The REVOKE doesn't bind the table owner or a superuser, and it says nothing about `TRUNCATE`.
 **Resolved:** Row and statement triggers reject UPDATE, DELETE and TRUNCATE on `ledger_postings` and `ledger_chain`, and DELETE and TRUNCATE on `transfers`, including for the owner. Separate roles (`ipn_owner`, `ipn_clearing`, `ipn_sealer`, `ipn_readonly`) give least privilege. Tests: `test_append_only_even_for_superuser`.
-**Residual risk:** A superuser can still disable the triggers. The hash chain detects edits, deletions and reordering in the middle of the chain. It cannot detect someone cutting off the newest entries. **Open:** periodically anchor the chain head (`chain_seq`, `entry_hash`) outside the cluster, for example in WORM storage or a regulator feed, and alert if the head ever moves backwards.
+**Residual risk:** A superuser can still disable the triggers. The hash chain detects edits, deletions and reordering in the middle of the chain, but not someone cutting off the newest entries.
+**Resolved in code:** `checkpoints.py` produces signed, hash-chained RFC 6962 Merkle checkpoints. `verify_checkpoints` compares them against exported anchors and detects truncation (test: `test_checkpoints_sign_prove_and_detect_truncation`).
+**Open:** decide where anchors are stored outside the cluster (WORM bucket, regulator feed) and how often.
 
 ### R5: Position balances can drift apart (High)
 §5 keeps `prefund_balance`, `available_balance` and `reserved_balance` with no relationship enforced between them.
@@ -61,7 +63,8 @@ Prefunded positions mean every reservation for one sender locks that sender's po
 
 ### R10: The post-quantum hybrid JWS algorithm isn't specified (High)
 JOSE identifiers for post-quantum and hybrid signatures (ML-DSA, composite) are still drafts in late 2026. Saying "PQ hybrid JWS" without pinned algorithms and versions can't be tested for interoperability.
-**Open:** Pin the exact composite scheme (for example ML-DSA-65 with ECDSA P-256), the `alg` identifiers, the key encoding and the draft version in the participant rulebook. `auth.py` takes a `SignatureVerifier` interface. **No production verifier is included**, because the real one is ELEPAY's `elepay-crypto` package, which isn't in this repository. Tests use a clearly labelled HMAC test double.
+**Resolved in code:** `packages/elepay_crypto` implements a composite ML-DSA-65 (FIPS 204) **and** ECDSA P-256 detached JWS using OpenSSL 3.5 through `cryptography`. Both signatures must verify, there is no algorithm negotiation, and the key registry supports rotation and revocation. The gateway test runs end to end with real signatures.
+**Open:** the `alg` value `ELEPAY-MLDSA65-ES256-v1` is a private identifier. Replace it with the final IETF composite identifier in the rulebook. Signing keys must move into the HSM.
 
 ### R11: The timestamp window alone allows replays (Medium)
 A 30-second skew window lets the same signed request be replayed within those 30 seconds.
@@ -87,4 +90,19 @@ Blocking DTDs, XXE and XInclude isn't enough on its own. A UTF-16 payload can hi
 | Q6 | Daily-limit day boundary and which participant it applies to. | **Resolved for now:** business day in Africa/Accra, applied to the instructing participant, given back on release or rejection. Confirm. |
 | Q7 | Status rules: what QUARANTINED / THROTTLED allow. | **Resolved per §7:** QUARANTINED and SUSPENDED block new outbound transfers. QUARANTINED can still receive. Transfers already in flight still settle. THROTTLED is rate-limited at the gateway, not in the ledger. |
 | Q8 | §3 says "Synchronous dual-DC commit" in the reserve budget (<80 ms), but the inter-DC RTT threshold is 150 ms. | **Open.** At 150 ms RTT, one synchronous commit already exceeds the 80 ms budget. Either the budget assumes RTT well below 80 ms (state that) or the stage budget needs revising. |
-| Q9 | Topping up liquidity: the spec has no flow for crediting prefunding. | **Partly resolved:** `apply_liquidity_topup`/`sweep` post against a SYSTEM mirror of the BoG settlement account, idempotent on the RTGS reference. **Open:** wire them to RTGS confirmation and DualControl. |
+| Q9 | Topping up liquidity: the spec has no flow for crediting prefunding. | **Resolved:** `RtgsReconciler`. A BoG statement credit line goes through a dual-control request, and the top-up posting and its match are written in one transaction. Sweeps are matched when the debit line arrives. Unmatched items are reported as breaks. |
+
+## Policy choices made in the ledger and algorithm expansion (confirm or change)
+
+| # | Choice | Where |
+|---|---|---|
+| P1 | Sponsored participants must have a sub-account. A sponsor can only spend `available − Σ carve-outs`. Allocations need dual control. | `ledger.py` |
+| P2 | Returns are allowed while the returning participant is QUARANTINED, because they're remediation. They're blocked when SUSPENDED. | `CAN_RETURN` |
+| P3 | Fees are charged to the instructing participant (the sender for transfers, the returner for returns), on settlement only. Rejected and released transfers carry no fee. | `_accrue_fee` |
+| P4 | Fee rounding: banker's rounding to 4 dp. Late entries roll into the next invoice period. | `compute_fee`, `fees.py` |
+| P5 | Liquidity alert at 75% utilisation of an agreed reference balance, cleared below 70%. | `liquidity.py` |
+| P6 | Fraud: block at score ≥ 700, review at ≥ 400. Mule fan-out alone blocks. Weights are first guesses to calibrate on real data. | `fraud_risk_hub` |
+| P7 | Aliases: OTP must be ≤ 15 min old. At most 5 aliases per personal account and 20 per merchant account. Handles only for KYB merchants. Claim resolution period 7 days. | `alias_directory` |
+| P8 | Alias lookups: 50/s with a burst of 200 per participant, and 100 per payer per day (misses count). | `alias_directory` |
+| P9 | Fraud marks expire after 90 days and propagate to every settling participant through the outbox. | `mark_fraud` |
+| P10 | The GhIPSS bridge is a `BRIDGE` participant with its own position (the suspense book), settled to GhIPSS by matched sweeps. | `bridge_exposure` |

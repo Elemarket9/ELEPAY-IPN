@@ -14,7 +14,8 @@ from datetime import timedelta
 from decimal import Decimal as D
 
 from services.positions_ledger import PositionsLedger, TerminalConflict, reconcile, verify_hash_chain
-from tests.helpers import fund, position, req
+from services.positions_ledger.ledger import ReturnRequest
+from tests.helpers import allocate, fund, position, req
 
 BANKS = ["GH-BANK-001", "GH-BANK-002", "GH-BANK-003"]
 
@@ -62,13 +63,17 @@ def test_racing_accept_and_reject_yield_one_outcome(pool, sql):
     assert reconcile(pool) == []
 
 
-def test_mixed_workload_reconciles_and_chain_verifies(pool, sealer, sql):
+def test_mixed_workload_reconciles_and_chain_verifies(pool, sealer, sql, dc):
     n = int(os.environ.get("IPN_LOAD_TRANSFERS", "20000"))
     threads = int(os.environ.get("IPN_LOAD_THREADS", "32"))
     lg = PositionsLedger(pool, response_deadline=timedelta(0))
     for b in BANKS:
         fund(lg, b, "5000000")
-    sql.execute("UPDATE participants SET daily_limit = 1e15 WHERE tier IN ('DIRECT','SPONSORED')")
+    sql.execute("UPDATE participants SET daily_limit = 1e15, per_tx_limit = 1e6 WHERE tier IN ('DIRECT','SPONSORED')")
+    allocate(lg, dc, "GH-EMI-002", "1000000")
+    for tier in ("DIRECT", "SPONSORED"):
+        sql.execute("INSERT INTO fee_schedule (fee_code, event_type, tier, fixed_fee, rate_bps, effective_from) "
+                    "VALUES (%s, 'CREDIT_TRANSFER', %s, 0.05, 7.5, now() - interval '1 minute')", (f"CT-{tier}", tier))
     total_before = sum(position(sql, b)[0] for b in BANKS)
 
     stop = threading.Event()
@@ -91,8 +96,15 @@ def test_mixed_workload_reconciles_and_chain_verifies(pool, sealer, sql):
         if roll < 0.02:
             lg.release_reservation(rq.transfer_id, "NOT_DISPATCHED"); return "not_dispatched"
         lg.mark_forwarded(rq.transfer_id)
-        if roll < 0.80:
+        if roll < 0.77:
             lg.commit_settlement(rq.transfer_id); return "settled"
+        if roll < 0.80:
+            lg.commit_settlement(rq.transfer_id)
+            rid = uuid.UUID(int=rnd.getrandbits(128))
+            amt = (D(rq.amount) / 2).quantize(D("0.0001"))
+            o = lg.execute_return(ReturnRequest(rid, rq.transfer_id, f"RTN-{rid.hex[:20]}", r, amt, "FRAD",
+                                                rid.hex + rid.hex[:32]))
+            return "settled_returned" if o.state == "SETTLED_FINAL" else "settled_return_" + str(o.reason_code)
         if roll < 0.90:
             lg.release_reservation(rq.transfer_id, "RECEIVER_REJECTION", reason_code="AC04"); return "rejected"
         lg.mark_pending_inquiry(rq.transfer_id)
@@ -120,4 +132,7 @@ def test_mixed_workload_reconciles_and_chain_verifies(pool, sealer, sql):
     assert rep.ok and rep.unsealed == 0, rep.failures
     assert sum(position(sql, b)[0] for b in BANKS) == total_before     # money conserved
     settled = sql.execute("SELECT count(*) FROM transfers WHERE state='SETTLED_FINAL'").fetchone()[0]
-    assert settled == counts.get("settled", 0) + counts.get("late_settled", 0)
+    settled_kinds = [k for k in counts if k.startswith("settled")] + ["late_settled"]
+    assert settled == sum(counts.get(k, 0) for k in settled_kinds)
+    fees = sql.execute("SELECT count(*) FROM fee_entries WHERE event_type='CREDIT_TRANSFER'").fetchone()[0]
+    assert fees == settled                                            # exactly one fee per settlement

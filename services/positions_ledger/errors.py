@@ -14,6 +14,7 @@ AM02_PER_TX_LIMIT = "AM02"      # NotAllowedAmount
 AM03_CURRENCY = "AM03"          # NotAllowedCurrency
 AM04_INSUFFICIENT = "AM04"      # InsufficientFunds
 AM05_DUPLICATE = "AM05"         # Duplication (same reference, different payload)
+AM09_WRONG_AMOUNT = "AM09"      # WrongAmount (return exceeds what remains returnable)
 AM14_DAILY_LIMIT = "AM14"       # AmountExceedsAgreedLimit
 AG01_FORBIDDEN = "AG01"         # TransactionForbidden (participant status / tier)
 AG03_NOT_SUPPORTED = "AG03"     # TransactionNotSupported

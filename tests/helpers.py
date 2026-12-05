@@ -22,3 +22,9 @@ def position(sql, pid, ccy="GHS"):
     r = sql.execute("SELECT prefund_balance, available_balance, reserved_balance FROM participant_positions "
                     "WHERE participant_id=%s AND currency=%s", (pid, ccy)).fetchone()
     return tuple(Decimal(x) for x in r)
+
+
+def allocate(ledger, dc, sponsored, amount, direction="ALLOCATE"):
+    rid = ledger.request_sub_account_change(dc, sponsored, direction, amount, requested_by="sponsor.maker")
+    dc.approve(rid, "sponsor.checker")
+    return ledger.execute_sub_account_change(rid, sponsored)
