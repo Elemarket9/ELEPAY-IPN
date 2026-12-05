@@ -1,14 +1,13 @@
-"""Ghana Card identity layer: claims, Direct-to-ID routing, verify-match, identity marks.
+"""Ghana Card identity layer: claims, verify-match, identity marks.
 
 Rules this module enforces (Ghana Card design review, 2026-12-05):
   * Claims are paid ONLY into the claimant's own bank account or MoMo wallet: the redeeming
     participant must be a BANK or EMI, and its signed attestation must confirm that the
     biometrically verified person holds the target account.
   * Claim funds are reserved in the sender's prefunded position at the switch.
-  * Reroute to a fallback account happens only BEFORE dispatch (primary known unavailable)
-    or AFTER a definitive receiver rejection, never after a timeout, where the primary may
-    already have credited the customer.
-  * verify-match answers only MATCH / NO_MATCH / NO_ROUTE, never a name, and only for a payer
+  * There is no Direct-to-ID routing: the switch never decides which account a person is
+    paid into. Every Ghana Card payment is a claim the holder pulls into their own account.
+  * verify-match answers only MATCH / NO_MATCH / NO_RECORD, never a name, and only for a payer
     the requesting participant has just verified biometrically.
   * Redeem locks after 5 failed attempts for 30 minutes; claim codes are 80-bit and stored hashed.
 """
@@ -20,7 +19,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Callable, Optional
+from typing import Optional
 
 from psycopg.types.json import Jsonb
 
@@ -30,7 +29,7 @@ from services.participant_gateway.resilience import ParticipantRateLimiter
 from services.positions_ledger import PositionsLedger
 from services.positions_ledger import errors as E
 from services.positions_ledger.errors import Outcome
-from services.positions_ledger.ledger import CAN_RECEIVE, ReserveRequest
+from services.positions_ledger.ledger import CAN_RECEIVE
 from services.positions_ledger.money import parse_amount
 
 from .attestation import AttestationError, AttestationVerifier
@@ -44,27 +43,12 @@ MARK_CLEAR = "ID_FRAUD_MARK_CLEAR"
 _PII = re.compile(r"GHA-?\d{9}|\+?233\d{9}|\b0[235]\d{8}\b", re.IGNORECASE)
 
 
-class RerouteNotAllowed(E.LedgerError):
-    pass
-
-
 @dataclass(frozen=True)
 class ClaimCreated:
     claim_id: uuid.UUID
     mtcn: Optional[str]          # shown exactly once; None on an idempotent replay
     expires_at: datetime
     duplicate: bool = False
-
-
-@dataclass(frozen=True)
-class RouteResult:
-    kind: str                    # "TRANSFER" | "CLAIM" | "REJECTED"
-    transfer_id: Optional[uuid.UUID] = None
-    participant_id: Optional[str] = None
-    account_token: Optional[str] = None
-    route_priority: Optional[int] = None
-    claim: Optional[ClaimCreated] = None
-    reason_code: Optional[str] = None
 
 
 class IdentityService:
@@ -100,27 +84,23 @@ class IdentityService:
         return (p is not None and p["institution_type"] in PositionsLedger.PAYOUT_INSTITUTIONS
                 and p["tier"] in ("DIRECT", "SPONSORED") and p["status"] in CAN_RECEIVE)
 
-    # ---------------------------------------------------------------- routes
-    def bind_route(self, *, participant_id: str, pin: str, account_token: str, full_name: str, priority: int,
-                   attestation: dict) -> None:
-        """The holder binds one of their own bank or MoMo accounts as primary (1) or fallback (2)."""
-        if priority not in (1, 2):
-            raise ValueError("priority is 1 (primary) or 2 (fallback)")
+    # ---------------------------------------------------------------- verified names (for verify-match)
+    def register_name(self, *, participant_id: str, pin: str, full_name: str, attestation: dict) -> None:
+        """After a live biometric check, a bank or EMI records the holder's masked name so payers
+        can confirm it (verify-match). No account and no route is stored."""
         norm, card = self._identity(pin)
         def work(cur):
             if not self._payout_participant_ok(self._participant(cur, participant_id)):
-                raise AttestationError("PAYOUT_NOT_ALLOWED", "only an active bank or EMI can bind a payout account")
-            a = self._att.verify_and_consume(cur, attestation, participant_id=participant_id, purpose="ROUTE_BIND",
-                                             normalized_pin=norm, card_hash=card, account_token=account_token)
-            cur.execute("""INSERT INTO id_routes (ghana_card_hash, key_version, priority, participant_id, account_token,
-                               masked_name, nia_verification_ref, verified_at)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                           ON CONFLICT (ghana_card_hash, priority) DO UPDATE SET participant_id = EXCLUDED.participant_id,
-                               account_token = EXCLUDED.account_token, masked_name = EXCLUDED.masked_name,
-                               nia_verification_ref = EXCLUDED.nia_verification_ref, verified_at = EXCLUDED.verified_at,
-                               updated_at = now()""",
-                        (card, self._h.current, priority, participant_id, account_token, mask_name(full_name),
-                         str(a["nia_ref"])[:128], a["verified_at"]))
+                raise AttestationError("PAYOUT_NOT_ALLOWED", "only an active bank or EMI can register a verified name")
+            a = self._att.verify_and_consume(cur, attestation, participant_id=participant_id, purpose="NAME_REGISTER",
+                                             normalized_pin=norm, card_hash=card)
+            cur.execute("""INSERT INTO id_verified_names (ghana_card_hash, key_version, masked_name, registered_by,
+                               nia_verification_ref, verified_at) VALUES (%s, %s, %s, %s, %s, %s)
+                           ON CONFLICT (ghana_card_hash) DO UPDATE SET masked_name = EXCLUDED.masked_name,
+                               registered_by = EXCLUDED.registered_by, nia_verification_ref = EXCLUDED.nia_verification_ref,
+                               verified_at = EXCLUDED.verified_at, updated_at = now()""",
+                        (card, self._h.current, mask_name(full_name), participant_id, str(a["nia_ref"])[:128],
+                         a["verified_at"]))
         self._ledger._tx(work)
 
     # ---------------------------------------------------------------- claims
@@ -276,85 +256,10 @@ class IdentityService:
                 results.append({"claim_id": i.get("claim_id"), "error": str(exc)})
         return results
 
-    # ---------------------------------------------------------------- Direct-to-ID
-    def route_payment(self, *, sender_participant: str, receiver_pin: str, amount, transfer_id: uuid.UUID,
-                      end_to_end_id: str, payload_hash: str, currency: str = "GHS",
-                      unavailable: Callable[[str], bool] = lambda pid: False,
-                      claim_expires_in: timedelta = DEFAULT_CLAIM_TTL) -> RouteResult:
-        """Pay the holder's primary account; if the primary is known unavailable BEFORE dispatch
-        (inactive, quarantined, or its circuit breaker open), use the fallback; if neither is
-        available, fall back to a claim the holder can pull into any bank or MoMo account."""
-        amt = parse_amount(amount)
-        _, card = self._identity(receiver_pin)
-        with self._pool.connection() as conn, conn.cursor() as c0:
-            c0.execute("""SELECT r.priority, r.participant_id, r.account_token, p.status, p.tier, p.institution_type
-                          FROM id_routes r JOIN participants p USING (participant_id)
-                          WHERE r.ghana_card_hash = %s ORDER BY r.priority""", (card,))
-            routes = c0.fetchall()
-            c0.execute("SELECT active_fraud_mark FROM id_risk_profile WHERE ghana_card_hash = %s", (card,))
-            mark = c0.fetchone()
-        if mark and mark[0]:
-            return RouteResult("REJECTED", reason_code="FRAD")
-        return self._try_routes(routes, 1, card, sender_participant, amt, transfer_id, end_to_end_id, payload_hash,
-                                currency, unavailable, claim_expires_in, receiver_pin, parent=None)
-
-    def _try_routes(self, routes, min_priority, card, sender, amt, transfer_id, e2e, payload_hash, ccy, unavailable,
-                    claim_ttl, pin, parent) -> RouteResult:
-        for prio, pid, token, status, tier, itype in routes:
-            if prio < min_priority:
-                continue
-            if status not in CAN_RECEIVE or itype not in PositionsLedger.PAYOUT_INSTITUTIONS or unavailable(pid):
-                continue
-            def record(cur, prio=prio):
-                cur.execute("""INSERT INTO id_payments (transfer_id, ghana_card_hash, route_priority, parent_transfer_id)
-                               VALUES (%s, %s, %s, %s)""", (transfer_id, card, prio, parent))
-                self._activity(cur, card, "PAYEE", pid, token, amt, "DIRECT_TO_ID")
-            out = self._ledger.reserve_position(ReserveRequest(transfer_id, e2e, sender, pid, amt, payload_hash, ccy),
-                                                on_reserved=record)
-            if out.state == "RESERVED":
-                return RouteResult("TRANSFER", transfer_id, pid, token, prio)
-            return RouteResult("REJECTED", transfer_id, reason_code=out.reason_code)
-        claim = self.create_claim(sender_participant=sender, receiver_pin=pin, amount=amt,
-                                  claim_id=uuid.uuid5(uuid.NAMESPACE_URL, f"elepay-ipn:route-claim:{transfer_id}"),
-                                  payload_hash=payload_hash, expires_in=claim_ttl, currency=ccy)
-        if isinstance(claim, Outcome):
-            return RouteResult("REJECTED", reason_code=claim.reason_code)
-        return RouteResult("CLAIM", claim=claim)
-
-    def reroute_after_rejection(self, *, transfer_id: uuid.UUID, receiver_pin: str, new_transfer_id: uuid.UUID,
-                                new_end_to_end_id: str, unavailable: Callable[[str], bool] = lambda pid: False,
-                                claim_expires_in: timedelta = DEFAULT_CLAIM_TTL) -> RouteResult:
-        """Only after a DEFINITIVE rejection by the primary (e.g. wallet cap reached). A timed-out
-        transfer (FORWARDED / PENDING_INQUIRY) may already have been credited, so it is never
-        rerouted: it stays on the inquiry path until the receiver answers."""
-        _, card = self._identity(receiver_pin)
-        with self._pool.connection() as conn, conn.cursor() as c0:
-            c0.execute("""SELECT t.state, t.instructing_participant, t.amount, t.currency, t.payload_hash,
-                                 p.ghana_card_hash, p.route_priority
-                          FROM transfers t JOIN id_payments p USING (transfer_id) WHERE t.transfer_id = %s""",
-                       (transfer_id,))
-            row = c0.fetchone()
-            if row is None:
-                raise RerouteNotAllowed("not a Direct-to-ID transfer")
-            state, sender, amt, ccy, payload_hash, card_db, prio = row
-            if not hmac.compare_digest(card_db, card):
-                raise RerouteNotAllowed("Ghana Card does not match the original payment")
-            if state != "REJECTED_BY_RECEIVER":
-                raise RerouteNotAllowed(f"transfer is {state}: reroute only after a definitive receiver rejection")
-            c0.execute("SELECT 1 FROM id_payments WHERE parent_transfer_id = %s", (transfer_id,))
-            if c0.fetchone():
-                raise RerouteNotAllowed("this payment was already rerouted once")
-            c0.execute("""SELECT r.priority, r.participant_id, r.account_token, p.status, p.tier, p.institution_type
-                          FROM id_routes r JOIN participants p USING (participant_id)
-                          WHERE r.ghana_card_hash = %s ORDER BY r.priority""", (card,))
-            routes = c0.fetchall()
-        return self._try_routes(routes, prio + 1, card, sender, amt, new_transfer_id, new_end_to_end_id, payload_hash,
-                                ccy, unavailable, claim_expires_in, receiver_pin, parent=transfer_id)
-
     # ---------------------------------------------------------------- verify-match (confirmation of payee)
     def verify_match(self, *, participant_id: str, payer_pin: str, payer_attestation: dict, payee_pin: str,
                      expected_name: str) -> str:
-        """Answer MATCH / NO_MATCH / NO_ROUTE. Never returns a name. Only for a payer the
+        """Answer MATCH / NO_MATCH / NO_RECORD. Never returns a name. Only for a payer the
         requesting participant has just verified biometrically; capped per payer per day."""
         if not self._limiter.allow(participant_id, "id_verify"):
             raise E.LedgerError("rate limited")
@@ -366,10 +271,10 @@ class IdentityService:
         def work(cur):
             self._att.verify_and_consume(cur, payer_attestation, participant_id=participant_id,
                                          purpose="VERIFY_MATCH", normalized_pin=payer_norm, card_hash=payer_card)
-            cur.execute("SELECT masked_name FROM id_routes WHERE ghana_card_hash = %s AND priority = 1", (payee_card,))
+            cur.execute("SELECT masked_name FROM id_verified_names WHERE ghana_card_hash = %s", (payee_card,))
             row = cur.fetchone()
             if row is None:
-                return "NO_ROUTE"
+                return "NO_RECORD"
             return "MATCH" if hmac.compare_digest(row["masked_name"], mask_name(expected_name)) else "NO_MATCH"
         result = self._ledger._tx(work)
         self._vm_counts[key] = self._vm_counts.get(key, 0) + 1

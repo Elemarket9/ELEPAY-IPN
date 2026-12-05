@@ -298,9 +298,7 @@ class PositionsLedger:
         return Outcome(transfer_id, "SETTLED_FINAL")
 
     # ------------------------------------------------------------------ reserve
-    def reserve_position(self, req: ReserveRequest, *, on_reserved: Optional[Callable] = None) -> Outcome:
-        """`on_reserved(cur)` runs in the same transaction right after a successful reservation
-        (used to record the Ghana Card route a Direct-to-ID transfer took)."""
+    def reserve_position(self, req: ReserveRequest) -> Outcome:
         amount = parse_amount(req.amount)
         _validate_ref(req.end_to_end_id, req.payload_hash)
         if not re.fullmatch(r"[A-Z]{3}", req.currency):
@@ -378,8 +376,6 @@ class PositionsLedger:
                         (req.transfer_id, req.end_to_end_id, instr["participant_id"], debit_id,
                          recv["participant_id"], credit_id, amount, req.currency, req.payload_hash,
                          business_date))
-            if on_reserved is not None:
-                on_reserved(cur)
             return Outcome(req.transfer_id, "RESERVED")
 
         # A concurrent identical request loses the unique race and is retried into the replay path.

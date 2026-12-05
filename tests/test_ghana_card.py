@@ -14,7 +14,7 @@ import pytest
 from packages.elepay_crypto import HybridJwsVerifier, KeyRegistry, SoftwareHybridSigner
 from packages.elepay_crypto.hybrid_jws import b64u
 from services.identity import (AttestationVerifier, IdentityHasher, IdentityService, InvalidGhanaCard,
-                               RerouteNotAllowed, normalize_ghana_card, subject_digest)
+                               normalize_ghana_card, subject_digest)
 from services.positions_ledger import reconcile
 from tests.helpers import allocate, fund, position, req
 
@@ -206,62 +206,36 @@ def test_g2p_disbursement(ids, sql):
     assert position(sql, "GH-BANK-003")[2] == D("600")
 
 
-# ---------------------------------------------------------------- Direct-to-ID
-def bind(ids, participant, pin, token, priority, name="Ama Mensah"):
-    ids.bind_route(participant_id=participant, pin=pin, account_token=token, full_name=name, priority=priority,
-                   attestation=attest(participant, "ROUTE_BIND", pin, account_token=token))
+# ---------------------------------------------------------------- no Direct-to-ID
+def register(ids, participant, pin, name="Ama Mensah"):
+    ids.register_name(participant_id=participant, pin=pin, full_name=name,
+                      attestation=attest(participant, "NAME_REGISTER", pin))
 
 
-def route(ids, **kw):
-    tid = uuid.uuid4()
-    return ids.route_payment(sender_participant="GH-BANK-003", receiver_pin=PIN_AMA, amount="200", transfer_id=tid,
-                             end_to_end_id=f"D2I-{tid.hex[:20]}", payload_hash=hashlib.sha256(tid.bytes).hexdigest(), **kw)
+def test_direct_to_id_is_gone(ids, sql):
+    assert not hasattr(ids, "route_payment") and not hasattr(ids, "reroute_after_rejection")
+    tables = {r[0] for r in sql.execute("SELECT tablename FROM pg_tables WHERE schemaname='ipn'")}
+    assert not {"id_routes", "id_payments"} & tables
+    with pytest.raises(psycopg.errors.CheckViolation):
+        sql.execute("INSERT INTO id_activity (ghana_card_hash, role, participant_id, amount, kind) "
+                    "VALUES (repeat('a', 64), 'PAYEE', 'GH-BANK-001', 1, 'DIRECT_TO_ID')")
 
 
-def test_direct_to_id_primary_fallback_then_claim(ids, ledger, dc, pool):
-    allocate(ledger, dc, "GH-EMI-002", "10")
-    bind(ids, "GH-BANK-002", PIN_AMA, "ama-bank", 1)
-    bind(ids, "GH-EMI-002", PIN_AMA, "ama-momo", 2)
-    r = route(ids)
-    assert (r.kind, r.participant_id, r.account_token) == ("TRANSFER", "GH-BANK-002", "ama-bank")
-    r = route(ids, unavailable=lambda p: p == "GH-BANK-002")
-    assert (r.kind, r.participant_id, r.route_priority) == ("TRANSFER", "GH-EMI-002", 2)
-    r = route(ids, unavailable=lambda p: True)
-    assert r.kind == "CLAIM" and r.claim.mtcn
-    assert reconcile(pool) == []
-
-
-def test_reroute_only_after_definitive_rejection(ids, ledger, dc, pool):
-    allocate(ledger, dc, "GH-EMI-002", "10")
-    bind(ids, "GH-BANK-002", PIN_AMA, "ama-bank", 1); bind(ids, "GH-EMI-002", PIN_AMA, "ama-momo", 2)
-    r = route(ids); ledger.mark_forwarded(r.transfer_id)
-    kw = dict(receiver_pin=PIN_AMA, new_transfer_id=uuid.uuid4(), new_end_to_end_id="RR-1")
-    with pytest.raises(RerouteNotAllowed, match="definitive"):
-        ids.reroute_after_rejection(transfer_id=r.transfer_id, **kw)          # sent, no answer: may be credited
-    ledger.release_reservation(r.transfer_id, "RECEIVER_REJECTION", reason_code="AM14")   # wallet cap
-    rr = ids.reroute_after_rejection(transfer_id=r.transfer_id, **kw)
-    assert (rr.kind, rr.participant_id) == ("TRANSFER", "GH-EMI-002")
-    with pytest.raises(RerouteNotAllowed, match="already"):
-        ids.reroute_after_rejection(transfer_id=r.transfer_id, receiver_pin=PIN_AMA, new_transfer_id=uuid.uuid4(),
-                                    new_end_to_end_id="RR-2")
-    assert reconcile(pool) == []
-
-
-def test_routes_bind_only_bank_or_momo(ids):
+def test_only_bank_or_emi_registers_names(ids):
     with pytest.raises(Exception):
-        bind(ids, "GH-IMTO-007", PIN_AMA, "x", 1)
+        register(ids, "GH-IMTO-007", PIN_AMA)
 
 
 # ---------------------------------------------------------------- verify-match
 def test_verify_match_returns_no_names(ids):
-    bind(ids, "GH-BANK-002", PIN_AMA, "ama-bank", 1, name="Ama Serwaa Mensah")
+    register(ids, "GH-BANK-002", PIN_AMA, name="Ama Serwaa Mensah")
     def vm(name, payee=PIN_AMA):
         return ids.verify_match(participant_id="GH-BANK-001", payer_pin=PIN_KOFI,
                                 payer_attestation=attest("GH-BANK-001", "VERIFY_MATCH", PIN_KOFI),
                                 payee_pin=payee, expected_name=name)
     assert vm("Ama Mensah") == "MATCH"
     assert vm("Akosua Mensah") == "NO_MATCH"
-    assert vm("Ama Mensah", payee="GHA-555555555-5") == "NO_ROUTE"
+    assert vm("Ama Mensah", payee="GHA-555555555-5") == "NO_RECORD"
     with pytest.raises(Exception):
         ids.verify_match(participant_id="GH-BANK-001", payer_pin=PIN_KOFI, payee_pin=PIN_AMA, expected_name="x",
                          payer_attestation=attest("GH-BANK-001", "LIST_CLAIMS", PIN_KOFI))   # wrong purpose
@@ -269,11 +243,9 @@ def test_verify_match_returns_no_names(ids):
 
 # ---------------------------------------------------------------- identity marks and risk
 def test_identity_mark_blocks_everywhere_and_appeal_clears(ids, dc):
-    bind(ids, "GH-BANK-002", PIN_AMA, "ama-bank", 1)
     c = claim(ids)
     mid = ids.mark_identity(marked_by="GH-BANK-001", pin=PIN_AMA, reason_code="MULE", case_ref="CASE-2026-118")
     assert claim(ids).reason_code == "FRAD"
-    assert route(ids).reason_code == "FRAD"
     assert redeem(ids, c).reason_code == "FRAD"
     rid = ids.request_mark_clearance(dc, mid, "fraud.maker", "victim of identity theft, verified at branch")
     dc.approve(rid, "risk.checker"); ids.execute_mark_clearance(rid, mid)
