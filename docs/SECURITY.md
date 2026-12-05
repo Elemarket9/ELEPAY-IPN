@@ -1,0 +1,9 @@
+# Phase 1 security primitives
+
+The JDK 25 standard providers implement ML-DSA-65 and ECDSA P-256; IPN does not implement its own cryptographic algorithms. HybridVerifier requires both signatures over a domain-separated, length-prefixed encoding of participant, key ID, operation, request UUID, timestamp and the exact body. It checks trusted registry identity, validity, revocation, P-256 parameters, and a 30-second freshness window. There is no algorithm negotiation. The internal encoding is not the approved external JWS wire format. Both keys must be obtained from a trusted current registry; an untrusted request cannot choose its own verification keys. The caller must supply the verified mTLS identity.
+
+HardenedXml requires a self-contained trusted XSD provided at configuration time. It denies DTDs, external entities and external schema resolution, disables XInclude, limits messages to 64 KiB and element depth to 64, and rejects schema errors. Only synthetic test schemas are included in this increment. Official participant XSD packages, provenance and namespace/profile selection remain required.
+
+The new standalone SecurityChecks executable exercises real JDK signatures and adversarial XML inputs in CI and the local disposable PostgreSQL verification script. These are internal tests, not interoperability vectors or certification. No production credentials are generated or persisted.
+
+Outstanding before a bank gateway may use these components: approved JWS envelope and audience/environment binding, trusted credential registry and rotation, HSM integration, mTLS certificate binding, durable replay prevention and request idempotency, isolated participant ingress, canonical ISO profile validation and end-to-end latency verification. The primitive has no network listener. Do not treat its freshness check as replay protection. Live mode remains disabled.
