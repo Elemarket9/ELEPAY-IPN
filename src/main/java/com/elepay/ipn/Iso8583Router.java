@@ -30,6 +30,7 @@ public final class Iso8583Router {
         Map.entry(48,new Iso8583Codec.Field(Iso8583Codec.Kind.PRINTABLE_ASCII,Iso8583Codec.Length.LLVAR,32)),
         Map.entry(49,n(3)),Map.entry(61,t(18)),Map.entry(62,t(36)),Map.entry(63,t(36)));
     private final DataSource source;
+    private final ParticipantMac mac;
     public record Result(UUID transfer,byte[] response,String error){
         public Result{response=response==null?null:response.clone();}
         @Override public byte[] response(){return response==null?null:response.clone();}
@@ -38,7 +39,7 @@ public final class Iso8583Router {
     private record Config(Iso8583Codec.Bitmap bitmap,String terminal){}
     private record Ref(String sender,String receiver,String stan,String rrn,String hash){}
     private record Request(Iso8583Codec.Message message,UUID id,String peer,BigDecimal amount,String stan,String rrn,String code){}
-    public Iso8583Router(DataSource source){this.source=Objects.requireNonNull(source);}
+    public Iso8583Router(DataSource source,ParticipantMac mac){this.source=Objects.requireNonNull(source);this.mac=Objects.requireNonNull(mac);}
     static Iso8583Codec codec(Iso8583Codec.Bitmap bitmap){return new Iso8583Codec(bitmap,FIELDS,4096);}
     public Result process(String actor,UUID requestId)throws SQLException{
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
@@ -60,6 +61,7 @@ public final class Iso8583Router {
                 try{
                     Config cfg=config(c,actor);
                     if(cfg==null)throw bad("profile_not_enabled");
+                    in=new Inbox(in.operation(),mac.verify(c,actor,in.operation(),requestId,in.signedAt(),in.body()),in.signedAt());
                     var codec=codec(cfg.bitmap());
                     Request req=parse(codec,in,cfg,actor);
                     lock(c,"uetr:"+req.id());

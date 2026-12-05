@@ -23,6 +23,11 @@ public final class IsoChecks {
     private final IsoClearingProcessor processor;
     private final ParticipantAuthenticator auth=new ParticipantAuthenticator(runtime);
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
+    private final java.util.Map<String,javax.crypto.SecretKey> macKeys=new java.util.HashMap<>();
+    private final ParticipantMac mac=new ParticipantMac((handle,input,tag)->{
+        if(!macKeys.containsKey(handle))throw new java.security.GeneralSecurityException("test token missing");
+        return java.security.MessageDigest.isEqual(testMac(handle,input),tag);
+    });
     private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
     private record Payment(UUID id,String msg,String end,String tx,Instant at){}
     private IsoChecks()throws Exception{profile=new IsoProfile();processor=new IsoClearingProcessor(runtime,profile);}
@@ -125,7 +130,9 @@ public final class IsoChecks {
     }
     private void iso8583Routing(Keys a,Keys b,Keys c)throws Exception{
         execute("INSERT INTO iso8583_dev_profiles VALUES ('BANK-A','BINARY','TERMA001'),('BANK-B','HEX_ASCII','TERMB001')");
-        var router=new Iso8583Router(runtime);
+        provisionMac(A,"v1","test-a-1","now()-interval '1 hour'","now()+interval '1 hour'");
+        provisionMac(B,"v1","test-b-1","now()-interval '1 hour'","now()+interval '1 hour'");
+        var router=new Iso8583Router(runtime,mac);
         UUID id=UUID.randomUUID();Instant at=Instant.now();
         String rrn="TEST00000001";
         byte[] raw=wire8583("0200",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
@@ -177,11 +184,12 @@ public final class IsoChecks {
         response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0210","09");
         response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",failed,A,"000000000100",failedRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
         iso8583Reversals(a,b,id,rrn);
+        macChecks(a,id,rrn);
         check(ledger.reconcile(),"8583 journal reconciles");
         System.out.println("PASS: ISO8583 signed routing, binary/hex participant profiles, replay, receiver authority, finality, rejection and atomic rollback");
     }
     private void iso8583Reversals(Keys a,Keys b,UUID original,String originalRrn)throws Exception{
-        var router=new Iso8583Router(runtime);
+        var router=new Iso8583Router(runtime,mac);
         Instant at=Instant.now();
         UUID v1=UUID.randomUUID(),v2=UUID.randomUUID();
         String r1="REV000000001",r2="REV000000002";
@@ -219,8 +227,63 @@ public final class IsoChecks {
         fields.put(61,bytes("123456"+originalRrn));fields.put(63,bytes(original.toString()));
         return codec.encode(new Iso8583Codec.Message("0420",fields));
     }
+    private void macChecks(Keys a,UUID original,String rrn)throws Exception{
+        var router=new Iso8583Router(runtime,mac);
+        Instant at=Instant.now();
+        byte[] inquiry=wire8583("0600",original,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
+        UUID old=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",false);
+        response8583(router.process(A,old),Iso8583Codec.Bitmap.BINARY,"0610","00");
+        check("iso8583_mac_frame_invalid".equals(router.process(A,admitMacRaw(a,Iso8583Router.INQUIRE,at,UUID.randomUUID(),inquiry)).error()),"bare signed ISO cannot bypass MAC");
+        check("iso8583_mac_invalid".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",true)).error()),"tampered MAC");
+        check("iso8583_mac_invalid".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-b-1",false)).error()),"cross-participant key");
+        check("iso8583_mac_key_unavailable".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"missing","test-a-1",false)).error()),"unknown key");
+        UUID replayId=UUID.randomUUID();
+        byte[] tag=testMac("test-a-1",ParticipantMac.input(A,Iso8583Router.INQUIRE,replayId,"v1",inquiry));
+        byte[] frame=ParticipantMac.pack(new ParticipantMac.Frame("v1",inquiry,tag));
+        check("iso8583_mac_invalid".equals(router.process(A,admitMacRaw(a,Iso8583Router.INQUIRE,at,UUID.randomUUID(),frame)).error()),"MAC binds request UUID");
+        provisionMac(A,"v2","test-a-2","now()-interval '1 hour'","now()+interval '1 hour'");
+        response8583(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false)),Iso8583Codec.Bitmap.BINARY,"0610","00");
+        UUID beforeRevoke=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",false);
+        execute("UPDATE iso8583_mac_keys SET revoked_at=now() WHERE participant='BANK-A' AND key_id='v1'");
+        check("iso8583_mac_key_unavailable".equals(router.process(A,beforeRevoke).error()),"revocation blocks admitted unprocessed message");
+        response8583(router.process(A,old),Iso8583Codec.Bitmap.BINARY,"0610","00");
+        response8583(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false)),Iso8583Codec.Bitmap.BINARY,"0610","00");
+        try{execute("UPDATE iso8583_mac_keys SET revoked_at=NULL WHERE participant='BANK-A' AND key_id='v1'");throw new AssertionError("unrevoked key");}
+        catch(SQLException e){check("23514".equals(e.getSQLState()),e.toString());}
+        provisionMac(A,"expired","test-a-expired","now()-interval '2 hours'","now()-interval '1 hour'");
+        check("iso8583_mac_key_unavailable".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"expired","test-a-expired",false)).error()),"expired key");
+        try(var c=runtime.getConnection();var s=c.createStatement()){
+            try{s.executeQuery("SELECT * FROM iso8583_mac_keys");throw new AssertionError("registry exposed");}
+            catch(SQLException e){check("42501".equals(e.getSQLState()),e.toString());}
+        }
+        UUID retry=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false);
+        var outage=new Iso8583Router(runtime,new ParticipantMac((handle,input,t)->{throw new java.security.GeneralSecurityException("test outage");}));
+        try{outage.process(A,retry);throw new AssertionError("outage accepted");}
+        catch(java.sql.SQLTransientException e){check("08006".equals(e.getSQLState()),e.toString());}
+        check(count("SELECT count(*) FROM iso8583_results WHERE request_id=?",retry)==0,"outage no terminal receipt");
+        response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0610","00");
+        System.out.println("PASS: mandatory ISO8583 MAC, participant/request binding, rotation, revocation, expiry, registry isolation and outage retry");
+    }
+    private byte[] testMac(String handle,byte[] input)throws java.security.GeneralSecurityException{
+        var h=javax.crypto.Mac.getInstance("HmacSHA256");h.init(macKeys.get(handle));return h.doFinal(input);
+    }
+    private void provisionMac(String actor,String kid,String handle,String from,String until)throws Exception{
+        var generator=javax.crypto.KeyGenerator.getInstance("HmacSHA256");generator.init(256);
+        macKeys.put(handle,generator.generateKey());
+        execute("INSERT INTO iso8583_mac_keys(participant,key_id,handle,valid_from,valid_until) VALUES ('"+actor+"','"+kid+"','"+handle+"',"+from+","+until+")");
+    }
     private UUID admit8583(Keys k,String op,Instant at,byte[] body)throws Exception{
-        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),at,body);
+        if(k.actor().equals(C))return admitMacRaw(k,op,at,UUID.randomUUID(),body);
+        return admitMac(k,op,at,body,"v1",k.actor().equals(A)?"test-a-1":"test-b-1",false);
+    }
+    private UUID admitMac(Keys k,String op,Instant at,byte[] body,String kid,String handle,boolean tamper)throws Exception{
+        UUID id=UUID.randomUUID();
+        byte[] tag=testMac(handle,ParticipantMac.input(k.actor(),op,id,kid,body));
+        if(tamper)tag[0]^=1;
+        return admitMacRaw(k,op,at,id,ParticipantMac.pack(new ParticipantMac.Frame(kid,body,tag)));
+    }
+    private UUID admitMacRaw(Keys k,String op,Instant at,UUID requestId,byte[] body)throws Exception{
+        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,requestId,at,body);
         check(auth.authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"8583 signed admission");
         return m.requestId();
     }
