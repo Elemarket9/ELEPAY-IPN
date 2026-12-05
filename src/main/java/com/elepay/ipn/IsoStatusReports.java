@@ -21,6 +21,9 @@ public final class IsoStatusReports {
     public IsoStatusReports(DataSource source,IsoProfile profile){
         this.source=Objects.requireNonNull(source);this.profile=Objects.requireNonNull(profile);
     }
+    public byte[] envelope(String actor,UUID requestId)throws SQLException,IOException,SAXException,ParserConfigurationException,XMLStreamException{
+        return new IsoEnvelope(profile).outbound(actor,IsoProfile.STATUS,report(actor,requestId));
+    }
     public byte[] report(String actor,UUID requestId)throws SQLException,IOException,SAXException,ParserConfigurationException,XMLStreamException{
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         if(actor==null||requestId==null)throw new ClearingException("invalid_request");

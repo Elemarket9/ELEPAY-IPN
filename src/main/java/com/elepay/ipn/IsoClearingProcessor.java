@@ -15,14 +15,14 @@ import javax.xml.parsers.ParserConfigurationException;
 public final class IsoClearingProcessor {
     private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
     private final DataSource source;
-    private final IsoProfile profile;
+    private final IsoEnvelope envelope;
     public record Result(UUID uetr,String status,String error) {}
     private record Inbox(String operation,byte[] body,OffsetDateTime signedAt) {}
     private record Receipt(String operation,String hash,Result result) {}
     private record Ref(String message,String endToEnd,String transaction) {}
 
     public IsoClearingProcessor(DataSource source,IsoProfile profile){
-        this.source=Objects.requireNonNull(source);this.profile=Objects.requireNonNull(profile);
+        this.source=Objects.requireNonNull(source);this.envelope=new IsoEnvelope(profile);
     }
 
     public Result process(String actor,UUID requestId)throws SQLException,IOException,ParserConfigurationException{
@@ -41,7 +41,7 @@ public final class IsoClearingProcessor {
                 if(inbox==null)throw new ClearingException("request_not_found");
                 Result answer;
                 IsoProfile.Message message=null;
-                try{message=profile.parse(inbox.operation(),actor,inbox.signedAt().toInstant(),inbox.body());}
+                try{message=envelope.verify(inbox.operation(),actor,inbox.signedAt().toInstant(),inbox.body());}
                 catch(ClearingException e){ /* malformed requests never reach the ledger */
                     answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();return answer;
                 }

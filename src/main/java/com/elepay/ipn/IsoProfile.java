@@ -79,8 +79,8 @@ public final class IsoProfile {
         return schema.validate(raw);
     }
 
-    public Message parse(String operation,String actor,Instant signedAt,byte[] raw) throws IOException,ParserConfigurationException {
-        String version=switch(operation){
+    static String versionFor(String operation){
+        return switch(operation){
             case "pacs.008" -> CREDIT;
             case "pacs.002" -> STATUS;
             case "pacs.028" -> INQUIRY;
@@ -89,6 +89,10 @@ public final class IsoProfile {
             case "camt.029" -> RESOLUTION;
             default -> throw new ClearingException("unsupported_iso_operation");
         };
+    }
+
+    public Message parse(String operation,String actor,Instant signedAt,byte[] raw) throws IOException,ParserConfigurationException {
+        String version=versionFor(operation);
         try{
             Element root=validate(version,raw).getDocumentElement();
             String rootName=switch(version){

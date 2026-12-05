@@ -30,6 +30,7 @@ public final class IsoChecks {
 
     private void run()throws Exception{
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
+        bahChecks(a,b);
         Payment p=payment();
         String xml=credit(p,"10.25");
         check(profile.parse("pacs.008",A,p.at(),bytes(xml)) instanceof IsoProfile.Credit,"schema and business validation");
@@ -120,12 +121,54 @@ public final class IsoChecks {
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
     }
+    private void bahChecks(Keys a,Keys b)throws Exception{
+        Payment p=payment();String doc=credit(p,"1.00");
+        byte[] h=IsoEnvelope.header(A,B,IsoProfile.CREDIT,p.msg(),p.at());
+        byte[] raw=IsoEnvelope.pack(h,bytes(doc));
+        var framing=new IsoEnvelope(profile);
+        check(framing.verify("pacs.008",A,p.at(),raw) instanceof IsoProfile.Credit,"valid signed BAH binding");
+        error(processor.process(A,admitRaw(a,"pacs.008",bytes(doc))),"bah_invalid");
+        byte[] wrongSender=IsoEnvelope.header(C,B,IsoProfile.CREDIT,p.msg(),p.at());
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(wrongSender,bytes(doc)))),"bah_sender_mismatch");
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,C,IsoProfile.CREDIT,p.msg(),p.at()),bytes(doc)))),"bah_recipient_mismatch");
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.STATUS,p.msg(),p.at()),bytes(doc)))),"bah_version_mismatch");
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,shortId(),p.at()),bytes(doc)))),"bah_message_id_mismatch");
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,p.msg(),p.at().minusSeconds(600)),bytes(doc)))),"bah_timestamp");
+        String head=new String(h,StandardCharsets.UTF_8);
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(bytes(head.replace("</AppHdr>","<PssblDplct>true</PssblDplct></AppHdr>")),bytes(doc)))),"bah_invalid");
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(bytes("<!DOCTYPE AppHdr [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>"+head),bytes(doc)))),"bah_invalid");
+        byte[] trailing=java.util.Arrays.copyOf(raw,raw.length+1);
+        error(processor.process(A,admitRaw(a,"pacs.008",trailing)),"bah_invalid");
+        byte[] overflow=raw.clone();java.nio.ByteBuffer.wrap(overflow).putInt(8,Integer.MAX_VALUE);
+        error(processor.process(A,admitRaw(a,"pacs.008",overflow)),"bah_invalid");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"no invalid header moved funds");
+        var signed=new HybridVerifier.Message(A,"iso-test","pacs.008",UUID.randomUUID(),Instant.now(),raw);
+        byte[] pq=sign("ML-DSA-65",a.pq(),signed),ec=sign("SHA256withECDSA",a.ec(),signed);
+        var mutated=new HybridVerifier.Message(A,"iso-test","pacs.008",signed.requestId(),signed.timestamp(),
+            IsoEnvelope.pack(IsoEnvelope.header(A,C,IsoProfile.CREDIT,p.msg(),p.at()),bytes(doc)));
+        check(!auth.authenticateTrustedFingerprint(A,a.cert(),mutated,pq,ec),"header tamper invalidates both-body signature binding");
+        check(auth.authenticateTrustedFingerprint(A,a.cert(),signed,pq,ec),"original signed pair admitted");
+        expect(processor.process(A,signed.requestId()),"PDNG");
+        expect(processor.process(A,admitRaw(a,"pacs.008",raw)),"PDNG");
+        error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,p.msg(),p.at().plusSeconds(1)),bytes(doc)))),"iso_message_id_conflict");
+        var statusReports=new IsoStatusReports(runtime,profile);
+        var outbound=IsoEnvelope.unpack(statusReports.envelope(A,signed.requestId()));
+        var hdr=framing.readHeader(outbound.header());
+        check(hdr.from().equals("IPN")&&hdr.to().equals(A)&&hdr.version().equals(IsoProfile.STATUS),"status report header");
+        check(java.util.Arrays.equals(outbound.document(),statusReports.report(A,signed.requestId())),"outbound exact business bytes");
+        expect(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"RJCT");
+        System.out.println("PASS: mandatory BAH, strict framing, sender/recipient/version/id/freshness binding, hybrid tamper rejection and outbound headers");
+    }
+
     private void accountReports()throws Exception{
         String d="BANK-D",e="BANK-E";
         execute("INSERT INTO participants(id) VALUES ('BANK-D'),('BANK-E'),('BANK-F')");
         execute("INSERT INTO positions(participant,opening,available) VALUES ('BANK-D',100,100),('BANK-E',100,100),('BANK-F',100,100)");
         var reports=new IsoAccountReports(runtime,profile);
         var empty=reports.report(d,0);
+        var h=new IsoEnvelope(profile).readHeader(IsoEnvelope.unpack(empty.envelope()).header());
+        check(h.from().equals("IPN")&&h.to().equals(d)&&h.version().equals(IsoAccountReports.REPORT),"outbound report header");
+        check(java.util.Arrays.equals(empty.xml(),IsoEnvelope.unpack(empty.envelope()).document()),"report exact payload");
         check(empty.entries()==0&&empty.opening().toPlainString().equals("100.00")&&empty.through()==0,"empty report");
         UUID outbound=UUID.randomUUID(),inbound=UUID.randomUUID(),pending=UUID.randomUUID();
         ledger.reserve(d,e,outbound,"10.50");ledger.decide(e,outbound,JdbcClearingStore.Decision.ACCEPT);
@@ -324,7 +367,21 @@ public final class IsoChecks {
         return k;
     }
     private UUID admit(Keys k,String op,Instant at,String xml)throws Exception{
-        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),Instant.now(),bytes(xml));
+        boolean assignment=op.startsWith("camt.");
+        String tag=assignment?"Assgne":"InstdAgt";
+        String target=match(xml,"<"+tag+">.*?<MmbId>([^<]+)</MmbId>");
+        String id=match(xml,assignment?"<Assgnmt><Id>([^<]+)</Id>":"<MsgId>([^<]+)</MsgId>");
+        Instant created=Instant.parse(match(xml,"<CreDtTm>([^<]+)</CreDtTm>"));
+        byte[] header=IsoEnvelope.header(k.actor(),target,IsoProfile.versionFor(op),id,created);
+        return admitRaw(k,op,IsoEnvelope.pack(header,bytes(xml)));
+    }
+    private static String match(String xml,String pattern){
+        var m=java.util.regex.Pattern.compile(pattern).matcher(xml);
+        if(!m.find())throw new AssertionError("fixture missing "+pattern);
+        return m.group(1);
+    }
+    private UUID admitRaw(Keys k,String op,byte[] body)throws Exception{
+        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),Instant.now(),body);
         check(auth.authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"signed admission");
         return m.requestId();
     }
