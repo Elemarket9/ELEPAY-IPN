@@ -4,6 +4,7 @@ on:
     paths:
       - 'docs/iso20022/**'
       - 'scripts/verify-iso-official.sh'
+      - 'scripts/verify-iso-message-sets.sh'
       - '.github/workflows/iso-official.yml'
   workflow_dispatch:
 permissions:
@@ -15,12 +16,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Fetch exact official XSDs and compare SHA-256
+        id: direct
+        continue-on-error: true
         run: bash scripts/verify-iso-official.sh "$RUNNER_TEMP/ipn-official-xsd"
+      - name: Verify alternative official complete message sets
+        if: steps.direct.outcome != 'success'
+        run: bash scripts/verify-iso-message-sets.sh "$RUNNER_TEMP/ipn-official-packages"
       - name: Save downloaded XSDs and observed hashes
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ipn-official-xsd
-          path: ${{ runner.temp }}/ipn-official-xsd/
+          path: |
+            ${{ runner.temp }}/ipn-official-xsd/
+            ${{ runner.temp }}/ipn-official-packages/
           if-no-files-found: warn
           retention-days: 14

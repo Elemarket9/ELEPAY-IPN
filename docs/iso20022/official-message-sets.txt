@@ -1,0 +1,5 @@
+clearing-v09 https://www.iso20022.org/message-set/181/download
+cash-management-v08 https://www.iso20022.org/message-set/866/download
+exceptions-v09 https://www.iso20022.org/message-set/326/download
+business-header-v02 https://www.iso20022.org/message-set/651/download
+request-to-pay-v07 https://www.iso20022.org/message-set/411/download
