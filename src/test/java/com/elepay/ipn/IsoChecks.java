@@ -105,8 +105,57 @@ public final class IsoChecks {
         }finally{execute("DROP TRIGGER fixture_iso_failure ON iso_processing_results");execute("DROP FUNCTION fixture_iso_failure()");}
         expect(processor.process(A,broken),"PDNG");
         expect(processor.process(B,admit(b,"pacs.002",rollback.at(),status(rollback,B,"RJCT","AC01"))),"RJCT");
+        returns(a,b,c,p,r,reports);
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void returns(Keys a,Keys b,Keys c,Payment p,Payment rejected,IsoStatusReports reports)throws Exception{
+        String id1=shortId(),id2=shortId(),msg1=shortId(),msg2=shortId();
+        String one=returnXml(p,msg1,id1,"6.00","10.25",B,A),two=returnXml(p,msg2,id2,"6.00","10.25",B,A);
+        error(processor.process(C,admit(c,"pacs.004",p.at(),returnXml(p,shortId(),shortId(),"1.00","10.25",C,A))),"transfer_not_found");
+        error(processor.process(B,admit(b,"pacs.004",p.at(),returnXml(rejected,shortId(),shortId(),"1.00","2.00",B,A))),"return_original_not_final");
+        error(processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,shortId(),shortId(),"1.00","10.26",B,A))),"iso_reference_mismatch");
+        UUID q1=admit(b,"pacs.004",p.at(),one),q2=admit(b,"pacs.004",p.at(),two);
+        IsoClearingProcessor.Result x,y;
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var f1=pool.submit(()->processor.process(B,q1));var f2=pool.submit(()->processor.process(B,q2));
+            x=f1.get();y=f2.get();
+        }
+        boolean first="PDNG".equals(x.status());
+        expect(first?x:y,"PDNG");error(first?y:x,"return_limit");
+        String winId=first?id1:id2,winMsg=first?msg1:msg2;
+        UUID winReq=first?q1:q2, reverse=(first?x:y).uetr();
+        check(reverse.equals(processor.process(B,winReq).uetr()),"return request replay");
+        check(reverse.equals(processor.process(B,admit(b,"pacs.004",p.at(),first?one:two)).uetr()),"return message replay");
+        String pendingReport=new String(reports.report(B,winReq),StandardCharsets.UTF_8);
+        check(pendingReport.contains(IsoProfile.RETURN)&&pendingReport.contains(winId)&&!pendingReport.contains("<OrgnlUETR>"),"return report references RtrId");
+        error(processor.process(B,admit(b,"pacs.002",p.at(),returnStatus(winMsg,winId,B,"ACSP",null))),"transfer_not_found");
+        expect(processor.process(A,admit(a,"pacs.002",p.at(),returnStatus(winMsg,winId,A,"RJCT","AC04"))),"RJCT");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",reverse)==0,"rejected return never posts");
+        String partialId=shortId(),partialMsg=shortId();
+        var partial=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,partialMsg,partialId,"4.25","10.25",B,A)));
+        expect(partial,"PDNG");
+        expect(processor.process(A,admit(a,"pacs.002",p.at(),returnStatus(partialMsg,partialId,A,"ACSP",null))),"ACSC");
+        String restId=shortId(),restMsg=shortId();
+        var rest=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,restMsg,restId,"6.00","10.25",B,A)));
+        expect(rest,"PDNG");
+        expect(processor.process(A,admit(a,"pacs.002",p.at(),returnStatus(restMsg,restId,A,"ACSP",null))),"ACSC");
+        error(processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,shortId(),shortId(),"0.01","10.25",B,A))),"return_limit");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",partial.uetr())==1,"partial posts once");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",rest.uetr())==1,"remaining posts once");
+        check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"original remains final");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"original posting immutable");
+        System.out.println("PASS: full/partial returns, concurrent cap, rejection recovery, authorization and immutable original");
+    }
+
+    private static String returnXml(Payment p,String msg,String returnId,String amount,String originalAmount,String from,String to){
+        String g="<GrpHdr><MsgId>"+msg+"</MsgId><CreDtTm>"+p.at()+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+"</CtrlSum><GrpRtr>false</GrpRtr><TtlRtrdIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</TtlRtrdIntrBkSttlmAmt><IntrBkSttlmDt>"+day(p)+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",from)+agent("InstdAgt",to)+"</GrpHdr>";
+        String t="<TxInf><RtrId>"+returnId+"</RtrId>"+original(p)+"<OrgnlIntrBkSttlmAmt Ccy=\"GHS\">"+originalAmount+"</OrgnlIntrBkSttlmAmt><RtrdIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</RtrdIntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><RtrRsnInf><Rsn><Cd>AC04</Cd></Rsn></RtrRsnInf></TxInf>";
+        return doc(IsoProfile.RETURN,"PmtRtr",g+t);
+    }
+    private static String returnStatus(String msg,String returnId,String actor,String code,String reason){
+        String original="<OrgnlGrpInf><OrgnlMsgId>"+msg+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.RETURN+"</OrgnlMsgNmId></OrgnlGrpInf><OrgnlTxId>"+returnId+"</OrgnlTxId>";
+        return doc(IsoProfile.STATUS,"FIToFIPmtStsRpt","<GrpHdr>"+header(shortId(),Instant.now(),actor,"IPN")+"</GrpHdr><TxInfAndSts>"+original+"<TxSts>"+code+"</TxSts>"+(reason==null?"":"<StsRsnInf><Rsn><Cd>"+reason+"</Cd></Rsn></StsRsnInf>")+"</TxInfAndSts>");
     }
     private void bad(Payment p,String xml)throws Exception{
         try{profile.parse("pacs.008",A,p.at(),bytes(xml));throw new AssertionError("invalid ISO accepted");}

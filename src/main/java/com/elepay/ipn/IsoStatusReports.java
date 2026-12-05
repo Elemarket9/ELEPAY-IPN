@@ -25,12 +25,16 @@ public final class IsoStatusReports {
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         if(actor==null||requestId==null)throw new ClearingException("invalid_request");
         try(var c=source.getConnection();var p=c.prepareStatement("""
-            SELECT r.uetr,r.status,r.processed_at,f.original_message_id,f.end_to_end_id,f.transaction_id,j.reason
-            FROM iso_processing_results r JOIN iso_transfer_reference f ON f.uetr=r.uetr
+            SELECT r.uetr,r.status,r.processed_at,coalesce(f.original_message_id,b.message_id) AS original_message_id,
+                   f.end_to_end_id,coalesce(f.transaction_id,b.return_id) AS transaction_id,j.reason,
+                   (b.reverse_transfer IS NOT NULL) AS is_return
+            FROM iso_processing_results r LEFT JOIN iso_transfer_reference f ON f.uetr=r.uetr
+            LEFT JOIN iso_payment_returns b ON b.reverse_transfer=r.uetr
             JOIN transfers t ON t.id=r.uetr
             LEFT JOIN iso_rejection_reasons j ON j.uetr=r.uetr
             WHERE r.participant=? AND r.request_id=? AND r.error_code IS NULL
               AND (t.sender=r.participant OR t.receiver=r.participant)
+              AND (f.uetr IS NOT NULL OR b.reverse_transfer IS NOT NULL)
             """)){
             p.setString(1,actor);p.setObject(2,requestId);
             try(var r=p.executeQuery()){
@@ -50,10 +54,11 @@ public final class IsoStatusReports {
                     w.writeEndElement();
                     w.writeStartElement("TxInfAndSts");w.writeStartElement("OrgnlGrpInf");
                     field(w,"OrgnlMsgId",r.getString("original_message_id"));
-                    field(w,"OrgnlMsgNmId",IsoProfile.CREDIT);w.writeEndElement();
-                    field(w,"OrgnlEndToEndId",r.getString("end_to_end_id"));
+                    boolean isReturn=r.getBoolean("is_return");
+                    field(w,"OrgnlMsgNmId",isReturn?IsoProfile.RETURN:IsoProfile.CREDIT);w.writeEndElement();
+                    if(!isReturn)field(w,"OrgnlEndToEndId",r.getString("end_to_end_id"));
                     field(w,"OrgnlTxId",r.getString("transaction_id"));
-                    field(w,"OrgnlUETR",r.getObject("uetr",UUID.class).toString());
+                    if(!isReturn)field(w,"OrgnlUETR",r.getObject("uetr",UUID.class).toString());
                     field(w,"TxSts",status);
                     if("RJCT".equals(status)){
                         w.writeStartElement("StsRsnInf");w.writeStartElement("Rsn");
