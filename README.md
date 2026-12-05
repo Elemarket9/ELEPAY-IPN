@@ -25,3 +25,5 @@ PGJDBC_JAR="$PWD/target/dependency/postgresql-42.7.11.jar" bash scripts/run-post
 ```
 
 The script starts a temporary loopback-only PostgreSQL cluster with synthetic prefunds, runs settlement and failure-path tests as the restricted app role, independently reconciles the resulting journal and event streams, and destroys the test cluster. Do not use its test authentication, fixtures, or database configuration outside this test. The JDBC driver and JDK versions used for the baseline are in [Verification](docs/VERIFICATION.md).
+
+Development camt.052/053 reporting: participant-scoped booked/available balances and bounded event-cursor statements, independently reconciled and XSD-validated. No external bank transport.
