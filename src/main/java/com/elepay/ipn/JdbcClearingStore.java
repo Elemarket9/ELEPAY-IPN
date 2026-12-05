@@ -284,6 +284,11 @@ public final class JdbcClearingStore {
                    SELECT 1 FROM iso_rtp_decisions d JOIN iso_rtp_requests r USING(uetr)
                    WHERE d.payer<>r.payer OR d.decided_at>=r.expires_at
                 ) OR EXISTS (
+                   SELECT 1 FROM iso8583_transfer_refs r JOIN transfers t ON t.id=r.transfer
+                   WHERE r.sender<>t.sender OR r.receiver<>t.receiver OR r.body_hash<>t.payload_hash
+                   OR EXISTS(SELECT 1 FROM iso_transfer_reference f WHERE f.uetr=t.id)
+                   OR EXISTS(SELECT 1 FROM iso_rtp_requests q WHERE q.uetr=t.id)
+                ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
                 ) OR EXISTS (

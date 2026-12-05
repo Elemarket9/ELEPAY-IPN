@@ -32,6 +32,7 @@ public final class IsoChecks {
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
         bahChecks(a,b);
         rtpChecks(a,b,c);
+        iso8583Routing(a,b,c);
         Payment p=payment();
         String xml=credit(p,"10.25");
         check(profile.parse("pacs.008",A,p.at(),bytes(xml)) instanceof IsoProfile.Credit,"schema and business validation");
@@ -121,6 +122,81 @@ public final class IsoChecks {
         accountReports();
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void iso8583Routing(Keys a,Keys b,Keys c)throws Exception{
+        execute("INSERT INTO iso8583_dev_profiles VALUES ('BANK-A','BINARY','TERMA001'),('BANK-B','HEX_ASCII','TERMB001')");
+        var router=new Iso8583Router(runtime);
+        UUID id=UUID.randomUUID();Instant at=Instant.now();
+        String rrn="TEST00000001";
+        byte[] raw=wire8583("0200",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
+        UUID q1=admit8583(a,Iso8583Router.RESERVE,at,raw),q2=admit8583(a,Iso8583Router.RESERVE,at,raw);
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var x=pool.submit(()->router.process(A,q1));var y=pool.submit(()->router.process(A,q2));
+            response8583(x.get(),Iso8583Codec.Bitmap.BINARY,"0210","09");
+            response8583(y.get(),Iso8583Codec.Bitmap.BINARY,"0210","09");
+        }
+        check(java.util.Arrays.equals(router.process(A,q1).response(),router.process(A,q2).response()),"exact duplicate response");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",id)==1,"one reserve");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==0,"no premature settlement");
+        check(ledger.inquiry(A,id).amount().toPlainString().equals("10.2500"),"GHS minor units");
+        UUID conflicting=admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",id,B,"000000001026",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY));
+        check("iso8583_duplicate_conflict".equals(router.process(A,conflicting).error()),"conflicting amount");
+        UUID unauth=admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",id,B,"000000001025",rrn,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY));
+        check("iso8583_transfer_not_found".equals(router.process(A,unauth).error()),"sender cannot settle");
+        UUID noProfile=admit8583(c,Iso8583Router.INQUIRE,at,raw);
+        check("iso8583_profile_not_enabled".equals(router.process(C,noProfile).error()),"not enrolled");
+        byte[] wrong=wire8583("0220",id,A,"000000001026",rrn,"TERMB001","00",at,Iso8583Codec.Bitmap.HEX_ASCII);
+        check("iso8583_original_reference_mismatch".equals(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wrong)).error()),"exact original amount");
+        byte[] accept=wire8583("0220",id,A,"000000001025",rrn,"TERMB001","00",at,Iso8583Codec.Bitmap.HEX_ASCII);
+        UUID r1=admit8583(b,Iso8583Router.DECIDE,at,accept),r2=admit8583(b,Iso8583Router.DECIDE,at,accept);
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var x=pool.submit(()->router.process(B,r1));var y=pool.submit(()->router.process(B,r2));
+            response8583(x.get(),Iso8583Codec.Bitmap.HEX_ASCII,"0230","00");
+            response8583(y.get(),Iso8583Codec.Bitmap.HEX_ASCII,"0230","00");
+        }
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"one final posting");
+        byte[] inquiry=wire8583("0600",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
+        response8583(router.process(A,admit8583(a,Iso8583Router.INQUIRE,at,inquiry)),Iso8583Codec.Bitmap.BINARY,"0610","00");
+        byte[] reject=wire8583("0220",id,A,"000000001025",rrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII);
+        check("decision_conflict".equals(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,reject)).error()),"finality preserved");
+        UUID rejectId=UUID.randomUUID();String rejectRrn="TEST00000002";
+        response8583(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",rejectId,B,"000000000100",rejectRrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0210","09");
+        response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",rejectId,A,"000000000100",rejectRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",rejectId)==0,"rejected reserve released without posting");
+        UUID other=UUID.randomUUID();
+        check("iso8583_duplicate_conflict".equals(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",other,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY))).error()),"RRN collision");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",other)==0,"duplicate no reserve");
+        UUID failed=UUID.randomUUID();String failedRrn="TEST00000003";
+        UUID retry=admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",failed,B,"000000000100",failedRrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY));
+        execute("CREATE FUNCTION fixture_8583_failure() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN RAISE EXCEPTION 'fixture'; END; $fixture$");
+        execute("CREATE TRIGGER fixture_8583_failure BEFORE INSERT ON iso8583_results FOR EACH ROW EXECUTE FUNCTION fixture_8583_failure()");
+        try{
+            try{router.process(A,retry);throw new AssertionError("expected failure");}catch(SQLException e){check("P0001".equals(e.getSQLState()),e.toString());}
+            check(count("SELECT count(*) FROM transfers WHERE id=?",failed)==0,"receipt failure rolls back reserve");
+        }finally{execute("DROP TRIGGER fixture_8583_failure ON iso8583_results");execute("DROP FUNCTION fixture_8583_failure()");}
+        response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0210","09");
+        response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",failed,A,"000000000100",failedRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
+        check(ledger.reconcile(),"8583 journal reconciles");
+        System.out.println("PASS: ISO8583 signed routing, binary/hex participant profiles, replay, receiver authority, finality, rejection and atomic rollback");
+    }
+    private UUID admit8583(Keys k,String op,Instant at,byte[] body)throws Exception{
+        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),at,body);
+        check(auth.authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"8583 signed admission");
+        return m.requestId();
+    }
+    private static byte[] wire8583(String mti,UUID id,String peer,String amount,String rrn,String terminal,String code,Instant at,Iso8583Codec.Bitmap bitmap){
+        var fields=new java.util.TreeMap<Integer,byte[]>();
+        fields.put(3,bytes("400000"));fields.put(4,bytes(amount));
+        fields.put(7,bytes(java.time.format.DateTimeFormatter.ofPattern("MMddHHmmss").withZone(java.time.ZoneOffset.UTC).format(at)));
+        fields.put(11,bytes("123456"));fields.put(37,bytes(rrn));fields.put(41,bytes(terminal));
+        fields.put(48,bytes(peer));fields.put(49,bytes("936"));fields.put(62,bytes(id.toString()));
+        if(code!=null)fields.put(39,bytes(code));
+        return Iso8583Router.codec(bitmap).encode(new Iso8583Codec.Message(mti,fields));
+    }
+    private static void response8583(Iso8583Router.Result result,Iso8583Codec.Bitmap bitmap,String mti,String code){
+        check(result.error()==null,"8583 error: "+result.error());
+        var m=Iso8583Router.codec(bitmap).decode(result.response());
+        check(mti.equals(m.mti())&&code.equals(new String(m.field(39),StandardCharsets.US_ASCII)),"8583 response");
     }
     private void rtpChecks(Keys a,Keys b,Keys c)throws Exception{
         var view=new IsoRequestToPay(runtime);
