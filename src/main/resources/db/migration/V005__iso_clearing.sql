@@ -46,3 +46,12 @@ $$;
 REVOKE ALL ON FUNCTION read_iso_inbox(text,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION read_iso_inbox(text,uuid) TO ipn_app;
 GRANT SELECT,INSERT ON iso_transfer_reference,iso_message_receipts,iso_processing_results TO ipn_app;
+
+-- Persist the reason from the authorized receiver in the same transaction as rejection.
+CREATE TABLE iso_rejection_reasons (
+ uetr uuid PRIMARY KEY REFERENCES iso_transfer_reference(uetr),
+ reason text NOT NULL CHECK (reason IN ('AC01','AC04','AC06','AG01','AM04','MS03'))
+);
+CREATE TRIGGER iso_reason_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON iso_rejection_reasons
+ FOR EACH STATEMENT EXECUTE FUNCTION deny_journal_mutation();
+GRANT SELECT,INSERT ON iso_rejection_reasons TO ipn_app;

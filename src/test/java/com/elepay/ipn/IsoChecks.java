@@ -47,6 +47,8 @@ public final class IsoChecks {
 
         UUID req=admit(a,"pacs.008",p.at(),xml);
         expect(processor.process(A,req),"PDNG");
+        var reports=new IsoStatusReports(runtime,profile);
+        check(new String(reports.report(A,req),StandardCharsets.UTF_8).contains("<TxSts>PDNG</TxSts>"),"pending report");
         expect(processor.process(A,req),"PDNG");
         expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
         check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.AWAITING,"reserved");
@@ -76,11 +78,19 @@ public final class IsoChecks {
         expect(processor.process(A,admit(a,"pacs.028",p.at(),inquiry(p,A))),"ACSC");
         error(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"decision_conflict");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"exactly one final posting");
+        byte[] finalReport=reports.report(B,decision);
+        check(new String(finalReport,StandardCharsets.UTF_8).contains("<TxSts>ACSC</TxSts>"),"final report");
+        check(java.util.Arrays.equals(finalReport,reports.report(B,decision)),"stable report");
+        try{reports.report(C,decision);throw new AssertionError("foreign report");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         System.out.println("PASS: status authority, provisional acceptance, timeout, late finality and concurrent replay");
 
         Payment r=payment();
         expect(processor.process(A,admit(a,"pacs.008",r.at(),credit(r,"2.00"))),"PDNG");
-        expect(processor.process(B,admit(b,"pacs.002",r.at(),status(r,B,"RJCT","AC01"))),"RJCT");
+        UUID rejection=admit(b,"pacs.002",r.at(),status(r,B,"RJCT","AC01"));
+        expect(processor.process(B,rejection),"RJCT");
+        String rejectedReport=new String(reports.report(B,rejection),StandardCharsets.UTF_8);
+        check(rejectedReport.contains("<TxSts>RJCT</TxSts>")&&rejectedReport.contains("<Cd>AC01</Cd>"),"rejection reason preserved");
+        error(processor.process(B,admit(b,"pacs.002",r.at(),status(r,B,"RJCT","AC04"))),"iso_rejection_reason_conflict");
         expect(processor.process(A,admit(a,"pacs.028",r.at(),inquiry(r,A))),"RJCT");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",r.id())==0,"rejected never posted");
 

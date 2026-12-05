@@ -100,7 +100,12 @@ public final class IsoClearingProcessor {
                 !ref.transaction().equals(original.transactionId()))throw new ClearingException("iso_reference_mismatch");
         if(message instanceof IsoProfile.Status status){
             if(status.code().equals("ACSP"))transfer=ledger.decide(actor,original.uetr(),JdbcClearingStore.Decision.ACCEPT);
-            else if(status.code().equals("RJCT"))transfer=ledger.decide(actor,original.uetr(),JdbcClearingStore.Decision.REJECT);
+            else if(status.code().equals("RJCT")){
+                String previous=one(c,"SELECT reason FROM iso_rejection_reasons WHERE uetr=?",r->r.getString(1),original.uetr());
+                if(previous!=null&&!previous.equals(status.reason()))throw new ClearingException("iso_rejection_reason_conflict");
+                transfer=ledger.decide(actor,original.uetr(),JdbcClearingStore.Decision.REJECT);
+                if(previous==null)update(c,"INSERT INTO iso_rejection_reasons(uetr,reason) VALUES(?,?)",original.uetr(),status.reason());
+            }
         }
         return state(transfer);
     }
