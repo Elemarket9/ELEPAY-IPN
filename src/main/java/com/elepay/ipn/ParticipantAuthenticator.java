@@ -88,7 +88,16 @@ public final class ParticipantAuthenticator {
                         insert.setString(1,actor); insert.setObject(2,msg.requestId()); insert.setString(3,msg.keyId());
                         insert.setString(4,cert); insert.setString(5,msg.operation()); insert.setBytes(6,digest);
                         insert.setObject(7,OffsetDateTime.ofInstant(msg.timestamp(),ZoneOffset.UTC));
-                        return insert.executeUpdate()==1;
+                        if (insert.executeUpdate()!=1) return false;
+                    }
+                    try(var inbox=c.prepareStatement("""
+                        INSERT INTO ingress_inbox(participant,request_id,body,pq_signature,ec_signature)
+                        VALUES (?,?,?,?,?)
+                        """)) {
+                        inbox.setString(1,actor); inbox.setObject(2,msg.requestId());
+                        inbox.setBytes(3,msg.body()); inbox.setBytes(4,pq); inbox.setBytes(5,classical);
+                        if(inbox.executeUpdate()!=1) throw new SQLException("inbox insert failed");
+                        return true;
                     }
                 } catch (GeneralSecurityException | IllegalArgumentException e) {
                     return false;

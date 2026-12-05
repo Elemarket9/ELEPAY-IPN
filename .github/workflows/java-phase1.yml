@@ -61,6 +61,7 @@ jobs:
           "${pg[@]}" -f - < scripts/bootstrap-development.sql
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.PostgresChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.ParticipantAuthChecks
+          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.IngressChecks
           java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit
           if IPN_ENV=production java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit; then
             echo 'Unexpected acceptance of production mode' >&2

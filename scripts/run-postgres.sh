@@ -25,6 +25,7 @@ javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR" -d "$workspace/classes" 
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.SecurityChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.PostgresChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.ParticipantAuthChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.IngressChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit
 if IPN_ENV=production java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit; then
   echo 'Unexpected acceptance of production mode' >&2

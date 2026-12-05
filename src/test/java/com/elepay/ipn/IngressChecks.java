@@ -1,0 +1,166 @@
+package com.elepay.ipn;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.Signature;
+import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManagerFactory;
+import org.postgresql.ds.PGSimpleDataSource;
+
+/** Disposable real TLS 1.3 handshakes, independent listeners and real PostgreSQL inbox. */
+public final class IngressChecks {
+    private static final String PASS="disposable-test-password";
+    private final PGSimpleDataSource owner=Main.dataSource("IPN_OWNER");
+    private final PGSimpleDataSource runtime=Main.dataSource("IPN_DB");
+    private record Signing(KeyPair pq,KeyPair ec) {}
+    private record Signed(HybridVerifier.Message m,byte[] pq,byte[] ec) {}
+    public static void main(String[] args)throws Exception{
+        Path dir=Files.createTempDirectory("ipn-ingress-test");
+        try{new IngressChecks().run(dir);}
+        finally{try(var paths=Files.walk(dir)){
+            for(Path p:paths.sorted(java.util.Comparator.reverseOrder()).toList())Files.deleteIfExists(p);
+        }}
+    }
+    private void run(Path dir)throws Exception{
+        generate(dir,"server","SAN=DNS:localhost,IP:127.0.0.1","EKU=serverAuth");
+        generate(dir,"a","SAN=URI:urn:elepay:participant:BANK-A","EKU=clientAuth");
+        generate(dir,"b","SAN=URI:urn:elepay:participant:BANK-B","EKU=clientAuth");
+        generate(dir,"foreign","SAN=URI:urn:elepay:participant:BANK-A","EKU=clientAuth");
+        trust(dir,"server-trust","a","b");
+        trust(dir,"client-trust","server");
+        Signing a=signing(),b=signing();
+        register("BANK-A",certificate(dir,"a"),a);
+        register("BANK-B",certificate(dir,"b"),b);
+        SSLContext server=context(dir,"server","server-trust");
+        SSLContext clientA=context(dir,"a","client-trust"),clientB=context(dir,"b","client-trust");
+        SSLContext foreign=context(dir,"foreign","client-trust"),anonymous=context(dir,null,"client-trust");
+        var auth=new ParticipantAuthenticator(runtime);
+        try(var gateA=new ParticipantIngress(server,"BANK-A",auth,0,1,1,100);
+            var gateB=new ParticipantIngress(server,"BANK-B",auth,0,1,1,100)){
+            Signed first=signed("BANK-A",a);
+            check(send(clientA,gateA.port(),first)==1,"TLS admission");
+            check(send(clientA,gateA.port(),first)==0,"replay");
+            check(count(first.m().requestId())==1,"durable exact inbox");
+            check(denied(clientB,gateA.port(),signed("BANK-B",b)),"wrong participant certificate");
+            check(denied(foreign,gateA.port(),signed("BANK-A",a)),"untrusted certificate");
+            check(denied(anonymous,gateA.port(),signed("BANK-A",a)),"missing certificate");
+            System.out.println("PASS: real TLS 1.3 mutual authentication and durable inbox");
+            // Occupy A's single worker with an incomplete handshake. B has separate capacity.
+            try(var slow=new java.net.Socket(InetAddress.getLoopbackAddress(),gateA.port())){
+                check(slow.isConnected(),"slow connection");
+                check(send(clientB,gateB.port(),signed("BANK-B",b))==1,"B unaffected by A slow client");
+            }
+            System.out.println("PASS: separate participant listeners and bounded worker pools");
+            // Database failure must roll back both the claim and the body.
+            Signed broken=signed("BANK-B",b);
+            execute("CREATE FUNCTION fixture_inbox_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END; $$");
+            execute("CREATE TRIGGER fixture_inbox_failure BEFORE INSERT ON ingress_inbox FOR EACH ROW EXECUTE FUNCTION fixture_inbox_failure()");
+            try{
+                check(denied(clientB,gateB.port(),broken),"failed inbox not acknowledged");
+                check(claimCount(broken.m().requestId())==0,"claim rolled back");
+            }finally{
+                execute("DROP TRIGGER fixture_inbox_failure ON ingress_inbox");
+                execute("DROP FUNCTION fixture_inbox_failure()");
+            }
+            check(send(clientB,gateB.port(),broken)==1,"retry after atomic rollback");
+            System.out.println("PASS: replay claim and inbox commit or roll back together");
+        }
+    }
+    private static void generate(Path dir,String alias,String san,String eku)throws Exception{
+        keytool("-genkeypair","-alias",alias,"-keyalg","EC","-groupname","secp256r1",
+                "-dname","CN="+alias,"-validity","2","-ext",san,"-ext",eku,"-storetype","PKCS12",
+                "-keystore",dir.resolve(alias+".p12").toString(),"-storepass",PASS,"-noprompt");
+        keytool("-exportcert","-alias",alias,"-keystore",dir.resolve(alias+".p12").toString(),
+                "-storepass",PASS,"-file",dir.resolve(alias+".cer").toString());
+    }
+    private static void trust(Path dir,String store,String... aliases)throws Exception{
+        for(String a:aliases)keytool("-importcert","-alias",a,"-file",dir.resolve(a+".cer").toString(),
+                "-keystore",dir.resolve(store+".p12").toString(),"-storetype","PKCS12","-storepass",PASS,"-noprompt");
+    }
+    private static void keytool(String... args)throws Exception{
+        var command=new ArrayList<String>();command.add(Path.of(System.getProperty("java.home"),"bin","keytool").toString());
+        command.addAll(Arrays.asList(args));
+        Process p=new ProcessBuilder(command).redirectErrorStream(true).start();
+        byte[] output=p.getInputStream().readAllBytes();
+        if(p.waitFor()!=0)throw new IOException(new String(output,StandardCharsets.UTF_8));
+    }
+    private static KeyStore store(Path dir,String name)throws Exception{
+        var ks=KeyStore.getInstance("PKCS12");
+        try(var in=Files.newInputStream(dir.resolve(name+".p12"))){ks.load(in,PASS.toCharArray());}return ks;
+    }
+    private static X509Certificate certificate(Path dir,String name)throws Exception{return (X509Certificate)store(dir,name).getCertificate(name);}
+    private static SSLContext context(Path dir,String identity,String trust)throws Exception{
+        javax.net.ssl.KeyManager[] managers=new javax.net.ssl.KeyManager[0];
+        if(identity!=null){var km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            km.init(store(dir,identity),PASS.toCharArray());managers=km.getKeyManagers();}
+        var tm=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());tm.init(store(dir,trust));
+        var c=SSLContext.getInstance("TLSv1.3");c.init(managers,tm.getTrustManagers(),null);return c;
+    }
+    private static Signing signing()throws Exception{
+        var ec=KeyPairGenerator.getInstance("EC");ec.initialize(new ECGenParameterSpec("secp256r1"));
+        return new Signing(KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),ec.generateKeyPair());
+    }
+    private void register(String actor,X509Certificate cert,Signing signing)throws Exception{
+        String fp=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+        try(var c=owner.getConnection();var p=c.prepareStatement("""
+            INSERT INTO participant_certificates(fingerprint,participant,valid_from,valid_until)
+            VALUES(?,?,now()-interval '1 hour',now()+interval '1 hour')
+            """)){p.setString(1,fp);p.setString(2,actor);p.executeUpdate();}
+        try(var c=owner.getConnection();var p=c.prepareStatement("""
+            INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until)
+            VALUES(?,'tls-test',?,?,now()-interval '1 hour',now()+interval '1 hour')
+            """)){p.setString(1,actor);p.setBytes(2,signing.pq().getPublic().getEncoded());
+            p.setBytes(3,signing.ec().getPublic().getEncoded());p.executeUpdate();}
+    }
+    private static Signed signed(String actor,Signing signing)throws Exception{
+        var m=new HybridVerifier.Message(actor,"tls-test","pacs.008",UUID.randomUUID(),Instant.now(),"synthetic".getBytes(StandardCharsets.UTF_8));
+        return new Signed(m,sign("ML-DSA-65",signing.pq(),m),sign("SHA256withECDSA",signing.ec(),m));
+    }
+    private static byte[] sign(String alg,KeyPair key,HybridVerifier.Message m)throws Exception{
+        var s=Signature.getInstance(alg);s.initSign(key.getPrivate());s.update(HybridVerifier.signingInput(m));return s.sign();
+    }
+    private static void field(DataOutputStream o,byte[] b)throws IOException{o.writeInt(b.length);o.write(b);}
+    private static int send(SSLContext context,int port,Signed s)throws Exception{
+        try(var socket=(SSLSocket)context.getSocketFactory().createSocket(InetAddress.getLoopbackAddress(),port)){
+            socket.setSoTimeout(6000);socket.setEnabledProtocols(new String[]{"TLSv1.3"});
+            var params=socket.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");socket.setSSLParameters(params);
+            socket.startHandshake();
+            check(socket.getSession().getProtocol().equals("TLSv1.3"),"TLS version");
+            var out=new DataOutputStream(socket.getOutputStream());var m=s.m();
+            for(String value:List.of(m.participant(),m.keyId(),m.operation()))field(out,value.getBytes(StandardCharsets.US_ASCII));
+            out.writeLong(m.requestId().getMostSignificantBits());out.writeLong(m.requestId().getLeastSignificantBits());
+            out.writeLong(m.timestamp().getEpochSecond());out.writeInt(m.timestamp().getNano());
+            field(out,m.body());field(out,s.pq());field(out,s.ec());out.flush();
+            return new DataInputStream(socket.getInputStream()).read();
+        }
+    }
+    private static boolean denied(SSLContext c,int port,Signed s)throws Exception{
+        try{return send(c,port,s)!=1;}catch(IOException expected){return true;}
+    }
+    private long count(UUID id)throws Exception{return query("SELECT count(*) FROM ingress_inbox WHERE request_id=? AND body=convert_to('synthetic','UTF8')",id);}
+    private long claimCount(UUID id)throws Exception{return query("SELECT count(*) FROM authenticated_requests WHERE request_id=?",id);}
+    private long query(String sql,UUID id)throws Exception{
+        try(var c=owner.getConnection();var p=c.prepareStatement(sql)){p.setObject(1,id);try(var r=p.executeQuery()){r.next();return r.getLong(1);}}
+    }
+    private void execute(String sql)throws Exception{try(var c=owner.getConnection();var s=c.createStatement()){s.execute(sql);}}
+    private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
+}
