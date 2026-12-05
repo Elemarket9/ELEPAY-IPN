@@ -20,7 +20,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Callable, Optional, Sequence, TypeVar
 
@@ -56,7 +56,8 @@ RELEASE_RULES = {
     "FRAUD_REVIEW_REJECTED":         (("HELD_FOR_REVIEW",), "RELEASED"),
     "FRAUD_HOLD_EXPIRED":            (("HELD_FOR_REVIEW",), "RELEASED"),
 }
-DEFAULT_MAX_HOLD = timedelta(minutes=30)   # rulebook to confirm; an expired hold is released, never sent
+DEFAULT_MAX_HOLD = timedelta(minutes=30)   # used when a bank has set no policy; an expired hold is released
+SCHEME_MAX_HOLD = timedelta(hours=72)      # outer limit no hold may pass (rulebook to confirm; DB enforces)
 
 
 def make_pool(conninfo: str, *, min_size: int = 2, max_size: int = 20,
@@ -115,7 +116,8 @@ class PositionsLedger:
 
     # ------------------------------------------------------------------ plumbing
     def _tx(self, work: Callable, *, retry_unique: bool = False) -> T:
-        retryable: tuple = (pgerr.DeadlockDetected, pgerr.SerializationFailure)
+        # A lock timeout rolls the whole transaction back, so it is as safe to retry as a deadlock.
+        retryable: tuple = (pgerr.DeadlockDetected, pgerr.SerializationFailure, pgerr.LockNotAvailable)
         if retry_unique:
             retryable += (pgerr.UniqueViolation,)
         for attempt in range(self._max_retries):
@@ -449,35 +451,109 @@ class PositionsLedger:
         return Outcome(transfer_id, target, reason_code)
 
     # ------------------------------------------------------------------ fraud cooling-off holds
-    def hold_for_review(self, transfer_id: uuid.UUID, reason: str, *,
-                        max_hold: timedelta = DEFAULT_MAX_HOLD) -> Outcome:
-        """Fraud cooling-off BEFORE dispatch: funds stay reserved, nothing is sent to the receiver.
-        Distinct from PENDING_INQUIRY (sent, no answer). The sender's bank is alerted."""
-        if not reason or max_hold <= timedelta(0):
-            raise ValueError("a hold needs a reason and a positive maximum duration")
+    # The SENDING participant has the final say on holds on its own outbound payments: its
+    # default hold time, extending or shortening, placing, approving and rejecting. The switch
+    # places score-driven holds and its fraud desk may decide too, but a bank's decision
+    # overrides the switch default. Outer limit: SCHEME_MAX_HOLD from when the hold started.
+
+    def _authority(self, t: dict, participant_id: Optional[str]) -> str:
+        """'SWITCH' for the IPN fraud desk, else the participant, which must be the sender
+        (or its settling sponsor). Any other bank has no authority over this payment."""
+        if participant_id is None:
+            return "SWITCH"
+        if participant_id not in (t["instructing_participant"], t["debit_participant"]):
+            raise E.HoldAuthorityError(f"{participant_id} has no authority over {t['transfer_id']}")
+        return participant_id
+
+    @staticmethod
+    def _hold_action(cur, t: dict, authority: str, actor: str, action: str, old_exp, new_exp, reason) -> None:
+        cur.execute("""INSERT INTO hold_actions (transfer_id, authority, actor, action, old_expires_at, new_expires_at, reason)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    (t["transfer_id"], authority, actor, action, old_exp, new_exp, (reason or "")[:128] or None))
+
+    @staticmethod
+    def _policy(cur, participant_id: str) -> tuple[timedelta, timedelta]:
+        cur.execute("""SELECT default_hold_s, max_hold_s FROM hold_policies WHERE participant_id = %s
+                       ORDER BY policy_id DESC LIMIT 1""", (participant_id,))
+        row = cur.fetchone()
+        if row is None:
+            return DEFAULT_MAX_HOLD, SCHEME_MAX_HOLD
+        return timedelta(seconds=row["default_hold_s"]), timedelta(seconds=row["max_hold_s"])
+
+    def set_hold_policy(self, participant_id: str, *, default_hold: timedelta, max_hold: timedelta, set_by: str) -> None:
+        """The bank's own hold policy for its outbound payments (within 1 minute .. 72 hours)."""
+        lo = timedelta(minutes=1)
+        if not (lo <= default_hold <= max_hold <= SCHEME_MAX_HOLD) or not set_by.strip():
+            raise ValueError(f"need 1 min <= default <= max <= {SCHEME_MAX_HOLD}, and a named setter")
+        self._tx(lambda cur: cur.execute(
+            """INSERT INTO hold_policies (participant_id, default_hold_s, max_hold_s, set_by) VALUES (%s, %s, %s, %s)""",
+            (participant_id, int(default_hold.total_seconds()), int(max_hold.total_seconds()), set_by.strip())))
+
+    def hold_for_review(self, transfer_id: uuid.UUID, reason: str, *, max_hold: Optional[timedelta] = None,
+                        participant_id: Optional[str] = None, actor: str = "fraud-hub") -> Outcome:
+        """Hold BEFORE dispatch: funds stay reserved, nothing is sent. Placed by the switch
+        (score-driven) or by the sending bank itself. Duration defaults to the sending bank's
+        own policy; distinct from PENDING_INQUIRY (sent, no answer)."""
+        if not reason:
+            raise ValueError("a hold needs a reason")
         def work(cur):
             t = self._lock_transfer(cur, transfer_id)
+            authority = self._authority(t, participant_id)
             if t["state"] == "HELD_FOR_REVIEW":
                 return Outcome(transfer_id, "HELD_FOR_REVIEW", duplicate=True)
             if t["state"] != "RESERVED":
                 raise E.IllegalTransition(f"{transfer_id}: only a reserved, undispatched transfer can be held")
-            cur.execute("""UPDATE transfers SET state = 'HELD_FOR_REVIEW', hold_reason = %s,
-                               hold_expires_at = now() + %s WHERE transfer_id = %s""",
-                        (reason[:128], max_hold, transfer_id))
+            default, cap = self._policy(cur, t["instructing_participant"])
+            duration = min(max_hold or default, cap, SCHEME_MAX_HOLD)
+            if duration <= timedelta(0):
+                raise ValueError("hold duration must be positive")
+            cur.execute("""UPDATE transfers SET state = 'HELD_FOR_REVIEW', hold_reason = %s, hold_started_at = now(),
+                               hold_expires_at = now() + %s, hold_placed_by = %s
+                           WHERE transfer_id = %s RETURNING hold_expires_at""",
+                        (reason[:128], duration, authority, transfer_id))
+            exp = cur.fetchone()["hold_expires_at"]
+            self._hold_action(cur, t, authority, actor, "PLACE", None, exp, reason)
             self._outbox(cur, transfer_id, t["instructing_participant"], "TRANSFER_HELD_FOR_REVIEW",
-                         {"transfer_id": str(transfer_id), "end_to_end_id": t["end_to_end_id"],
-                          "reason": reason[:128], "max_hold_seconds": int(max_hold.total_seconds())})
+                         {"transfer_id": str(transfer_id), "end_to_end_id": t["end_to_end_id"], "reason": reason[:128],
+                          "placed_by": authority, "expires_at": exp.isoformat(),
+                          "you_may": ["APPROVE", "REJECT", "EXTEND", "SHORTEN"]})
             return Outcome(transfer_id, "HELD_FOR_REVIEW")
         return self._tx(work)
 
-    def review_hold(self, transfer_id: uuid.UUID, decision: str, reviewer: str,
-                    reason_code: str = "FRAD") -> Outcome:
+    def adjust_hold(self, transfer_id: uuid.UUID, *, participant_id: str, actor: str, expires_in: timedelta,
+                    reason: str) -> datetime:
+        """The sending bank overturns the hold time: a new expiry `expires_in` from now, longer
+        or shorter, up to its own max and never past SCHEME_MAX_HOLD from the hold's start."""
+        if expires_in <= timedelta(0) or not actor.strip():
+            raise ValueError("expires_in must be positive (use review_hold to end a hold now), with a named actor")
+        def work(cur):
+            t = self._lock_transfer(cur, transfer_id)
+            authority = self._authority(t, participant_id)
+            if t["state"] != "HELD_FOR_REVIEW":
+                raise E.IllegalTransition(f"{transfer_id}: not held (state {t['state']})")
+            _, cap = self._policy(cur, t["instructing_participant"])
+            ceiling = t["hold_started_at"] + min(cap, SCHEME_MAX_HOLD)
+            cur.execute("SELECT now() + %s AS want", (expires_in,))
+            want = cur.fetchone()["want"]
+            if want > ceiling:
+                raise E.HoldLimitExceeded(f"new expiry {want.isoformat()} is past the limit {ceiling.isoformat()}")
+            cur.execute("UPDATE transfers SET hold_expires_at = %s WHERE transfer_id = %s", (want, transfer_id))
+            action = "EXTEND" if want > t["hold_expires_at"] else "SHORTEN"
+            self._hold_action(cur, t, authority, actor.strip(), action, t["hold_expires_at"], want, reason)
+            return want
+        return self._tx(work)
+
+    def review_hold(self, transfer_id: uuid.UUID, decision: str, reviewer: str, reason_code: str = "FRAD", *,
+                    participant_id: Optional[str] = None) -> Outcome:
         """APPROVE returns the transfer to RESERVED (the caller then forwards it); REJECT releases
-        the funds to the sender. Nothing was dispatched, so release is always safe."""
+        the funds to the sender. `participant_id` = the sending bank deciding with its own
+        authority; None = the IPN fraud desk. Nothing was dispatched, so release is always safe."""
         if decision not in ("APPROVE", "REJECT") or not reviewer.strip():
             raise ValueError("decision must be APPROVE or REJECT, with a named reviewer")
         def work(cur):
             t = self._lock_transfer(cur, transfer_id)
+            authority = self._authority(t, participant_id)
+            who = f"{authority}:{reviewer.strip()}"[:64]
             if t["state"] != "HELD_FOR_REVIEW":
                 if decision == "REJECT" and t["release_evidence"] == "FRAUD_REVIEW_REJECTED":
                     return Outcome(transfer_id, t["state"], t["reason_code"], duplicate=True)
@@ -486,12 +562,14 @@ class PositionsLedger:
                 raise E.IllegalTransition(f"{transfer_id}: not held for review (state {t['state']})")
             cur.execute("SELECT now() >= %s AS expired", (t["hold_expires_at"],))
             if cur.fetchone()["expired"]:
-                return self._release_locked(cur, t, "RELEASED", "FRAUD_HOLD_EXPIRED", reason_code, (), reviewer.strip())
+                self._hold_action(cur, t, authority, reviewer.strip(), "EXPIRE", t["hold_expires_at"], None, "late decision")
+                return self._release_locked(cur, t, "RELEASED", "FRAUD_HOLD_EXPIRED", reason_code, (), who)
+            self._hold_action(cur, t, authority, reviewer.strip(), decision, t["hold_expires_at"], None, reason_code)
             if decision == "APPROVE":
                 cur.execute("UPDATE transfers SET state = 'RESERVED', reviewed_by = %s WHERE transfer_id = %s",
-                            (reviewer.strip(), transfer_id))
+                            (who, transfer_id))
                 return Outcome(transfer_id, "RESERVED")
-            return self._release_locked(cur, t, "RELEASED", "FRAUD_REVIEW_REJECTED", reason_code, (), reviewer.strip())
+            return self._release_locked(cur, t, "RELEASED", "FRAUD_REVIEW_REJECTED", reason_code, (), who)
         return self._tx(work)
 
     def expire_holds(self, limit: int = 500) -> int:
@@ -501,7 +579,9 @@ class PositionsLedger:
                            ORDER BY hold_expires_at LIMIT %s FOR UPDATE SKIP LOCKED""", (limit,))
             ids = [r["transfer_id"] for r in cur.fetchall()]
             for tid in ids:
-                self._release_locked(cur, self._lock_transfer(cur, tid), "RELEASED", "FRAUD_HOLD_EXPIRED", "FRAD", ())
+                t = self._lock_transfer(cur, tid)
+                self._hold_action(cur, t, "SWITCH", "expiry-job", "EXPIRE", t["hold_expires_at"], None, "hold expired")
+                self._release_locked(cur, t, "RELEASED", "FRAUD_HOLD_EXPIRED", "FRAD", ())
             return len(ids)
         return self._tx(work)
 
