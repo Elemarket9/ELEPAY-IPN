@@ -23,6 +23,7 @@ mkdir -p "$workspace/classes"
 mapfile -t SOURCES < <(find src/main/java src/test/java -name '*.java' | sort)
 javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR" -d "$workspace/classes" "${SOURCES[@]}"
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.SecurityChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Iso8583Checks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.PostgresChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.ParticipantAuthChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.IngressChecks

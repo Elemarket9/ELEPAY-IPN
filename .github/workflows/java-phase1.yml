@@ -41,6 +41,10 @@ jobs:
         run: mvn -B clean package dependency:copy-dependencies
       - name: Verify hybrid signatures and XML rejection
         run: java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.SecurityChecks
+      - name: Verify ISO 8583 codec and development echo
+        env:
+          IPN_ENV: development
+        run: java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.Iso8583Checks
       - name: Verify migrations, settlement and event delivery
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
