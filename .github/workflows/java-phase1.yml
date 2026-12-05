@@ -39,6 +39,8 @@ jobs:
           test -d src/main/java
       - name: Build Java 25 project
         run: mvn -B clean package dependency:copy-dependencies
+      - name: Verify hybrid signatures and XML rejection
+        run: java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.SecurityChecks
       - name: Verify migrations, settlement and event delivery
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
