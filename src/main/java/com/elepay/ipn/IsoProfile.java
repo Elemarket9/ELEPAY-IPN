@@ -25,7 +25,7 @@ import org.xml.sax.SAXException;
 
 /** Strict, version-pinned development participant profile, not a Ghana-certified wire contract. */
 public final class IsoProfile {
-    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09", CANCELLATION="camt.056.001.08", RESOLUTION="camt.029.001.09";
+    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09", CANCELLATION="camt.056.001.08", RESOLUTION="camt.029.001.09", RTP="pain.013.001.07", RTP_STATUS="pain.014.001.07";
     public static final String SWITCH="IPN";
     private static final String PREFIX="urn:iso:std:iso:20022:tech:xsd:";
     private static final ZoneId GHANA=ZoneId.of("Africa/Accra");
@@ -45,11 +45,11 @@ public final class IsoProfile {
         Map.entry(RESOLUTION,"8bb500a648f2e6e1c17fbe4b24620b37de35fc9ef20cbcbdce084bd4db276d57"));
     private final Map<String,HardenedXml> schemas;
 
-    public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn,Cancellation,Resolution {
+    public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn,Cancellation,Resolution,RequestToPay,RequestDecision {
         String messageId(); UUID uetr();
     }
     public record Credit(String messageId,UUID uetr,String sender,String receiver,String endToEnd,
-                         String transactionId,BigDecimal amount) implements Message {}
+                         String transactionId,BigDecimal amount,String partyDigest) implements Message {}
     public record Original(String version,String messageId,String endToEnd,String transactionId,UUID uetr) {}
     public record PaymentReturn(String messageId,UUID uetr,Original original,String returnId,String receiver,
                                 BigDecimal originalAmount,BigDecimal amount,String reason) implements Message {}
@@ -57,6 +57,10 @@ public final class IsoProfile {
                                String receiver,BigDecimal originalAmount,String reason) implements Message {}
     public record Resolution(String messageId,UUID uetr,Original original,String cancellationId,
                              String requester,BigDecimal originalAmount,String outcome,String reason) implements Message {}
+    public record RequestToPay(String messageId,UUID uetr,String payer,String creditor,String paymentInfoId,
+                              String endToEnd,BigDecimal amount,String partyDigest,Instant execution,Instant expiry) implements Message {}
+    public record RequestDecision(String messageId,UUID uetr,String creditor,String originalMessage,String paymentInfoId,
+                                  String endToEnd,String code,String reason) implements Message {}
     public record Status(String messageId,UUID uetr,Original original,String code,String reason) implements Message {}
     public record Inquiry(String messageId,UUID uetr,Original original) implements Message {}
 
@@ -87,6 +91,8 @@ public final class IsoProfile {
             case "pacs.004" -> RETURN;
             case "camt.056" -> CANCELLATION;
             case "camt.029" -> RESOLUTION;
+            case "pain.013" -> RTP;
+            case "pain.014" -> RTP_STATUS;
             default -> throw new ClearingException("unsupported_iso_operation");
         };
     }
@@ -101,6 +107,8 @@ public final class IsoProfile {
                 case RETURN -> "PmtRtr";
                 case CANCELLATION -> "FIToFIPmtCxlReq";
                 case RESOLUTION -> "RsltnOfInvstgtn";
+                case RTP -> "CdtrPmtActvtnReq";
+                case RTP_STATUS -> "CdtrPmtActvtnReqStsRpt";
                 default -> "FIToFIPmtStsReq";
             };
             if(!PREFIX.concat(version).equals(root.getNamespaceURI())||!"Document".equals(root.getLocalName()))
@@ -113,6 +121,8 @@ public final class IsoProfile {
             Instant created=OffsetDateTime.parse(text(group,"CreDtTm")).toInstant();
             if(Duration.between(created,signedAt).abs().compareTo(Duration.ofMinutes(5))>0)
                 throw new ClearingException("iso_timestamp");
+            if(RTP.equals(version))return requestToPay(payload,group,msg,actor,created);
+            if(RTP_STATUS.equals(version))return requestDecision(payload,group,msg,actor);
             if(!actor.equals(agent(group,"InstgAgt")))throw new ClearingException("iso_actor_mismatch");
             String target=agent(group,"InstdAgt");
             return switch(version){
@@ -122,6 +132,71 @@ public final class IsoProfile {
                 default -> inquiry(payload,group,msg,target);
             };
         }catch(SAXException | DateTimeParseException e){throw invalid();}
+    }
+
+    private static RequestToPay requestToPay(Element payload,Element group,String msg,String actor,Instant created){
+        allowed(payload,"GrpHdr","PmtInf");
+        allowed(group,"MsgId","CreDtTm","NbOfTxs","CtrlSum","InitgPty");
+        if(!"1".equals(text(group,"NbOfTxs"))||!actor.equals(simpleName(group,"InitgPty")))throw invalid();
+        Element p=one(payload,"PmtInf");
+        allowed(p,"PmtInfId","PmtMtd","ReqdExctnDt","XpryDt","Dbtr","DbtrAcct","DbtrAgt","CdtTrfTx");
+        if(!"TRF".equals(text(p,"PmtMtd")))throw invalid();
+        Instant execution=instantChoice(p,"ReqdExctnDt"),expiry=instantChoice(p,"XpryDt");
+        if(execution.isBefore(created)||!expiry.isAfter(execution)||Duration.between(created,expiry).compareTo(Duration.ofHours(24))>0)
+            throw invalid();
+        Element tx=one(p,"CdtTrfTx");
+        allowed(tx,"PmtId","Amt","ChrgBr","CdtrAgt","Cdtr","CdtrAcct");
+        String payer=agent(p,"DbtrAgt"),creditor=agent(tx,"CdtrAgt");
+        if(!actor.equals(creditor)||payer.equals(creditor)||SWITCH.equals(payer)||SWITCH.equals(creditor)||
+                !"SLEV".equals(text(tx,"ChrgBr")))throw invalid();
+        Element amountElement=one(tx,"Amt");allowed(amountElement,"InstdAmt");
+        BigDecimal amount=money(one(amountElement,"InstdAmt"));
+        if(has(group,"CtrlSum")&&Money.parse(text(group,"CtrlSum")).compareTo(amount)!=0)throw invalid();
+        Element ids=one(tx,"PmtId");allowed(ids,"EndToEndId","UETR");
+        return new RequestToPay(msg,uuid(text(ids,"UETR")),payer,creditor,id(text(p,"PmtInfId")),
+                id(text(ids,"EndToEndId")),amount,partyDigest(p,tx),execution,expiry);
+    }
+
+    private static RequestDecision requestDecision(Element payload,Element group,String msg,String actor){
+        allowed(payload,"GrpHdr","OrgnlGrpInfAndSts","OrgnlPmtInfAndSts");
+        allowed(group,"MsgId","CreDtTm","InitgPty","DbtrAgt","CdtrAgt");
+        if(!actor.equals(simpleName(group,"InitgPty"))||!actor.equals(agent(group,"DbtrAgt")))throw invalid();
+        String creditor=agent(group,"CdtrAgt");
+        if(actor.equals(creditor)||SWITCH.equals(creditor))throw invalid();
+        Element original=one(payload,"OrgnlGrpInfAndSts");allowed(original,"OrgnlMsgId","OrgnlMsgNmId");
+        if(!RTP.equals(text(original,"OrgnlMsgNmId")))throw invalid();
+        Element p=one(payload,"OrgnlPmtInfAndSts");allowed(p,"OrgnlPmtInfId","TxInfAndSts");
+        Element tx=one(p,"TxInfAndSts");allowed(tx,"OrgnlEndToEndId","OrgnlUETR","TxSts","StsRsnInf");
+        String code=text(tx,"TxSts"),reason=null;
+        if(!Set.of("ACCP","RJCT","PDNG").contains(code))throw new ClearingException("rtp_status_not_allowed");
+        if("RJCT".equals(code)){
+            Element info=one(tx,"StsRsnInf");allowed(info,"Rsn");Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
+            reason=text(rsn,"Cd");if(!Set.of("MS03","AG01","AC04").contains(reason))throw invalid();
+        }else if(has(tx,"StsRsnInf"))throw invalid();
+        return new RequestDecision(msg,uuid(text(tx,"OrgnlUETR")),creditor,id(text(original,"OrgnlMsgId")),
+                id(text(p,"OrgnlPmtInfId")),id(text(tx,"OrgnlEndToEndId")),code,reason);
+    }
+
+    private static Instant instantChoice(Element p,String name){
+        Element choice=one(p,name);allowed(choice,"DtTm");
+        return OffsetDateTime.parse(text(choice,"DtTm")).toInstant();
+    }
+    private static String simpleName(Element p,String name){
+        Element party=one(p,name);allowed(party,"Nm");String value=text(party,"Nm");nonblank(value);return value;
+    }
+    private static String simpleAccount(Element p,String name){
+        Element account=one(p,name);allowed(account,"Id");Element ident=one(account,"Id");allowed(ident,"Othr");
+        Element other=one(ident,"Othr");allowed(other,"Id");return id(text(other,"Id"));
+    }
+    private static String partyDigest(Element debtor,Element creditor){
+        String[] fields={simpleName(debtor,"Dbtr"),simpleAccount(debtor,"DbtrAcct"),
+                         simpleName(creditor,"Cdtr"),simpleAccount(creditor,"CdtrAcct")};
+        var input=new StringBuilder("IPN-RTP-PARTIES-V1:");
+        for(String f:fields)input.append(f.length()).append(':').append(f);
+        return digest(input.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    private static String optionalPartyDigest(Element debtor,Element creditor){
+        try{return partyDigest(debtor,creditor);}catch(ClearingException e){return null;}
     }
 
     private static Resolution resolution(Element payload,String actor,Instant signedAt){
@@ -220,7 +295,7 @@ public final class IsoProfile {
         }
         Element ids=one(tx,"PmtId");
         allowed(ids,"InstrId","EndToEndId","TxId","UETR");
-        return new Credit(msg,uuid(text(ids,"UETR")),actor,target,id(text(ids,"EndToEndId")),id(text(ids,"TxId")),amount);
+        return new Credit(msg,uuid(text(ids,"UETR")),actor,target,id(text(ids,"EndToEndId")),id(text(ids,"TxId")),amount,optionalPartyDigest(tx,tx));
     }
 
     private static PaymentReturn paymentReturn(Element payload,Element group,String msg,String actor,String target,Instant created){

@@ -70,6 +70,9 @@ public final class JdbcClearingStore {
         BigDecimal amount = Money.parse(rawAmount);
         String digest = payloadSha256 == null ? canonicalDigest(sender,receiver,id,amount) : payloadSha256;
         return transact(false, c -> {
+            try(var p=c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,0))")){
+                p.setString(1,"uetr:"+id);p.execute();
+            }
             Transfer existing = one(c, "SELECT " + TRANSFER_FIELDS + " FROM transfers WHERE id=?",
                     JdbcClearingStore::readTransfer, id);
             if (existing != null) return replay(c,existing,sender,receiver,amount,digest);
@@ -268,6 +271,18 @@ public final class JdbcClearingStore {
                     AND (t.state<>'SETTLED_FINAL' OR t.amount<>(SELECT coalesce(sum(v.amount),0)
                     FROM iso_recall_return_links l JOIN transfers v ON v.id=l.reverse_transfer
                     WHERE l.original_uetr=t.id AND v.state='SETTLED_FINAL')))
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_rtp_requests r JOIN transfers t ON t.id=r.uetr
+                   LEFT JOIN iso_rtp_payment_links l ON l.uetr=r.uetr
+                   LEFT JOIN iso_rtp_decisions d ON d.uetr=r.uetr
+                   LEFT JOIN iso_transfer_reference f ON f.uetr=t.id
+                   WHERE l.uetr IS NULL OR d.outcome IS DISTINCT FROM 'ACCP' OR d.payer<>r.payer
+                     OR t.sender<>r.payer OR t.receiver<>r.creditor OR t.amount<>r.amount
+                     OR l.party_digest<>r.party_digest OR f.end_to_end_id IS DISTINCT FROM r.end_to_end_id
+                     OR t.created_at<r.execution_at OR t.created_at>=r.expires_at
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_rtp_decisions d JOIN iso_rtp_requests r USING(uetr)
+                   WHERE d.payer<>r.payer OR d.decided_at>=r.expires_at
                 ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events

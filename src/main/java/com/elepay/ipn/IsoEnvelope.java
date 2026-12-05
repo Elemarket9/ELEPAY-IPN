@@ -66,6 +66,8 @@ public final class IsoEnvelope {
             case IsoProfile.PaymentReturn m -> m.receiver();
             case IsoProfile.Cancellation m -> m.receiver();
             case IsoProfile.Resolution m -> m.requester();
+            case IsoProfile.RequestToPay m -> m.payer();
+            case IsoProfile.RequestDecision m -> m.creditor();
             case IsoProfile.Status ignored -> IsoProfile.SWITCH;
             case IsoProfile.Inquiry ignored -> IsoProfile.SWITCH;
         };

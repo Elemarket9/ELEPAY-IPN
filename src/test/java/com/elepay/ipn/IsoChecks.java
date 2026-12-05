@@ -31,6 +31,7 @@ public final class IsoChecks {
     private void run()throws Exception{
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
         bahChecks(a,b);
+        rtpChecks(a,b,c);
         Payment p=payment();
         String xml=credit(p,"10.25");
         check(profile.parse("pacs.008",A,p.at(),bytes(xml)) instanceof IsoProfile.Credit,"schema and business validation");
@@ -120,6 +121,80 @@ public final class IsoChecks {
         accountReports();
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void rtpChecks(Keys a,Keys b,Keys c)throws Exception{
+        var view=new IsoRequestToPay(runtime);
+        Payment p=payment();
+        String info=shortId(), requestMsg=shortId();
+        String request=rtpXml(p,requestMsg,info,"8.50",p.at(),p.at().plusSeconds(600));
+        UUID requestId=admit(b,"pain.013",p.at(),request);
+        expect(processor.process(B,requestId),"PDNG");
+        expect(processor.process(B,admit(b,"pain.013",p.at(),request)),"PDNG");
+        check(view.find(A,p.id()).state().equals("PENDING"),"request pending");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"request cannot reserve");
+        try{view.find(C,p.id());throw new AssertionError("foreign request");}catch(ClearingException e){check("rtp_not_found".equals(e.code()),e.code());}
+        try{new IsoStatusReports(runtime,profile).report(B,requestId);throw new AssertionError("request emitted as payment status");}
+        catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
+        error(processor.process(B,admit(b,"pain.013",p.at(),request.replace("8.50","8.51"))),"iso_message_id_conflict");
+        error(processor.process(A,admit(a,"pacs.008",p.at(),credit(p,"8.50"))),"rtp_not_accepted");
+        try{ledger.reserve(A,B,p.id(),"8.50");throw new AssertionError("unlinked direct reserve");}
+        catch(SQLException e){check("23514".equals(e.getSQLState()),e.toString());}
+        check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"unlinked reserve rolled back");
+        error(processor.process(C,admit(c,"pain.014",p.at(),rtpDecision(p,requestMsg,info,C,B,"ACCP"))),"rtp_not_found");
+        error(processor.process(A,admit(a,"pain.014",p.at(),rtpDecision(p,requestMsg,shortId(),A,B,"ACCP"))),"iso_reference_mismatch");
+        error(processor.process(A,admit(a,"pain.014",p.at(),rtpDecision(p,requestMsg,info,A,B,"ACSC"))),"rtp_status_not_allowed");
+        expect(processor.process(A,admit(a,"pain.014",p.at(),rtpDecision(p,requestMsg,info,A,B,"PDNG"))),"PDNG");
+        check(view.find(B,p.id()).state().equals("PENDING"),"provisional status not authorization");
+        String accept=rtpDecision(p,requestMsg,info,A,B,"ACCP");
+        UUID acceptId=admit(a,"pain.014",p.at(),accept);
+        expect(processor.process(A,acceptId),"PDNG");
+        expect(processor.process(A,admit(a,"pain.014",p.at(),accept)),"PDNG");
+        check(view.find(B,p.id()).state().equals("ACCEPTED"),"payer accepted");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"acceptance cannot reserve");
+        error(processor.process(A,admit(a,"pain.014",p.at(),rtpDecision(p,requestMsg,info,A,B,"RJCT"))),"rtp_already_decided");
+        Payment wrong=new Payment(p.id(),shortId(),p.end(),shortId(),p.at());
+        error(processor.process(A,admit(a,"pacs.008",p.at(),credit(wrong,"8.51"))),"rtp_payment_mismatch");
+        wrong=new Payment(p.id(),shortId(),p.end(),shortId(),p.at());
+        error(processor.process(A,admit(a,"pacs.008",p.at(),credit(wrong,"8.50").replace("TEST2","OTHER"))),"rtp_payment_mismatch");
+        Payment pay=new Payment(p.id(),shortId(),p.end(),shortId(),p.at());
+        String payment=credit(pay,"8.50");
+        UUID q1=admit(a,"pacs.008",p.at(),payment),q2=admit(a,"pacs.008",p.at(),payment);
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var x=pool.submit(()->processor.process(A,q1));var y=pool.submit(()->processor.process(A,q2));
+            expect(x.get(),"PDNG");expect(y.get(),"PDNG");
+        }
+        check(view.find(A,p.id()).state().equals("PAYMENT_PENDING"),"linked payment reserved");
+        check(count("SELECT count(*) FROM iso_rtp_payment_links WHERE uetr=?",p.id())==1,"exactly one link");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==0,"no premature posting");
+        expect(processor.process(B,admit(b,"pacs.002",p.at(),status(pay,B,"ACSP",null))),"ACSC");
+        check(view.find(B,p.id()).state().equals("PAID"),"settlement evidence only");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"one posting");
+
+        Payment refused=payment();String ri=shortId(),rm=shortId();
+        expect(processor.process(B,admit(b,"pain.013",refused.at(),rtpXml(refused,rm,ri,"1.00",refused.at(),refused.at().plusSeconds(600)))),"PDNG");
+        expect(processor.process(A,admit(a,"pain.014",refused.at(),rtpDecision(refused,rm,ri,A,B,"RJCT"))),"PDNG");
+        check(view.find(B,refused.id()).state().equals("DECLINED"),"decline recorded");
+        error(processor.process(A,admit(a,"pacs.008",refused.at(),credit(refused,"1.00"))),"rtp_not_accepted");
+        Payment expired=new Payment(UUID.randomUUID(),shortId(),shortId(),shortId(),Instant.now().minusSeconds(60));
+        error(processor.process(B,admit(b,"pain.013",expired.at(),rtpXml(expired,shortId(),shortId(),"1.00",expired.at(),expired.at().plusSeconds(30)))),"rtp_expired");
+        Payment future=payment();String fi=shortId(),fm=shortId();
+        expect(processor.process(B,admit(b,"pain.013",future.at(),rtpXml(future,fm,fi,"1.00",future.at().plusSeconds(120),future.at().plusSeconds(600)))),"PDNG");
+        expect(processor.process(A,admit(a,"pain.014",future.at(),rtpDecision(future,fm,fi,A,B,"ACCP"))),"PDNG");
+        error(processor.process(A,admit(a,"pacs.008",future.at(),credit(future,"1.00"))),"rtp_not_due");
+        check(ledger.reconcile(),"RTP linked reconciliation");
+        System.out.println("PASS: pain.013/014 payer authorization, expiry, exact account/amount linkage, concurrency and financial finality");
+    }
+    private static String rtpXml(Payment p,String msg,String info,String amount,Instant execution,Instant expiry){
+        String g="<GrpHdr><MsgId>"+msg+"</MsgId><CreDtTm>"+p.at()+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+"</CtrlSum><InitgPty><Nm>"+B+"</Nm></InitgPty></GrpHdr>";
+        String pi="<PmtInf><PmtInfId>"+info+"</PmtInfId><PmtMtd>TRF</PmtMtd><ReqdExctnDt><DtTm>"+execution+"</DtTm></ReqdExctnDt><XpryDt><DtTm>"+expiry+"</DtTm></XpryDt><Dbtr><Nm>Test Sender</Nm></Dbtr><DbtrAcct><Id><Othr><Id>TEST1</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A);
+        String tx="<CdtTrfTx><PmtId><EndToEndId>"+p.end()+"</EndToEndId><UETR>"+p.id()+"</UETR></PmtId><Amt><InstdAmt Ccy=\"GHS\">"+amount+"</InstdAmt></Amt><ChrgBr>SLEV</ChrgBr>"+agent("CdtrAgt",B)+"<Cdtr><Nm>Test Receiver</Nm></Cdtr><CdtrAcct><Id><Othr><Id>TEST2</Id></Othr></Id></CdtrAcct></CdtTrfTx></PmtInf>";
+        return doc(IsoProfile.RTP,"CdtrPmtActvtnReq",g+pi+tx);
+    }
+    private static String rtpDecision(Payment p,String msg,String info,String from,String to,String code){
+        String g="<GrpHdr><MsgId>"+shortId()+"</MsgId><CreDtTm>"+Instant.now()+"</CreDtTm><InitgPty><Nm>"+from+"</Nm></InitgPty>"+agent("DbtrAgt",from)+agent("CdtrAgt",to)+"</GrpHdr>";
+        String original="<OrgnlGrpInfAndSts><OrgnlMsgId>"+msg+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.RTP+"</OrgnlMsgNmId></OrgnlGrpInfAndSts>";
+        String tx="<OrgnlPmtInfAndSts><OrgnlPmtInfId>"+info+"</OrgnlPmtInfId><TxInfAndSts><OrgnlEndToEndId>"+p.end()+"</OrgnlEndToEndId><OrgnlUETR>"+p.id()+"</OrgnlUETR><TxSts>"+code+"</TxSts>"+("RJCT".equals(code)?"<StsRsnInf><Rsn><Cd>MS03</Cd></Rsn></StsRsnInf>":"")+"</TxInfAndSts></OrgnlPmtInfAndSts>";
+        return doc(IsoProfile.RTP_STATUS,"CdtrPmtActvtnReqStsRpt",g+original+tx);
     }
     private void bahChecks(Keys a,Keys b)throws Exception{
         Payment p=payment();String doc=credit(p,"1.00");
@@ -368,7 +443,7 @@ public final class IsoChecks {
     }
     private UUID admit(Keys k,String op,Instant at,String xml)throws Exception{
         boolean assignment=op.startsWith("camt.");
-        String tag=assignment?"Assgne":"InstdAgt";
+        String tag=assignment?"Assgne":op.equals("pain.013")?"DbtrAgt":op.equals("pain.014")?"CdtrAgt":"InstdAgt";
         String target=match(xml,"<"+tag+">.*?<MmbId>([^<]+)</MmbId>");
         String id=match(xml,assignment?"<Assgnmt><Id>([^<]+)</Id>":"<MsgId>([^<]+)</MsgId>");
         Instant created=Instant.parse(match(xml,"<CreDtTm>([^<]+)</CreDtTm>"));
