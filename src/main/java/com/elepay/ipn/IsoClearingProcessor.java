@@ -1,0 +1,136 @@
+package com.elepay.ipn;
+
+import java.io.IOException;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import javax.sql.DataSource;
+import javax.xml.parsers.ParserConfigurationException;
+
+/** Explicit internal inbox processing. No externally callable API or polling daemon. */
+public final class IsoClearingProcessor {
+    private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private final DataSource source;
+    private final IsoProfile profile;
+    public record Result(UUID uetr,String status,String error) {}
+    private record Inbox(String operation,byte[] body,OffsetDateTime signedAt) {}
+    private record Receipt(String operation,String hash,Result result) {}
+    private record Ref(String message,String endToEnd,String transaction) {}
+
+    public IsoClearingProcessor(DataSource source,IsoProfile profile){
+        this.source=Objects.requireNonNull(source);this.profile=Objects.requireNonNull(profile);
+    }
+
+    public Result process(String actor,UUID requestId)throws SQLException,IOException,ParserConfigurationException{
+        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        if(actor==null||!MEMBER.matcher(actor).matches()||requestId==null)throw new ClearingException("invalid_request");
+        try(Connection c=source.getConnection()){
+            c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            c.setAutoCommit(false);
+            try{
+                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='3s'");s.execute("SET LOCAL statement_timeout='5s'");}
+                lock(c,"request:"+actor+":"+requestId);
+                Result existing=one(c,"SELECT uetr,status,error_code FROM iso_processing_results WHERE participant=? AND request_id=?",IsoClearingProcessor::result,actor,requestId);
+                if(existing!=null){c.commit();return existing;}
+                Inbox inbox=one(c,"SELECT * FROM read_iso_inbox(?,?)",
+                    r->new Inbox(r.getString("operation"),r.getBytes("body"),r.getObject("signed_at",OffsetDateTime.class)),actor,requestId);
+                if(inbox==null)throw new ClearingException("request_not_found");
+                Result answer;
+                IsoProfile.Message message=null;
+                try{message=profile.parse(inbox.operation(),actor,inbox.signedAt().toInstant(),inbox.body());}
+                catch(ClearingException e){ /* malformed requests never reach the ledger */
+                    answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();return answer;
+                }
+                String hash=IsoProfile.digest(inbox.body());
+                lock(c,"message:"+actor+":"+message.messageId());
+                Receipt receipt=one(c,"SELECT operation,body_hash,uetr,status,error_code FROM iso_message_receipts WHERE participant=? AND message_id=?",
+                    r->new Receipt(r.getString("operation"),r.getString("body_hash"),result(r)),actor,message.messageId());
+                if(receipt!=null){
+                    answer=receipt.operation().equals(inbox.operation())&&receipt.hash().equals(hash)?
+                        receipt.result():new Result(null,null,"iso_message_id_conflict");
+                }else{
+                    lock(c,"uetr:"+message.uetr());
+                    var savepoint=c.setSavepoint();
+                    try{
+                        answer=apply(c,actor,message,hash);
+                    }catch(ClearingException e){
+                        c.rollback(savepoint);
+                        answer=new Result(null,null,e.code());
+                    }
+                    c.releaseSavepoint(savepoint);
+                    update(c,"INSERT INTO iso_message_receipts(participant,message_id,operation,body_hash,uetr,status,error_code) VALUES(?,?,?,?,?,?,?)",
+                        actor,message.messageId(),inbox.operation(),hash,answer.uetr(),answer.status(),answer.error());
+                }
+                insertResult(c,actor,requestId,answer);
+                c.commit();return answer;
+            }catch(SQLException|IOException|ParserConfigurationException|RuntimeException|Error e){
+                try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;
+            }
+        }
+    }
+
+    private Result apply(Connection c,String actor,IsoProfile.Message message,String hash)throws SQLException{
+        JdbcClearingStore ledger=new JdbcClearingStore(source).boundTo(c);
+        if(message instanceof IsoProfile.Credit credit){
+            // Reserve and persist original ISO references in the very same transaction.
+            // A collision with a non-ISO transfer must not be adopted as an ISO payment.
+            lock(c,"transaction:"+actor+":"+credit.transactionId());
+            Ref known=reference(c,credit.uetr());
+            if(known!=null)throw new ClearingException("iso_uetr_conflict");
+            if(one(c,"SELECT id FROM transfers WHERE id=?",r->r.getObject(1,UUID.class),credit.uetr())!=null)
+                throw new ClearingException("iso_uetr_conflict");
+            if(one(c,"SELECT uetr FROM iso_transfer_reference WHERE sender=? AND transaction_id=?",
+                    r->r.getObject(1,UUID.class),actor,credit.transactionId())!=null)
+                throw new ClearingException("iso_transaction_id_conflict");
+            var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash);
+            update(c,"INSERT INTO iso_transfer_reference(uetr,sender,original_message_id,end_to_end_id,transaction_id) VALUES(?,?,?,?,?)",
+                    credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
+            return state(transfer);
+        }
+        IsoProfile.Original original=message instanceof IsoProfile.Status s?s.original():((IsoProfile.Inquiry)message).original();
+        var transfer=ledger.inquiry(actor,original.uetr());
+        if(message instanceof IsoProfile.Status&&!actor.equals(transfer.receiver()))
+            throw new ClearingException("transfer_not_found");
+        Ref ref=reference(c,original.uetr());
+        if(ref==null||!ref.message().equals(original.messageId())||!ref.endToEnd().equals(original.endToEnd())||
+                !ref.transaction().equals(original.transactionId()))throw new ClearingException("iso_reference_mismatch");
+        if(message instanceof IsoProfile.Status status){
+            if(status.code().equals("ACSP"))transfer=ledger.decide(actor,original.uetr(),JdbcClearingStore.Decision.ACCEPT);
+            else if(status.code().equals("RJCT")){
+                String previous=one(c,"SELECT reason FROM iso_rejection_reasons WHERE uetr=?",r->r.getString(1),original.uetr());
+                if(previous!=null&&!previous.equals(status.reason()))throw new ClearingException("iso_rejection_reason_conflict");
+                transfer=ledger.decide(actor,original.uetr(),JdbcClearingStore.Decision.REJECT);
+                if(previous==null)update(c,"INSERT INTO iso_rejection_reasons(uetr,reason) VALUES(?,?)",original.uetr(),status.reason());
+            }
+        }
+        return state(transfer);
+    }
+    private static Result state(JdbcClearingStore.Transfer t){
+        return new Result(t.id(),switch(t.state()){case SETTLED_FINAL->"ACSC";case REJECTED->"RJCT";default->"PDNG";},null);
+    }
+    private static Ref reference(Connection c,UUID uetr)throws SQLException{
+        return one(c,"SELECT original_message_id,end_to_end_id,transaction_id FROM iso_transfer_reference WHERE uetr=?",
+            r->new Ref(r.getString(1),r.getString(2),r.getString(3)),uetr);
+    }
+    private static Result result(ResultSet r)throws SQLException{return new Result(r.getObject("uetr",UUID.class),r.getString("status"),r.getString("error_code"));}
+    private static void insertResult(Connection c,String actor,UUID id,Result r)throws SQLException{
+        update(c,"INSERT INTO iso_processing_results(participant,request_id,uetr,status,error_code) VALUES(?,?,?,?,?)",
+            actor,id,r.uetr(),r.status(),r.error());
+    }
+    private static void lock(Connection c,String key)throws SQLException{
+        try(var p=c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,0))")){p.setString(1,key);p.execute();}
+    }
+    private static void update(Connection c,String sql,Object... args)throws SQLException{
+        try(var p=c.prepareStatement(sql)){bind(p,args);if(p.executeUpdate()!=1)throw new SQLException("unexpected ISO write count");}
+    }
+    private static <T>T one(Connection c,String sql,Read<T> read,Object... args)throws SQLException{
+        try(var p=c.prepareStatement(sql)){bind(p,args);try(var r=p.executeQuery()){
+            if(!r.next())return null;T value=read.get(r);if(r.next())throw new SQLException("unexpected ISO row count");return value;}}
+    }
+    private static void bind(java.sql.PreparedStatement p,Object... args)throws SQLException{for(int i=0;i<args.length;i++)p.setObject(i+1,args[i]);}
+    @FunctionalInterface private interface Read<T>{T get(ResultSet r)throws SQLException;}
+}
