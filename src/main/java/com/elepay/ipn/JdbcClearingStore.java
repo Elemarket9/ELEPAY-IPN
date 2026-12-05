@@ -26,6 +26,7 @@ public final class JdbcClearingStore {
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final String TRANSFER_FIELDS = "id,sender,receiver,amount,state";
     private final DataSource source;
+    private final Connection boundConnection;
 
     public enum State { AWAITING, PENDING_INQUIRY, SETTLED_FINAL, REJECTED }
     public enum Decision { ACCEPT, REJECT }
@@ -38,7 +39,15 @@ public final class JdbcClearingStore {
                               BigDecimal amount, byte[] previous, byte[] hash) {}
     private record Head(long sequence, byte[] hash) {}
 
-    public JdbcClearingStore(DataSource source) { this.source = Objects.requireNonNull(source); }
+    public JdbcClearingStore(DataSource source) { this(source,null); }
+    private JdbcClearingStore(DataSource source,Connection bound) {
+        this.source=Objects.requireNonNull(source);this.boundConnection=bound;
+    }
+    /** Internal worker owns commit and rollback for the whole ISO transaction. */
+    JdbcClearingStore boundTo(Connection c) throws SQLException {
+        if(c.getAutoCommit())throw new SQLException("ISO worker requires explicit transaction");
+        return new JdbcClearingStore(source,c);
+    }
 
     public Transfer reserve(String sender, String receiver, UUID id, String rawAmount) throws SQLException {
         return reserveInternal(sender,receiver,id,rawAmount,null);
@@ -289,6 +298,7 @@ public final class JdbcClearingStore {
     }
 
     private <T> T transact(boolean readOnly, Work<T> work) throws SQLException {
+        if(boundConnection!=null)return work.run(boundConnection);
         try (Connection c = source.getConnection()) {
             c.setReadOnly(readOnly);
             c.setTransactionIsolation(readOnly ? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_READ_COMMITTED);
