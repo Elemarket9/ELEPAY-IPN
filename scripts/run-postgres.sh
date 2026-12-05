@@ -12,7 +12,9 @@ pg_ctl -D "$workspace/db" -l "$workspace/postgres.log" -o "-h 127.0.0.1 -k '' -p
 export PGHOST=127.0.0.1 PGPORT=$port PGUSER=ipn_owner
 createdb elepay_ipn_java_test
 psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_java_test -c 'CREATE ROLE ipn_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE'
-psql -X -v ON_ERROR_STOP=1 --single-transaction -d elepay_ipn_java_test -f src/main/resources/db/migration/V001__clearing_foundation.sql >/dev/null
+for migration in src/main/resources/db/migration/V*.sql; do
+  psql -X -v ON_ERROR_STOP=1 --single-transaction -d elepay_ipn_java_test -f "$migration" >/dev/null
+done
 psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_java_test -f scripts/bootstrap-development.sql >/dev/null
 export IPN_OWNER_URL="jdbc:postgresql://127.0.0.1:$port/elepay_ipn_java_test" IPN_OWNER_USER=ipn_owner
 export IPN_DB_URL="$IPN_OWNER_URL" IPN_DB_USER=ipn_app IPN_ENV=development
