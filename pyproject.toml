@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elepay-ipn-development"
+version = "0.1.0"
+description = "Standalone ELEPAY IPN Phase 1 isolated development"
+requires-python = ">=3.12"
+dependencies = ["psycopg[binary]==3.3.3", "lxml==6.1.1", "cryptography==50.0.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+elepay-ipn = "ipn.server:main"
+
+[tool.setuptools]
+packages = ["ipn"]
+
+[tool.setuptools.package-data]
+ipn = ["*.sql", "schemas/*.xsd"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

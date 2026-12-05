@@ -1,0 +1,6 @@
+**
+!pyproject.toml
+!ipn/
+!ipn/**
+ipn/**/__pycache__
+ipn/**/*.pyc

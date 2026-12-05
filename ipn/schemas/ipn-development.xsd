@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Minimal ELEPAY development profile. Not the ISO 20022 schemas or a certified participant message profile. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:ipn="urn:elepay:ipn:development:1"
+           targetNamespace="urn:elepay:ipn:development:1"
+           elementFormDefault="qualified">
+  <xs:simpleType name="Reference">
+    <xs:restriction base="xs:string">
+      <xs:minLength value="1"/><xs:maxLength value="64"/>
+      <xs:pattern value="[A-Za-z0-9][A-Za-z0-9_.:-]*"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Participant">
+    <xs:restriction base="xs:string">
+      <xs:minLength value="1"/><xs:maxLength value="32"/>
+      <xs:pattern value="[A-Z0-9][A-Z0-9-]*"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="GhsAmount">
+    <xs:restriction base="xs:decimal">
+      <xs:totalDigits value="20"/>
+      <xs:fractionDigits value="4"/>
+      <xs:minExclusive value="0"/>
+      <xs:maxInclusive value="9999999999999999.9999"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Decision">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="ACCP"/><xs:enumeration value="RJCT"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="pacs008">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="EndToEndId" type="ipn:Reference"/>
+        <xs:element name="ReceiverId" type="ipn:Participant"/>
+        <xs:element name="Amount" type="ipn:GhsAmount"/>
+        <xs:element name="RequestReference" type="ipn:Reference" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="pacs002">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="EndToEndId" type="ipn:Reference"/>
+        <xs:element name="Status" type="ipn:Decision"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="pacs028">
+    <xs:complexType>
+      <xs:sequence><xs:element name="EndToEndId" type="ipn:Reference"/></xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
