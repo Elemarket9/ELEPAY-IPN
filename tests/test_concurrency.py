@@ -95,6 +95,13 @@ def test_mixed_workload_reconciles_and_chain_verifies(pool, sealer, sql, dc):
         roll = rnd.random()
         if roll < 0.02:
             lg.release_reservation(rq.transfer_id, "NOT_DISPATCHED"); return "not_dispatched"
+        if roll < 0.05:                                   # fraud cooling-off hold before dispatch
+            lg.hold_for_review(rq.transfer_id, "score in review band")
+            if roll < 0.035:
+                lg.review_hold(rq.transfer_id, "REJECT", "fraud.desk"); return "held_rejected"
+            lg.review_hold(rq.transfer_id, "APPROVE", "fraud.desk")
+            if roll < 0.04:
+                return "held_approved_still_reserved"
         lg.mark_forwarded(rq.transfer_id)
         if roll < 0.77:
             lg.commit_settlement(rq.transfer_id); return "settled"

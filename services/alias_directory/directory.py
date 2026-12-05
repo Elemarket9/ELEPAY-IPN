@@ -14,10 +14,11 @@ Claims      the alias is held at another participant:
 """
 from __future__ import annotations
 
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from psycopg import errors as pgerr
 from psycopg.rows import dict_row
@@ -54,7 +55,11 @@ class LookupResult:
 class AliasDirectory:
     def __init__(self, pool, *, hmac_keys: dict[int, bytes], current_key: int,
                  limiter: Optional[ParticipantRateLimiter] = None, per_requester_daily: int = 100,
-                 resolution_period: timedelta = timedelta(days=7)):
+                 resolution_period: timedelta = timedelta(days=7),
+                 canary_phone_ranges: tuple[str, ...] = (), canary_email_domains: tuple[str, ...] = (),
+                 canary_participant_threshold: int = 3, canary_window: timedelta = timedelta(minutes=10),
+                 on_canary_hit: Callable[[dict], None] = lambda hit: None,
+                 on_canary_participant: Callable[[str, dict], None] = lambda pid, detail: None):
         if current_key not in hmac_keys or any(len(k) < 32 for k in hmac_keys.values()):
             raise ValueError("HMAC keys must be >= 32 bytes and include the current version")
         self._pool = pool
@@ -62,6 +67,15 @@ class AliasDirectory:
         self._limiter = limiter or ParticipantRateLimiter({"alias_lookup": (50.0, 200.0)})
         self._daily = per_requester_daily
         self._period = resolution_period
+        # Canaries only from ranges no real customer can hold (unallocated numbering blocks
+        # confirmed with the NCA; email domains the IPN owns), so a typo can never hit one.
+        for r in canary_phone_ranges:
+            if not (r.startswith("+") and r[1:].isdigit() and 5 <= len(r) <= 15):
+                raise ValueError(f"canary range must be an E.164 prefix such as '+23329990': {r!r}")
+        self._canary_ranges = tuple(canary_phone_ranges)
+        self._canary_domains = tuple(d.lower() for d in canary_email_domains)
+        self._canary_threshold, self._canary_window = canary_participant_threshold, canary_window
+        self._on_canary_hit, self._on_canary_participant = on_canary_hit, on_canary_participant
 
     # ---------------------------------------------------------------- hashing
     def _alias_hash(self, alias_type: str, normalized: str, version: Optional[int] = None) -> str:
@@ -81,6 +95,70 @@ class AliasDirectory:
             if row:
                 return row
         return None
+
+    def _find_canary(self, cur, alias_type: str, normalized: str) -> Optional[dict]:
+        for v in self._keys:
+            cur.execute("SELECT * FROM alias_canaries WHERE alias_hash = %s",
+                        (self._alias_hash(alias_type, normalized, v),))
+            row = cur.fetchone()
+            if row:
+                return row
+        return None
+
+    def add_canary(self, *, alias_type: str, alias: str, decoy_participant: str, decoy_full_name: str) -> str:
+        """Seed a synthetic alias. It must come from a configured canary range, so no real
+        customer can ever look it up by mistake (fix 1: no false positives)."""
+        norm = normalize(alias_type, alias)
+        if alias_type == "PHONE":
+            if not any(norm.startswith(r) for r in self._canary_ranges):
+                raise AliasError("canary phone numbers must come from a configured unallocated range")
+        elif alias_type == "EMAIL":
+            if norm.split("@")[1] not in self._canary_domains:
+                raise AliasError("canary emails must use a configured IPN-owned domain")
+        else:
+            raise AliasError("canaries are phone numbers or emails")
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("SELECT 1 FROM participants WHERE participant_id = %s", (decoy_participant,))
+            if cur.fetchone():
+                raise AliasError("the decoy participant must not be a real participant")
+            if self._find(cur, alias_type, norm) or self._find_canary(cur, alias_type, norm):
+                raise AliasError("alias already exists")
+            h = self._alias_hash(alias_type, norm)
+            cur.execute("""INSERT INTO alias_canaries (alias_hash, key_version, alias_type, decoy_participant, decoy_token,
+                               decoy_masked_name) VALUES (%s, %s, %s, %s, %s, %s)""",
+                        (h, self._current, alias_type, decoy_participant, "tok-" + secrets.token_hex(12),
+                         mask_name(decoy_full_name)))
+            return h
+
+    def _canary_hit(self, cur, row: dict, participant_id: str, req_hash: str, kind: str) -> None:
+        """Flag the payer/session, never the whole participant on one hit (fix 1): an attacker
+        could otherwise get a victim bank quarantined by feeding canaries through its app.
+        Participant-level escalation only when distinct payers at that bank cross a threshold."""
+        cur.execute("INSERT INTO canary_hits (alias_hash, participant_id, requester_ref_hash, kind) VALUES (%s, %s, %s, %s)",
+                    (row["alias_hash"], participant_id, req_hash, kind))
+        hit = {"participant_id": participant_id, "requester_ref_hash": req_hash, "kind": kind,
+               "alias_hash": row["alias_hash"], "action": "FLAG_PAYER_SESSION"}
+        self._on_canary_hit(hit)
+        cur.execute("""SELECT count(DISTINCT requester_ref_hash) AS n FROM canary_hits
+                       WHERE participant_id = %s AND created_at > now() - %s""",
+                    (participant_id, self._canary_window))
+        n = cur.fetchone()["n"]
+        cur.execute("""SELECT count(*) AS mine FROM canary_hits WHERE participant_id = %s AND requester_ref_hash = %s
+                       AND created_at > now() - %s""", (participant_id, req_hash, self._canary_window))
+        first_for_this_payer = cur.fetchone()["mine"] == 1
+        if n == self._canary_threshold and first_for_this_payer:
+            self._on_canary_participant(participant_id, {"distinct_payers": n,
+                                                         "window_s": int(self._canary_window.total_seconds())})
+
+    def check_transfer_token(self, *, participant_id: str, requester_ref: str, account_token: str) -> bool:
+        """For the clearing engine: True if a payment targets a canary token (then reject it)."""
+        req_hash = keyed_hash(self._keys[self._current], "requester", f"{participant_id}|{requester_ref}")
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            row = cur.execute("SELECT * FROM alias_canaries WHERE decoy_token = %s", (account_token,)).fetchone()
+            if row is None:
+                return False
+            self._canary_hit(cur, row, participant_id, req_hash, "TRANSFER")
+            return True
 
     @staticmethod
     def _event(cur, alias_hash: str, event_type: str, participant_id: str, detail: Optional[dict] = None) -> None:
@@ -115,6 +193,8 @@ class AliasDirectory:
             p = cur.fetchone()
             if p is None or p["status"] == "SUSPENDED":
                 raise AliasError("participant cannot register aliases")
+            if self._find_canary(cur, alias_type, norm):
+                raise AliasError("alias unavailable")
             existing = self._find(cur, alias_type, norm, lock=True)
             if existing:
                 if (existing["participant_id"] != participant_id
@@ -168,6 +248,11 @@ class AliasDirectory:
                            RETURNING lookups""", (participant_id, req_hash))
             if cur.fetchone()["lookups"] > self._daily:
                 raise RateLimited("daily lookup limit for this payer reached")
+            canary = self._find_canary(cur, alias_type, norm)
+            if canary is not None:
+                # Answer like any other hit: a scraper cannot tell, and its dataset is poisoned.
+                self._canary_hit(cur, canary, participant_id, req_hash, "LOOKUP")
+                return LookupResult(canary["decoy_token"], canary["decoy_participant"], canary["decoy_masked_name"], False)
             row = self._find(cur, alias_type, norm)
             if row is None:
                 cur.execute("""UPDATE alias_lookup_counters SET misses = misses + 1 WHERE participant_id = %s
@@ -201,6 +286,8 @@ class AliasDirectory:
         norm = normalize(alias_type, alias)
         self._check_otp(alias_type, otp_verified_at, datetime.now(timezone.utc))
         with self._pool.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            if self._find_canary(cur, alias_type, norm):
+                raise AliasError("alias unavailable")
             row = self._find(cur, alias_type, norm, lock=True)
             if row is None:
                 raise AliasError("alias is not registered; register it directly")

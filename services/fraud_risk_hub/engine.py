@@ -251,6 +251,22 @@ class RiskHub:
             action = "BLOCK" if s >= self.cfg.block_score else "REVIEW" if s >= self.cfg.review_score else "ALLOW"
             return RiskDecision(e.transfer_id, s, action, tuple(reasons), "FRAD" if action == "BLOCK" else None)
 
+    def fallback_rules(self, e: PaymentEvent, velocity_factor: Decimal = Decimal("0.5")) -> RiskDecision:
+        """Deterministic subset for DEGRADED mode: fraud marks, mule fan-out, and velocity at
+        tightened limits. No graph walks, no geo: bounded, cheap work only."""
+        with self._lock:
+            if e.payee_account in self._marked or e.sender_account in self._marked:
+                return RiskDecision(e.transfer_id, 1000, "BLOCK", ("FALLBACK_MARKED",), "FRAD")
+            fan_n, fan_parts = self._fanout_stats(e, include_current=True)
+            if fan_n > self.cfg.fanout_threshold and fan_parts >= 2:
+                return RiskDecision(e.transfer_id, 1000, "BLOCK", ("FALLBACK_MULE_FANOUT",), "FRAD")
+            for span, (max_n, max_amt) in self.cfg.velocity_limits.items():
+                n, total = self._windows(e.sender_account)[span].peek(e.ts)
+                if n + 1 > int(max_n * velocity_factor) or total + e.amount > max_amt * velocity_factor:
+                    return RiskDecision(e.transfer_id, self.cfg.review_score, "REVIEW",
+                                        (f"FALLBACK_VELOCITY_{span}s",), None)
+            return RiskDecision(e.transfer_id, 0, "ALLOW", ("FALLBACK_RULES",), None)
+
     def observe(self, e: PaymentEvent) -> None:
         """Record an ACCEPTED payment into state (call after a non-BLOCK decision) and evaluate
         participant-level triggers."""
