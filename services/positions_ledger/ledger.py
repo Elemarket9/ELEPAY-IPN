@@ -36,7 +36,7 @@ from .money import SCALE, parse_amount
 
 T = TypeVar("T")
 
-OPEN_STATES = ("RESERVED", "FORWARDED_TO_RECEIVER", "PENDING_INQUIRY")
+OPEN_STATES = ("RESERVED", "HELD_FOR_REVIEW", "FORWARDED_TO_RECEIVER", "PENDING_INQUIRY")
 TERMINAL_STATES = ("SETTLED_FINAL", "REJECTED_BY_RECEIVER", "REJECTED", "RELEASED")
 CAN_SEND = ("ACTIVE", "THROTTLED")                    # QUARANTINED/SUSPENDED: no new outbound (spec §7)
 CAN_RECEIVE = ("ACTIVE", "THROTTLED", "QUARANTINED")  # quarantine stops outbound only
@@ -53,7 +53,10 @@ RELEASE_RULES = {
     "RECEIVER_REJECTION":            (("FORWARDED_TO_RECEIVER", "PENDING_INQUIRY"), "REJECTED_BY_RECEIVER"),
     "NOT_DISPATCHED":                (("RESERVED",), "RELEASED"),
     "DUAL_CONTROL_RECONCILIATION":   (("PENDING_INQUIRY",), "RELEASED"),
+    "FRAUD_REVIEW_REJECTED":         (("HELD_FOR_REVIEW",), "RELEASED"),
+    "FRAUD_HOLD_EXPIRED":            (("HELD_FOR_REVIEW",), "RELEASED"),
 }
+DEFAULT_MAX_HOLD = timedelta(minutes=30)   # rulebook to confirm; an expired hold is released, never sent
 
 
 def make_pool(conninfo: str, *, min_size: int = 2, max_size: int = 20,
@@ -400,8 +403,8 @@ class PositionsLedger:
                             reason_code: Optional[str] = None, approvals: Sequence[str] = ()) -> Outcome:
         """Release a hold. Never on silence: evidence must be a definitive receiver rejection,
         proof the message was never dispatched, or a dual-controlled reconciliation decision."""
-        if evidence not in RELEASE_RULES:
-            raise ValueError(f"unknown release evidence {evidence!r}")
+        if evidence not in RELEASE_RULES or evidence.startswith("FRAUD_"):
+            raise ValueError(f"unknown release evidence {evidence!r} (fraud holds use review_hold / expire_holds)")
         approvers = sorted({a.strip() for a in approvals if a and a.strip()})
         if evidence == "DUAL_CONTROL_RECONCILIATION" and len(approvers) < 2:
             raise E.DualControlRequired("two distinct approvers are required")
@@ -415,29 +418,91 @@ class PositionsLedger:
                 raise E.TerminalConflict(transfer_id, t["state"], target)
             if t["state"] not in allowed_from:
                 raise E.IllegalTransition(f"{transfer_id}: {evidence} not valid from {t['state']}")
-            amt, ccy = t["amount"], t["currency"]
-            cur.execute("""SELECT 1 FROM participant_daily_usage
-                           WHERE participant_id = %s AND business_date = %s AND currency = %s FOR UPDATE""",
-                        (t["instructing_participant"], t["business_date"], ccy))
-            self._lock_position(cur, t["debit_participant"], ccy)
-            cur.execute("""UPDATE participant_positions
-                           SET available_balance = available_balance + %s, reserved_balance = reserved_balance - %s,
-                               updated_at = now()
-                           WHERE participant_id = %s AND currency = %s""", (amt, amt, t["debit_participant"], ccy))
-            if t["instructing_participant"] != t["debit_participant"]:
-                self._lock_sub(cur, t["instructing_participant"], ccy)
-                self._sub_move(cur, t["instructing_participant"], ccy, d_available=amt, d_reserved=-amt)
-            cur.execute("""UPDATE participant_daily_usage SET used_amount = used_amount - %s
-                           WHERE participant_id = %s AND business_date = %s AND currency = %s""",
-                        (amt, t["instructing_participant"], t["business_date"], ccy))
-            cur.execute("""UPDATE transfers SET state = %s, reason_code = %s, release_evidence = %s,
-                               release_approvals = %s, finalised_at = now()
-                           WHERE transfer_id = %s""",
-                        (target, reason_code, evidence, approvers or None, transfer_id))
-            self._outbox(cur, transfer_id, t["instructing_participant"], "TRANSFER_REJECTED",
+            return self._release_locked(cur, t, target, evidence, reason_code, approvers)
+        return self._tx(work)
+
+    def _release_locked(self, cur, t: dict, target: str, evidence: str, reason_code: Optional[str],
+                        approvers: Sequence[str], reviewer: Optional[str] = None) -> Outcome:
+        """Return a hold to the sender. Caller holds the transfer row lock."""
+        transfer_id, amt, ccy = t["transfer_id"], t["amount"], t["currency"]
+        cur.execute("""SELECT 1 FROM participant_daily_usage
+                       WHERE participant_id = %s AND business_date = %s AND currency = %s FOR UPDATE""",
+                    (t["instructing_participant"], t["business_date"], ccy))
+        self._lock_position(cur, t["debit_participant"], ccy)
+        cur.execute("""UPDATE participant_positions
+                       SET available_balance = available_balance + %s, reserved_balance = reserved_balance - %s,
+                           updated_at = now()
+                       WHERE participant_id = %s AND currency = %s""", (amt, amt, t["debit_participant"], ccy))
+        if t["instructing_participant"] != t["debit_participant"]:
+            self._lock_sub(cur, t["instructing_participant"], ccy)
+            self._sub_move(cur, t["instructing_participant"], ccy, d_available=amt, d_reserved=-amt)
+        cur.execute("""UPDATE participant_daily_usage SET used_amount = used_amount - %s
+                       WHERE participant_id = %s AND business_date = %s AND currency = %s""",
+                    (amt, t["instructing_participant"], t["business_date"], ccy))
+        cur.execute("""UPDATE transfers SET state = %s, reason_code = %s, release_evidence = %s,
+                           release_approvals = %s, reviewed_by = COALESCE(%s, reviewed_by), finalised_at = now()
+                       WHERE transfer_id = %s""",
+                    (target, reason_code, evidence, list(approvers) or None, reviewer, transfer_id))
+        self._outbox(cur, transfer_id, t["instructing_participant"], "TRANSFER_REJECTED",
+                     {"transfer_id": str(transfer_id), "end_to_end_id": t["end_to_end_id"],
+                      "status": target, "reason_code": reason_code})
+        return Outcome(transfer_id, target, reason_code)
+
+    # ------------------------------------------------------------------ fraud cooling-off holds
+    def hold_for_review(self, transfer_id: uuid.UUID, reason: str, *,
+                        max_hold: timedelta = DEFAULT_MAX_HOLD) -> Outcome:
+        """Fraud cooling-off BEFORE dispatch: funds stay reserved, nothing is sent to the receiver.
+        Distinct from PENDING_INQUIRY (sent, no answer). The sender's bank is alerted."""
+        if not reason or max_hold <= timedelta(0):
+            raise ValueError("a hold needs a reason and a positive maximum duration")
+        def work(cur):
+            t = self._lock_transfer(cur, transfer_id)
+            if t["state"] == "HELD_FOR_REVIEW":
+                return Outcome(transfer_id, "HELD_FOR_REVIEW", duplicate=True)
+            if t["state"] != "RESERVED":
+                raise E.IllegalTransition(f"{transfer_id}: only a reserved, undispatched transfer can be held")
+            cur.execute("""UPDATE transfers SET state = 'HELD_FOR_REVIEW', hold_reason = %s,
+                               hold_expires_at = now() + %s WHERE transfer_id = %s""",
+                        (reason[:128], max_hold, transfer_id))
+            self._outbox(cur, transfer_id, t["instructing_participant"], "TRANSFER_HELD_FOR_REVIEW",
                          {"transfer_id": str(transfer_id), "end_to_end_id": t["end_to_end_id"],
-                          "status": target, "reason_code": reason_code})
-            return Outcome(transfer_id, target, reason_code)
+                          "reason": reason[:128], "max_hold_seconds": int(max_hold.total_seconds())})
+            return Outcome(transfer_id, "HELD_FOR_REVIEW")
+        return self._tx(work)
+
+    def review_hold(self, transfer_id: uuid.UUID, decision: str, reviewer: str,
+                    reason_code: str = "FRAD") -> Outcome:
+        """APPROVE returns the transfer to RESERVED (the caller then forwards it); REJECT releases
+        the funds to the sender. Nothing was dispatched, so release is always safe."""
+        if decision not in ("APPROVE", "REJECT") or not reviewer.strip():
+            raise ValueError("decision must be APPROVE or REJECT, with a named reviewer")
+        def work(cur):
+            t = self._lock_transfer(cur, transfer_id)
+            if t["state"] != "HELD_FOR_REVIEW":
+                if decision == "REJECT" and t["release_evidence"] == "FRAUD_REVIEW_REJECTED":
+                    return Outcome(transfer_id, t["state"], t["reason_code"], duplicate=True)
+                if decision == "APPROVE" and t["reviewed_by"] and t["state"] != "RELEASED":
+                    return Outcome(transfer_id, t["state"], duplicate=True)
+                raise E.IllegalTransition(f"{transfer_id}: not held for review (state {t['state']})")
+            cur.execute("SELECT now() >= %s AS expired", (t["hold_expires_at"],))
+            if cur.fetchone()["expired"]:
+                return self._release_locked(cur, t, "RELEASED", "FRAUD_HOLD_EXPIRED", reason_code, (), reviewer.strip())
+            if decision == "APPROVE":
+                cur.execute("UPDATE transfers SET state = 'RESERVED', reviewed_by = %s WHERE transfer_id = %s",
+                            (reviewer.strip(), transfer_id))
+                return Outcome(transfer_id, "RESERVED")
+            return self._release_locked(cur, t, "RELEASED", "FRAUD_REVIEW_REJECTED", reason_code, (), reviewer.strip())
+        return self._tx(work)
+
+    def expire_holds(self, limit: int = 500) -> int:
+        """Release every hold past its expiry. Fail closed: an unreviewed payment is never sent."""
+        def work(cur):
+            cur.execute("""SELECT transfer_id FROM transfers WHERE state = 'HELD_FOR_REVIEW' AND hold_expires_at <= now()
+                           ORDER BY hold_expires_at LIMIT %s FOR UPDATE SKIP LOCKED""", (limit,))
+            ids = [r["transfer_id"] for r in cur.fetchall()]
+            for tid in ids:
+                self._release_locked(cur, self._lock_transfer(cur, tid), "RELEASED", "FRAUD_HOLD_EXPIRED", "FRAD", ())
+            return len(ids)
         return self._tx(work)
 
     # ------------------------------------------------------------------ returns (pacs.004)

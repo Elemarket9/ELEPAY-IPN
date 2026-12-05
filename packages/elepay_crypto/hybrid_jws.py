@@ -82,12 +82,22 @@ class SoftwareHybridSigner:
         r, s = decode_dss_signature(self._ec.sign(m, ec.ECDSA(hashes.SHA256())))
         return header + ".." + b64u(pq_sig + r.to_bytes(32, "big") + s.to_bytes(32, "big"))
 
-    def public_jwk(self, *, participant_id: str, not_before: datetime, not_after: datetime) -> dict:
+    def public_jwk(self, *, participant_id: str, not_before: datetime, not_after: datetime,
+                   slot: str = "ACTIVE", hsm_id: Optional[str] = None, tier: int = 1,
+                   tier2_deadline: Optional[datetime] = None) -> dict:
         nums = self._ec.public_key().public_numbers()
-        return {"kid": self.kid, "kty": "COMPOSITE", "alg": ALG, "participant_id": participant_id,
-                "pq": b64u(self._pq.public_key().public_bytes_raw()),
-                "ec": {"crv": "P-256", "x": b64u(nums.x.to_bytes(32, "big")), "y": b64u(nums.y.to_bytes(32, "big"))},
-                "nbf": int(not_before.timestamp()), "exp": int(not_after.timestamp())}
+        jwk = {"kid": self.kid, "kty": "COMPOSITE", "alg": ALG, "participant_id": participant_id,
+               "pq": b64u(self._pq.public_key().public_bytes_raw()),
+               "ec": {"crv": "P-256", "x": b64u(nums.x.to_bytes(32, "big")), "y": b64u(nums.y.to_bytes(32, "big"))},
+               "nbf": int(not_before.timestamp()), "exp": int(not_after.timestamp()), "slot": slot, "tier": tier}
+        if hsm_id:
+            jwk["hsm_id"] = hsm_id
+        if tier2_deadline:
+            jwk["tier2_deadline"] = int(tier2_deadline.timestamp())
+        return jwk
+
+
+TIER2_MAX_DAYS = 366     # Tier 2 (HSM ECDSA + audited PQ co-signing enclave) is time-boxed
 
 
 @dataclass
@@ -99,13 +109,23 @@ class _Key:
     nbf: datetime
     exp: datetime
     revoked_at: Optional[datetime] = None
+    slot: str = "ACTIVE"                  # ACTIVE keys verify; a STANDBY key verifies nothing until promoted
+    hsm_id: Optional[str] = None
+    tier: int = 1
+    tier2_deadline: Optional[datetime] = None
 
 
 @dataclass
 class KeyRegistry:
     """Per-participant public keys (JWKS). Rotation = register the new kid before the old one
     expires (overlap); revocation takes effect immediately. Production: backed by the HSM
-    certificate registry and the participants.jwks_uri feed, with change control."""
+    certificate registry and the participants.jwks_uri feed, with change control.
+
+    Dual-slot emergency rollover (v2.1 §5): each participant pre-registers one STANDBY key,
+    generated in a DIFFERENT HSM from its active keys (fix 6: one compromised HSM must not hold
+    both slots). Promotion revokes every active key and activates the standby in one step.
+    Tier 2 keys (transitional PQ co-signing enclave) stop verifying at their deadline, at
+    most TIER2_MAX_DAYS after they become valid."""
     _keys: dict = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -120,23 +140,64 @@ class KeyRegistry:
         x = int.from_bytes(b64u_decode(jwk["ec"]["x"]), "big")
         y = int.from_bytes(b64u_decode(jwk["ec"]["y"]), "big")
         ec_pub = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()   # validates the point
+        slot, tier = jwk.get("slot", "ACTIVE"), int(jwk.get("tier", 1))
+        if slot not in ("ACTIVE", "STANDBY") or tier not in (1, 2):
+            raise ValueError("slot must be ACTIVE or STANDBY and tier 1 or 2")
         key = _Key(jwk["kid"], jwk["participant_id"], mldsa.MLDSA65PublicKey.from_public_bytes(pq_raw), ec_pub,
-                   datetime.fromtimestamp(jwk["nbf"], timezone.utc), datetime.fromtimestamp(jwk["exp"], timezone.utc))
+                   datetime.fromtimestamp(jwk["nbf"], timezone.utc), datetime.fromtimestamp(jwk["exp"], timezone.utc),
+                   slot=slot, hsm_id=jwk.get("hsm_id"), tier=tier,
+                   tier2_deadline=(datetime.fromtimestamp(jwk["tier2_deadline"], timezone.utc)
+                                   if "tier2_deadline" in jwk else None))
         if key.exp <= key.nbf:
             raise ValueError("key validity window is empty")
+        if tier == 2:
+            if key.tier2_deadline is None or (key.tier2_deadline - key.nbf).days > TIER2_MAX_DAYS:
+                raise ValueError(f"Tier 2 keys need a deadline at most {TIER2_MAX_DAYS} days after activation")
         with self._lock:
             existing = self._keys.get(key.kid)
             if existing and existing.participant_id != key.participant_id:
                 raise ValueError("kid already bound to another participant")
+            if slot == "STANDBY":
+                if not key.hsm_id:
+                    raise ValueError("a STANDBY key must name the HSM it lives in")
+                mine = [k for k in self._keys.values() if k.participant_id == key.participant_id and k.kid != key.kid]
+                if any(k.slot == "STANDBY" and k.revoked_at is None for k in mine):
+                    raise ValueError("participant already has a STANDBY key")
+                if any(k.slot == "ACTIVE" and k.revoked_at is None and k.hsm_id == key.hsm_id for k in mine):
+                    raise ValueError("STANDBY key must live in a different HSM from the active keys")
             self._keys[key.kid] = key
 
     def revoke(self, kid: str, at: Optional[datetime] = None) -> None:
         with self._lock:
             self._keys[kid].revoked_at = at or datetime.now(timezone.utc)
 
+    def standby(self, participant_id: str) -> Optional[str]:
+        with self._lock:
+            return next((k.kid for k in self._keys.values() if k.participant_id == participant_id
+                         and k.slot == "STANDBY" and k.revoked_at is None), None)
+
+    def promote_standby(self, participant_id: str, at: Optional[datetime] = None) -> tuple[str, list[str]]:
+        """Emergency rollover: revoke every active key, activate the standby. Returns
+        (new active kid, revoked kids). Callers go through KeyGovernance (dual control)."""
+        at = at or datetime.now(timezone.utc)
+        with self._lock:
+            sb = next((k for k in self._keys.values() if k.participant_id == participant_id
+                       and k.slot == "STANDBY" and k.revoked_at is None), None)
+            if sb is None:
+                raise ValueError(f"{participant_id} has no STANDBY key to promote")
+            revoked = []
+            for k in self._keys.values():
+                if k.participant_id == participant_id and k.slot == "ACTIVE" and k.revoked_at is None:
+                    k.revoked_at = at
+                    revoked.append(k.kid)
+            sb.slot = "ACTIVE"
+            return sb.kid, revoked
+
     def usable(self, kid: str, participant_id: str, now: datetime) -> Optional[_Key]:
         k = self._keys.get(kid)
-        if k is None or k.participant_id != participant_id:
+        if k is None or k.participant_id != participant_id or k.slot != "ACTIVE":
+            return None
+        if k.tier == 2 and (k.tier2_deadline is None or now >= k.tier2_deadline):
             return None
         if k.revoked_at is not None and now >= k.revoked_at:
             return None

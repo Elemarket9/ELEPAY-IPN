@@ -28,6 +28,11 @@ from typing import Callable, Mapping, Optional, Protocol
 MAX_SKEW_S = 30
 
 
+def replay_ttl_s(max_skew_s: int = MAX_SKEW_S) -> int:
+    """Acceptance window is 2 x skew (now - 30 s .. now + 30 s); keep entries twice that long."""
+    return 4 * max_skew_s
+
+
 class AuthError(Exception):
     def __init__(self, status: int, code: str):
         super().__init__(f"{status} {code}")
@@ -139,7 +144,10 @@ def authenticate(*, method: str, path: str, headers: Mapping[str, str], body: by
         raise AuthError(401, "BAD_SIGNATURE")
 
     # Only authenticated requests reach the replay cache, so it cannot be flooded by forgeries.
+    # TTL = 2x the whole acceptance window (2 x 2 x skew = 120 s): margin for clock drift between
+    # gateway nodes and cache eviction. The cache must be shared by every gateway instance that
+    # can serve this participant, or the participant's ingress pinned to one site (v2.1 §5).
     replay_key = peer.participant_id + ":" + hashlib.sha256(sig.encode()).hexdigest()
-    if not replay.add_if_absent(replay_key, ttl_s=2 * max_skew_s):
+    if not replay.add_if_absent(replay_key, ttl_s=replay_ttl_s(max_skew_s)):
         raise AuthError(401, "REPLAY")
     return AuthContext(peer.participant_id, rec.status, idem, ts)
