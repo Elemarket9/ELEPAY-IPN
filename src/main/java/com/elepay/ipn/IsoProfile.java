@@ -25,7 +25,7 @@ import org.xml.sax.SAXException;
 
 /** Strict, version-pinned development participant profile, not a Ghana-certified wire contract. */
 public final class IsoProfile {
-    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09";
+    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09", CANCELLATION="camt.056.001.08";
     public static final String SWITCH="IPN";
     private static final String PREFIX="urn:iso:std:iso:20022:tech:xsd:";
     private static final ZoneId GHANA=ZoneId.of("Africa/Accra");
@@ -44,7 +44,7 @@ public final class IsoProfile {
         "pain.014.001.07","6d8303847b8b99e816288ac2227cb74d42ffc4d95c27c91321fc122409d8e3ac");
     private final Map<String,HardenedXml> schemas;
 
-    public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn {
+    public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn,Cancellation {
         String messageId(); UUID uetr();
     }
     public record Credit(String messageId,UUID uetr,String sender,String receiver,String endToEnd,
@@ -52,6 +52,8 @@ public final class IsoProfile {
     public record Original(String version,String messageId,String endToEnd,String transactionId,UUID uetr) {}
     public record PaymentReturn(String messageId,UUID uetr,Original original,String returnId,String receiver,
                                 BigDecimal originalAmount,BigDecimal amount,String reason) implements Message {}
+    public record Cancellation(String messageId,UUID uetr,Original original,String cancellationId,
+                               String receiver,BigDecimal originalAmount,String reason) implements Message {}
     public record Status(String messageId,UUID uetr,Original original,String code,String reason) implements Message {}
     public record Inquiry(String messageId,UUID uetr,Original original) implements Message {}
 
@@ -80,6 +82,7 @@ public final class IsoProfile {
             case "pacs.002" -> STATUS;
             case "pacs.028" -> INQUIRY;
             case "pacs.004" -> RETURN;
+            case "camt.056" -> CANCELLATION;
             default -> throw new ClearingException("unsupported_iso_operation");
         };
         try{
@@ -88,11 +91,14 @@ public final class IsoProfile {
                 case CREDIT -> "FIToFICstmrCdtTrf";
                 case STATUS -> "FIToFIPmtStsRpt";
                 case RETURN -> "PmtRtr";
+                case CANCELLATION -> "FIToFIPmtCxlReq";
                 default -> "FIToFIPmtStsReq";
             };
             if(!PREFIX.concat(version).equals(root.getNamespaceURI())||!"Document".equals(root.getLocalName()))
                 throw invalid();
-            Element payload=one(root,rootName),group=one(payload,"GrpHdr");
+            Element payload=one(root,rootName);
+            if(CANCELLATION.equals(version))return cancellation(payload,actor,signedAt);
+            Element group=one(payload,"GrpHdr");
             String msg=id(text(group,"MsgId"));
             Instant created=OffsetDateTime.parse(text(group,"CreDtTm")).toInstant();
             if(Duration.between(created,signedAt).abs().compareTo(Duration.ofMinutes(5))>0)
@@ -106,6 +112,37 @@ public final class IsoProfile {
                 default -> inquiry(payload,group,msg,target);
             };
         }catch(SAXException | DateTimeParseException e){throw invalid();}
+    }
+
+    private static Cancellation cancellation(Element payload,String actor,Instant signedAt){
+        allowed(payload,"Assgnmt","CtrlData","Undrlyg");
+        Element assignment=one(payload,"Assgnmt");
+        allowed(assignment,"Id","Assgnr","Assgne","CreDtTm");
+        String msg=id(text(assignment,"Id"));
+        Element assigner=one(assignment,"Assgnr"),assignee=one(assignment,"Assgne");
+        allowed(assigner,"Agt");allowed(assignee,"Agt");
+        if(!actor.equals(agent(assigner,"Agt")))throw new ClearingException("iso_actor_mismatch");
+        String target=agent(assignee,"Agt");
+        if(actor.equals(target)||SWITCH.equals(target))throw invalid();
+        Instant created=OffsetDateTime.parse(text(assignment,"CreDtTm")).toInstant();
+        if(Duration.between(created,signedAt).abs().compareTo(Duration.ofMinutes(5))>0)
+            throw new ClearingException("iso_timestamp");
+        Element underlying=one(payload,"Undrlyg");allowed(underlying,"TxInf");
+        Element tx=one(underlying,"TxInf");
+        allowed(tx,"CxlId","OrgnlGrpInf","OrgnlEndToEndId","OrgnlTxId","OrgnlUETR","OrgnlIntrBkSttlmAmt","CxlRsnInf");
+        Original original=original(tx);
+        if(!CREDIT.equals(original.version()))throw invalid();
+        BigDecimal amount=money(one(tx,"OrgnlIntrBkSttlmAmt"));
+        if(has(payload,"CtrlData")){
+            Element control=one(payload,"CtrlData");allowed(control,"NbOfTxs","CtrlSum");
+            if(!"1".equals(text(control,"NbOfTxs")))throw invalid();
+            if(has(control,"CtrlSum")&&Money.parse(text(control,"CtrlSum")).compareTo(amount)!=0)throw invalid();
+        }
+        Element info=one(tx,"CxlRsnInf");allowed(info,"Rsn");
+        Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
+        String reason=text(rsn,"Cd");
+        if(!Set.of("DUPL","FRAD","TECH","CUST").contains(reason))throw invalid();
+        return new Cancellation(msg,original.uetr(),original,id(text(tx,"CxlId")),target,amount,reason);
     }
 
     private static Credit credit(Element payload,Element group,String msg,String actor,String target,Instant created){

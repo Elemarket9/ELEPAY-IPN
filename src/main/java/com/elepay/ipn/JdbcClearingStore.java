@@ -254,6 +254,10 @@ public final class JdbcClearingStore {
                    JOIN transfers t ON t.id=r.reverse_transfer WHERE t.state<>'REJECTED'
                    GROUP BY o.id,o.amount HAVING sum(t.amount)>o.amount
                 ) OR EXISTS (
+                   SELECT 1 FROM iso_recall_cases c JOIN transfers t ON t.id=c.original_uetr
+                   WHERE c.requester<>t.sender OR c.recipient<>t.receiver
+                   OR (c.original_state='SETTLED_FINAL' AND t.state<>'SETTLED_FINAL')
+                ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
                 ) OR EXISTS (
