@@ -4,7 +4,7 @@ Source archives supplied by project owner:
 - 20260904_ISO20022_2013_eRepository.zip SHA-256 fb1504abc9df0d445880faedeb0aad208047820a61bd1754bb571c1419ae1c88
 - ISO20022_2013_ecore_metamodel.zip SHA-256 ec6ce7a0615c9767676af4ea1033c4c21ae3b257e0aa6e88a50bb69febe6717c
 
-The selected registered message models are pacs.008.001.08, pacs.002.001.10, pacs.028.001.03, pacs.004.001.09, camt.056.001.08, camt.053.001.08, camt.052.001.08, head.001.001.02, pain.013.001.07 and pain.014.001.07. The archives contain metamodel and message definitions, not the published XSD bytes. Full seven development XSDs are pinned and validated offline. Official download verification is separately blocked; not represented as byte-verified or Ghana-approved.
+The selected registered message models are pacs.008.001.08, pacs.002.001.10, pacs.028.001.03, pacs.004.001.09, camt.056.001.08, camt.053.001.08, camt.052.001.08, head.001.001.02, pain.013.001.07 and pain.014.001.07. The archives contain metamodel and message definitions, not the published XSD bytes. All ten selected XSDs are pinned and validated offline. Seven existing files matched the owner-supplied ISO archive packages byte-for-byte, and three new files were added with exact uploaded hashes. See [schema provenance](ISO_SCHEMA_PROVENANCE.md). Direct automated download is still blocked; Ghana scheme approval is not established.
 
 ## Repository constraint traceability
 

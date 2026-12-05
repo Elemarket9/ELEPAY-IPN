@@ -8,7 +8,7 @@ Java 25 is the sole canonical application runtime. This is the first Java increm
 - Payload-bound idempotency, database-enforced daily admission quotas and independent usage reconciliation.
 - Internal ML-DSA-65 + ECDSA P-256 hybrid verification and hardened XML/XSD parsing. See [security boundaries](docs/SECURITY.md); no bank authentication endpoint yet.
 - Participant public-credential registry, irreversible revocation and atomic database replay claims (internal gate).
-- ISO 20022 development credit/status/inquiry profile with full offline pinned schemas and atomic processing receipts. See [ISO profile](docs/ISO20022_PROFILE.md).
+- ISO 20022 development credit/status/inquiry profile with ten offline hash-pinned schemas verified against the supplied ISO archive packages and atomic processing receipts. See [ISO profile](docs/ISO20022_PROFILE.md).
 - Tenant-scoped inquiry and definitive receiver decisions. A three-second deadline never releases reserved funds. The recovery job can mark the transfer pending inquiry; only a definitive decision changes the positions.
 - An append-only, hash-chained ledger and ordered participant event streams. Transfer state, journal posting and confirmation commit together. A failed event write rolls the transaction back.
 - An independent consistency audit, least-privilege application access, and a dedicated Java 25/PostgreSQL workflow.

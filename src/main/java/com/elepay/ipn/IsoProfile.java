@@ -38,7 +38,10 @@ public final class IsoProfile {
         "pacs.004.001.09","e2b13023bed19429bd8347ed9e13d31e6dec33fa4a8ef07dd03138d5442826b9",
         "camt.056.001.08","16691301a355a7b2429d3da1217f2ae646e4ed207618d00832d170b1e2b39e6d",
         "camt.053.001.08","338e9cb0c9989b5181802a7b773eece070d6815fc9d6483ac0579117bc24ccba",
-        "head.001.001.02","730d4f342859b57be250b4215973adc36c7e60b0c48f171e1b4b5584dc355247");
+        "head.001.001.02","730d4f342859b57be250b4215973adc36c7e60b0c48f171e1b4b5584dc355247",
+        "camt.052.001.08","9bb093a0c39cd278d25b40d9ec8c59d1e8f6ab37536c83b84d41bbf5c7f8bd6c",
+        "pain.013.001.07","dc0192e19b35bc61c4f1ca74de1bf2a9c52b0592776a193c9945c072214a2296",
+        "pain.014.001.07","6d8303847b8b99e816288ac2227cb74d42ffc4d95c27c91321fc122409d8e3ac");
     private final Map<String,HardenedXml> schemas;
 
     public sealed interface Message permits Credit,Status,Inquiry {
