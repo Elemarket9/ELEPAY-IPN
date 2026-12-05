@@ -15,12 +15,14 @@ public final class IsoRecallCases {
     private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
     private static final String FIELDS="""
         SELECT c.original_uetr,c.requester,c.recipient,c.assignment_id,c.cancellation_id,c.reason,
-               c.kind,c.original_state,c.opened_at,t.state AS current_state
+               c.kind,c.original_state,c.opened_at,t.state AS current_state,
+               coalesce(s.outcome,'OPEN') AS case_outcome,s.reason AS resolution_reason
         FROM iso_recall_cases c JOIN transfers t ON t.id=c.original_uetr
+        LEFT JOIN LATERAL (SELECT outcome,reason FROM iso_recall_resolutions WHERE original_uetr=c.original_uetr ORDER BY sequence DESC LIMIT 1) s ON true
         """;
     private final DataSource source;
     public record Recall(UUID originalUetr,String requester,String recipient,String assignmentId,String cancellationId,
-                         String reason,String kind,String originalState,OffsetDateTime openedAt,String currentPaymentState) {}
+                         String reason,String kind,String originalState,OffsetDateTime openedAt,String currentPaymentState,String caseOutcome,String resolutionReason) {}
     public IsoRecallCases(DataSource source){this.source=Objects.requireNonNull(source);}
     public Recall find(String actor,UUID uetr)throws SQLException{
         requireActor(actor);
@@ -56,6 +58,6 @@ public final class IsoRecallCases {
     private static Recall read(ResultSet r)throws SQLException{
         return new Recall(r.getObject("original_uetr",UUID.class),r.getString("requester"),r.getString("recipient"),
                 r.getString("assignment_id"),r.getString("cancellation_id"),r.getString("reason"),r.getString("kind"),
-                r.getString("original_state"),r.getObject("opened_at",OffsetDateTime.class),r.getString("current_state"));
+                r.getString("original_state"),r.getObject("opened_at",OffsetDateTime.class),r.getString("current_state"),r.getString("case_outcome"),r.getString("resolution_reason"));
     }
 }
