@@ -139,7 +139,7 @@ public final class IsoChecks {
         error(processor.process(A,admit(a,"camt.056",settled.at(),cancelXml(settled,shortId(),cancel,"10.25",A,B))),"recall_id_conflict");
         String recall=cancelXml(settled,shortId(),shortId(),"10.25",A,B);
         UUID retry=admit(a,"camt.056",settled.at(),recall);
-        execute("CREATE FUNCTION fixture_recall_failure() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'fixture'; END; $");
+        execute("CREATE FUNCTION fixture_recall_failure() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN RAISE EXCEPTION 'fixture'; END; $fixture$");
         execute("CREATE TRIGGER fixture_recall_failure BEFORE INSERT ON iso_processing_results FOR EACH ROW EXECUTE FUNCTION fixture_recall_failure()");
         try{
             try{processor.process(A,retry);throw new AssertionError("expected failure");}
