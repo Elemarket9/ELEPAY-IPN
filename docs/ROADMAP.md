@@ -9,8 +9,8 @@ Exact GHS prefunding, reserve, settle, reject, late inquiry, participant event s
 - Settlement: sponsor liquidity carve-outs, partial returns, fee accrual, liquidity alerts and RTGS reconciliation.
 - Ledger integrity: asynchronous sealing, full posting-field coverage and externally anchored signed Merkle checkpoints; fault and concurrency testing.
 - Governance: maker-checker controls, participant kill switch, fraud holds, bank authority over holds and exact-action approval binding.
-- Participant gateway: mTLS, certificate and tenant binding, distributed replay controls, rate limits and circuit breakers.
-- Cryptography: integrate internal hybrid verifier with approved JWS profile, registry, key lifecycle, HSM custody and independent test vectors.
+- Participant gateway: integrate credential registry and PostgreSQL replay claims with verified mTLS transport, operation-specific status policies, atomic durable business inbox, isolated rate limits and circuit breakers.
+- Cryptography: integrate internal hybrid verifier with approved JWS profile, dual-control registry provisioning, HSM custody and independent test vectors.
 - Fraud: velocity, graph and risk-mark rules, fail-safe controls and distributed state; independently validated ML.
 - Alias directory and Ghana Card: claim-only identity payments, biometric attestations, ownership controls and privacy tests. No Direct-to-ID routing.
 - ISO 20022: integrate hardened XSD parser with bank-approved schemas, message-state mapping, clearing flows, status inquiries, returns and cancellations; schema provenance and adversarial tests.
