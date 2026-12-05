@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- TEST FIXTURE ONLY. A tiny subset shaped like pacs.008 to exercise the validator.
+     It is NOT the ISO 20022 schema. Place the pinned official XSDs in docs/iso20022-schemas/. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08"
+           targetNamespace="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08"
+           elementFormDefault="qualified">
+  <xs:element name="Document">
+    <xs:complexType><xs:sequence>
+      <xs:element name="FIToFICstmrCdtTrf">
+        <xs:complexType><xs:sequence>
+          <xs:element name="GrpHdr"><xs:complexType><xs:sequence>
+            <xs:element name="MsgId" type="Max35Text"/>
+          </xs:sequence></xs:complexType></xs:element>
+          <xs:element name="CdtTrfTxInf"><xs:complexType><xs:sequence>
+            <xs:element name="PmtId"><xs:complexType><xs:sequence>
+              <xs:element name="EndToEndId" type="Max35Text"/>
+            </xs:sequence></xs:complexType></xs:element>
+            <xs:element name="IntrBkSttlmAmt"><xs:complexType><xs:simpleContent>
+              <xs:extension base="Amount"><xs:attribute name="Ccy" type="Ccy" use="required"/></xs:extension>
+            </xs:simpleContent></xs:complexType></xs:element>
+          </xs:sequence></xs:complexType></xs:element>
+        </xs:sequence></xs:complexType>
+      </xs:element>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:simpleType name="Max35Text"><xs:restriction base="xs:string"><xs:minLength value="1"/><xs:maxLength value="35"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Ccy"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]{3}"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Amount"><xs:restriction base="xs:decimal"><xs:minInclusive value="0"/><xs:fractionDigits value="5"/><xs:totalDigits value="18"/></xs:restriction></xs:simpleType>
+</xs:schema>

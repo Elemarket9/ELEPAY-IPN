@@ -1,0 +1,17 @@
+[project]
+name = "elepay-ipn"
+version = "0.1.0"
+description = "ELEPAY Instant Payment Network — Phase 1 switch core"
+requires-python = ">=3.12"
+dependencies = [
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+    "lxml>=5.2",
+    "cryptography>=51",   # tested version; ships ML-DSA (FIPS 204) with OpenSSL 3.5+
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["services*", "packages*"]
