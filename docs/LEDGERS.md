@@ -10,9 +10,9 @@ The IPN has **one settlement ledger** (the only book that moves settlement money
 |---|---|---|---|---|
 | 1 | **Settlement ledger** | `participant_positions`, `transfers`, `ledger_postings`, `ledger_chain` | `PositionsLedger` (sole writer) | It *is* the reference. Balances = Σ postings, holds = Σ open transfers, and `prefund = available + reserved` is enforced in the database |
 | 2 | **Sponsor sub-accounts** | `sponsor_sub_accounts`, `sub_account_movements` | `PositionsLedger` (same transactions as book 1) | Balance = Σ movements, held = Σ open transfers. Total carve-outs ≤ sponsor position. Sponsor free liquidity = available − Σ carve-outs |
-| 3 | **Fees** | `fee_schedule`, `fee_entries`, `fee_invoices`, `fee_invoice_lines` | Accrued inside settlement and return transactions. Invoiced by `FeeBook` | Exactly one fee entry per settled transfer. Invoice total = Σ its lines. Fees never touch positions. Paid over RTGS (book 4) |
+| 3 | **Fees** | `fee_schedule`, `fee_agreements`, `fee_entries`, `fee_invoices`, `fee_invoice_lines`, `customer_fee_policy_declarations` | Accrued inside settlement transactions. Invoiced by `FeeBook` | Exactly one fee entry per settled transfer. Never above the published default (database check). Invoice total = Σ its lines. Fees never touch positions. Paid over RTGS (book 4) |
 | 4 | **RTGS reconciliation** | `rtgs_statement_lines`, `rtgs_matches` | `RtgsReconciler` | Every top-up or sweep posting matches exactly one BoG statement line (same reference, amount, direction and counterparty). Anything else is a break |
-| 5 | **GhIPSS bridge suspense** | a `BRIDGE` participant's position in book 1 | `PositionsLedger` | `bridge_exposure()`: money in flight to and from non-members. Settled to GhIPSS by sweeps that book 4 matches |
+| 5 | **Non-member bridge suspense (optional)** | a `BRIDGE` participant's position in book 1 | `PositionsLedger` | `bridge_exposure()`: money in flight to and from non-members only. Settled by sweeps that book 4 matches. **The switch is self-sufficient:** member routing, alias lookup, fraud scoring and settlement never call GhIPSS. With the bridge suspended or absent, everything between members keeps running (test: `test_member_switch_runs_with_ghipss_bridge_down`) |
 
 Also: `transfer_returns` (pacs.004) posts `RETURN` entries in book 1, and cumulative returns can never exceed the original transfer. `ledger_checkpoints` signs the chain (see Integrity).
 
@@ -27,6 +27,7 @@ Also: `transfer_returns` (pacs.004) posts `RETURN` entries in book 1, and cumula
 | | Sponsor carve-out liquidity rule | `ledger._spendable` |
 | | Partial returns capped at the original amount | `ledger.execute_return` |
 | | Fee = fixed + base·bps/10⁴, clamped to [min, max], banker's rounding to 4 dp | `ledger.compute_fee` |
+| | Neutral pricing: one published default per tier (0.5%). A negotiated agreement must be ≤ the default on every term, which proves it's never dearer for any amount, and the bank pays min(agreement, default) | `fees.py`, `_accrue_fee` |
 | | Liquidity alert at 75% utilisation, cleared below 70% so it doesn't flap | `liquidity.py` |
 | **Integrity** | Length-prefixed SHA-256 hash chain, appended by one serialised sealer | `hashing.py`, `chain.py` |
 | | Full reconciliation across all five books | `chain.reconcile` |
@@ -49,3 +50,11 @@ Also: `transfer_returns` (pacs.004) posts `RETURN` entries in book 1, and cumula
 | | Anti-harvesting: per-participant token bucket, plus a per-payer daily cap that counts misses | `alias_directory` |
 | | Pix DICT-style claims: an unconfirmed portability claim is cancelled; an unanswered ownership claim completes | `alias_directory` |
 | **Failover** | Use Patroni/etcd or a managed equivalent. Don't build your own consensus | (infrastructure, not in repo) |
+
+## Fee model (decided 2026-12-05)
+
+- **Published default:** 0.5% of each settled credit transfer, billed to the **sending participant** and invoiced per period. It's the same for every participant of a tier (`db/seed/scheme_fees_default.sql`).
+- **Negotiated rates:** each bank can negotiate cheaper terms, approved by two people. An agreement can only lower the fee. If the published rate later drops below an agreement, the bank pays the lower published rate automatically.
+- **Customer pricing is each bank's decision.** The switch never charges end customers. Banks declare whether they ABSORB the fee, PASS_THROUGH, or PARTIAL; `transparency_report()` publishes volume, the published-rate fee, the fee charged, the discount and the declared policy.
+- **Not charged:** rejected, released and returned transfers. Returns are free so fraud recovery is never discouraged.
+- **No cap is set yet.** At 0.5%, a GHS 1,000,000 transfer costs the sending bank GHS 5,000. Add `max_fee` through DualControl if you want a cap.

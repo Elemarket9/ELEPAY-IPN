@@ -182,6 +182,9 @@ class PositionsLedger:
     @staticmethod
     def _accrue_fee(cur, participant_id: str, event_type: str, reference_id: uuid.UUID,
                     base: Decimal, currency: str) -> Optional[Decimal]:
+        """Neutral pricing: everyone starts from the same published default for their tier; a
+        negotiated agreement can only lower it. The participant pays min(agreement, default),
+        so lowering the published rate automatically benefits holders of older agreements."""
         cur.execute("""SELECT s.* FROM fee_schedule s JOIN participants p ON p.tier = s.tier
                        WHERE p.participant_id = %s AND s.event_type = %s AND s.currency = %s
                          AND s.effective_from <= now()
@@ -189,13 +192,23 @@ class PositionsLedger:
         sched = cur.fetchone()
         if sched is None:
             return None
-        fee = compute_fee(base, sched)
+        default_fee = compute_fee(base, sched)
+        fee, agreement_id = default_fee, None
+        cur.execute("""SELECT * FROM fee_agreements
+                       WHERE participant_id = %s AND event_type = %s AND currency = %s
+                         AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now())
+                       ORDER BY effective_from DESC LIMIT 1""", (participant_id, event_type, currency))
+        agreement = cur.fetchone()
+        if agreement is not None:
+            negotiated = compute_fee(base, agreement)
+            if negotiated < default_fee:
+                fee, agreement_id = negotiated, agreement["agreement_id"]
         cur.execute(f"""INSERT INTO fee_entries (participant_id, event_type, reference_id, fee_code, schedule_effective_from,
-                            base_amount, fee_amount, currency, business_date)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, {_ACCRA_DATE})
+                            base_amount, fee_amount, currency, business_date, default_fee, agreement_id)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, {_ACCRA_DATE}, %s, %s)
                         ON CONFLICT ON CONSTRAINT fee_once_per_event DO NOTHING""",
                     (participant_id, event_type, reference_id, sched["fee_code"], sched["effective_from"],
-                     base, fee, currency))
+                     base, fee, currency, default_fee, agreement_id))
         return fee
 
     # ------------------------------------------------------------------ reserve

@@ -98,11 +98,11 @@ Blocking DTDs, XXE and XInclude isn't enough on its own. A UTF-16 payload can hi
 |---|---|---|
 | P1 | Sponsored participants must have a sub-account. A sponsor can only spend `available − Σ carve-outs`. Allocations need dual control. | `ledger.py` |
 | P2 | Returns are allowed while the returning participant is QUARANTINED, because they're remediation. They're blocked when SUSPENDED. | `CAN_RETURN` |
-| P3 | Fees are charged to the instructing participant (the sender for transfers, the returner for returns), on settlement only. Rejected and released transfers carry no fee. | `_accrue_fee` |
+| P3 | **Decided:** a published 0.5% default, billed to the sending participant on settlement only. Cheaper negotiated agreements need dual control and can never exceed the default. Each bank chooses whether to absorb or pass on its fee to customers. Returns, rejections and releases are free. **Open:** a cap (none set). | `fees.py`, `_accrue_fee` |
 | P4 | Fee rounding: banker's rounding to 4 dp. Late entries roll into the next invoice period. | `compute_fee`, `fees.py` |
 | P5 | Liquidity alert at 75% utilisation of an agreed reference balance, cleared below 70%. | `liquidity.py` |
 | P6 | Fraud: block at score ≥ 700, review at ≥ 400. Mule fan-out alone blocks. Weights are first guesses to calibrate on real data. | `fraud_risk_hub` |
 | P7 | Aliases: OTP must be ≤ 15 min old. At most 5 aliases per personal account and 20 per merchant account. Handles only for KYB merchants. Claim resolution period 7 days. | `alias_directory` |
 | P8 | Alias lookups: 50/s with a burst of 200 per participant, and 100 per payer per day (misses count). | `alias_directory` |
 | P9 | Fraud marks expire after 90 days and propagate to every settling participant through the outbox. | `mark_fraud` |
-| P10 | The GhIPSS bridge is a `BRIDGE` participant with its own position (the suspense book), settled to GhIPSS by matched sweeps. | `bridge_exposure` |
+| P10 | **Self-sufficient switch:** no member flow depends on GhIPSS. The optional non-member bridge is a `BRIDGE` participant with its own position, and can be suspended or left out without affecting members. | `bridge_exposure`, `test_member_switch_runs_with_ghipss_bridge_down` |
