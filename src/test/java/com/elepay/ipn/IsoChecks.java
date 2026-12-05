@@ -107,6 +107,15 @@ public final class IsoChecks {
         expect(processor.process(B,admit(b,"pacs.002",rollback.at(),status(rollback,B,"RJCT","AC01"))),"RJCT");
         recalls(a,b,c,p,r,reports);
         returns(a,b,c,p,r,reports);
+        var finalCase=new IsoRecallCases(runtime).find(A,p.id());
+        String finalResolution=resolutionXml(p,finalCase.cancellationId(),"10.25",B,A,"CNCL");
+        UUID resolved=admit(b,"camt.029",p.at(),finalResolution);
+        expect(processor.process(B,resolved),"PDNG");
+        expect(processor.process(B,resolved),"PDNG");
+        check(new IsoRecallCases(runtime).find(A,p.id()).caseOutcome().equals("CNCL"),"full linked return resolves recall");
+        check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"recall resolution never changes payment finality");
+        error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,finalCase.cancellationId(),"10.25",B,A,"RJCR"))),"recall_already_resolved");
+        try{reports.report(B,resolved);throw new AssertionError("resolution rendered as payment status");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
     }
@@ -131,7 +140,16 @@ public final class IsoChecks {
         error(processor.process(A,admit(a,"camt.056",pending.at(),cancelXml(pending,shortId(),shortId(),"5.00",A,B))),"recall_case_exists");
         error(processor.process(B,admit(b,"camt.056",pending.at(),cancelXml(pending,shortId(),shortId(),"5.00",B,A))),"transfer_not_found");
         error(processor.process(A,admit(a,"camt.056",pending.at(),xml.replace("<Cd>DUPL</Cd>","<Cd>TECH</Cd>"))),"iso_message_id_conflict");
+        expect(processor.process(B,admit(b,"camt.029",pending.at(),resolutionXml(pending,cancel,"5.00",B,A,"PDCR"))),"PDNG");
+        check(cases.find(A,pending.id()).caseOutcome().equals("PDCR"),"pending investigation");
+        error(processor.process(B,admit(b,"camt.029",pending.at(),resolutionXml(pending,cancel,"5.00",B,A,"CNCL"))),"recall_financial_evidence_missing");
+        error(processor.process(B,admit(b,"camt.029",pending.at(),resolutionXml(pending,shortId(),"5.00",B,A,"PDCR"))),"recall_not_found");
+        error(processor.process(A,admit(a,"camt.029",pending.at(),resolutionXml(pending,cancel,"5.00",A,B,"PDCR"))),"recall_not_found");
+        error(processor.process(B,admit(b,"camt.029",pending.at(),resolutionXml(pending,cancel,"5.00",B,A,"PDCR").replace("<TxCxlSts>PDCR</TxCxlSts>","<TxCxlSts>ACCR</TxCxlSts>"))),"iso_profile_invalid");
         expect(processor.process(B,admit(b,"pacs.002",pending.at(),status(pending,B,"RJCT","AC01"))),"RJCT");
+        expect(processor.process(B,admit(b,"camt.029",pending.at(),resolutionXml(pending,cancel,"5.00",B,A,"CNCL"))),"PDNG");
+        check(cases.find(A,pending.id()).caseOutcome().equals("CNCL"),"rejected original resolves cancellation");
+        error(processor.process(B,admit(b,"camt.029",pending.at(),resolutionXml(pending,cancel,"5.00",B,A,"PDCR"))),"recall_already_resolved");
         check(cases.find(A,pending.id()).currentPaymentState().equals("REJECTED"),"payment state visible separately");
         error(processor.process(A,admit(a,"camt.056",rejected.at(),cancelXml(rejected,shortId(),shortId(),"2.00",A,B))),"recall_original_rejected");
         error(processor.process(A,admit(a,"camt.056",settled.at(),cancelXml(settled,shortId(),shortId(),"10.26",A,B))),"iso_reference_mismatch");
@@ -150,7 +168,30 @@ public final class IsoChecks {
         check(cases.find(B,settled.id()).kind().equals("RECALL"),"settled recall classification");
         check(ledger.inquiry(A,settled.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"finality preserved");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",settled.id())==1,"original posting remains");
+        String settledCase=cases.find(A,settled.id()).cancellationId();
+        error(processor.process(B,admit(b,"camt.029",settled.at(),resolutionXml(settled,settledCase,"10.25",B,A,"CNCL"))),"recall_financial_evidence_missing");
+        Payment denied=payment();
+        expect(processor.process(A,admit(a,"pacs.008",denied.at(),credit(denied,"1.00"))),"PDNG");
+        String deniedCase=shortId();
+        expect(processor.process(A,admit(a,"camt.056",denied.at(),cancelXml(denied,shortId(),deniedCase,"1.00",A,B))),"PDNG");
+        String refusal=resolutionXml(denied,deniedCase,"1.00",B,A,"RJCR");
+        UUID refusalReq=admit(b,"camt.029",denied.at(),refusal);
+        expect(processor.process(B,refusalReq),"PDNG");
+        expect(processor.process(B,admit(b,"camt.029",denied.at(),refusal)),"PDNG");
+        check(cases.find(A,denied.id()).caseOutcome().equals("RJCR")&&"AGNT".equals(cases.find(A,denied.id()).resolutionReason()),"refusal reason preserved");
+        check(ledger.inquiry(A,denied.id()).state()==JdbcClearingStore.State.AWAITING,"case refusal leaves payment alone");
+        expect(processor.process(B,admit(b,"pacs.002",denied.at(),status(denied,B,"RJCT","AC01"))),"RJCT");
+        System.out.println("PASS: camt.029 authorization, consistent codes, evidence, immutable final resolution and non-financial rejection");
         System.out.println("PASS: camt.056 case admission, tenant retrieval, idempotency, rollback and no financial mutation");
+    }
+    private static String resolutionXml(Payment p,String cancel,String amount,String from,String to,String outcome){
+        String head="<Assgnmt><Id>"+shortId()+"</Id><Assgnr>"+agent("Agt",from)+"</Assgnr><Assgne>"+agent("Agt",to)+"</Assgne><CreDtTm>"+Instant.now()+"</CreDtTm></Assgnmt>";
+        String resolved="<RslvdCase><Id>"+cancel+"</Id><Cretr>"+agent("Agt",to)+"</Cretr></RslvdCase>";
+        String status="<Sts><Conf>"+outcome+"</Conf></Sts>";
+        String code="CNCL".equals(outcome)?"ACCR":outcome;
+        String reason="RJCR".equals(outcome)?"<CxlStsRsnInf><Rsn><Cd>AGNT</Cd></Rsn></CxlStsRsnInf>":"";
+        String tx="<CxlDtls><TxInfAndSts>"+original(p)+"<TxCxlSts>"+code+"</TxCxlSts>"+reason+"<OrgnlIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</OrgnlIntrBkSttlmAmt></TxInfAndSts></CxlDtls>";
+        return doc(IsoProfile.RESOLUTION,"RsltnOfInvstgtn",head+resolved+status+tx);
     }
     private static String cancelXml(Payment p,String assignment,String cancellation,String amount,String from,String to){
         String head="<Assgnmt><Id>"+assignment+"</Id><Assgnr>"+agent("Agt",from)+"</Assgnr><Assgne>"+agent("Agt",to)+"</Assgne><CreDtTm>"+Instant.now()+"</CreDtTm></Assgnmt>";
@@ -182,11 +223,12 @@ public final class IsoChecks {
         expect(processor.process(A,admit(a,"pacs.002",p.at(),returnStatus(winMsg,winId,A,"RJCT","AC04"))),"RJCT");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",reverse)==0,"rejected return never posts");
         String partialId=shortId(),partialMsg=shortId();
-        var partial=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,partialMsg,partialId,"4.25","10.25",B,A)));
+        var partial=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,partialMsg,partialId,"4.25","10.25",B,A).replace("<Cd>AC04</Cd>","<Cd>FOCR</Cd>")));
         expect(partial,"PDNG");
         expect(processor.process(A,admit(a,"pacs.002",p.at(),returnStatus(partialMsg,partialId,A,"ACSP",null))),"ACSC");
+        error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,new IsoRecallCases(runtime).find(A,p.id()).cancellationId(),"10.25",B,A,"CNCL"))),"recall_financial_evidence_missing");
         String restId=shortId(),restMsg=shortId();
-        var rest=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,restMsg,restId,"6.00","10.25",B,A)));
+        var rest=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,restMsg,restId,"6.00","10.25",B,A).replace("<Cd>AC04</Cd>","<Cd>FOCR</Cd>")));
         expect(rest,"PDNG");
         expect(processor.process(A,admit(a,"pacs.002",p.at(),returnStatus(restMsg,restId,A,"ACSP",null))),"ACSC");
         error(processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,shortId(),shortId(),"0.01","10.25",B,A))),"return_limit");

@@ -41,8 +41,9 @@ CREATE TRIGGER iso_recall_return_guard BEFORE INSERT ON iso_recall_return_links
  FOR EACH ROW EXECUTE FUNCTION enforce_recall_return_link();
 CREATE FUNCTION enforce_recall_resolution() RETURNS trigger LANGUAGE plpgsql
  SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $guard$
-DECLARE original_row public.transfers%ROWTYPE;
-DECLARE returned numeric;
+DECLARE
+ original_row public.transfers%ROWTYPE;
+ returned numeric;
 BEGIN
  SELECT * INTO STRICT original_row FROM public.transfers WHERE id=NEW.original_uetr FOR UPDATE;
  IF NOT EXISTS (SELECT 1 FROM public.iso_recall_cases WHERE original_uetr=NEW.original_uetr AND recipient=NEW.responder)
