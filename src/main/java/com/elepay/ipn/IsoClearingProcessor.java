@@ -19,6 +19,8 @@ public final class IsoClearingProcessor {
     public record Result(UUID uetr,String status,String error) {}
     private record Inbox(String operation,byte[] body,OffsetDateTime signedAt) {}
     private record Receipt(String operation,String hash,Result result) {}
+    private record Rtp(String payer,String creditor,String msg,String info,String end,java.math.BigDecimal amount,
+                       String digest,boolean expired,boolean executable,String decision) {}
     private record Ref(String message,String endToEnd,String transaction) {}
 
     public IsoClearingProcessor(DataSource source,IsoProfile profile){
@@ -79,7 +81,44 @@ public final class IsoClearingProcessor {
 
     private Result apply(Connection c,String actor,IsoProfile.Message message,String hash)throws SQLException{
         JdbcClearingStore ledger=new JdbcClearingStore(source).boundTo(c);
+        if(message instanceof IsoProfile.RequestToPay r){
+            if(one(c,"SELECT id FROM transfers WHERE id=?",x->x.getObject(1,UUID.class),r.uetr())!=null||rtp(c,r.uetr())!=null)
+                throw new ClearingException("rtp_uetr_conflict");
+            lock(c,"rtp-info:"+actor+":"+r.paymentInfoId());
+            if(one(c,"SELECT uetr FROM iso_rtp_requests WHERE creditor=? AND payment_info_id=?",x->x.getObject(1,UUID.class),actor,r.paymentInfoId())!=null)
+                throw new ClearingException("rtp_payment_info_conflict");
+            if(!Boolean.TRUE.equals(one(c,"SELECT ?::timestamptz>clock_timestamp()",x->x.getBoolean(1),OffsetDateTime.ofInstant(r.expiry(),java.time.ZoneOffset.UTC))))
+                throw new ClearingException("rtp_expired");
+            if(!Boolean.TRUE.equals(one(c,"SELECT count(*)=2 FROM lock_ipn_participants(?,?) WHERE status='ACTIVE'",x->x.getBoolean(1),r.payer(),actor)))
+                throw new ClearingException("participant_unavailable");
+            update(c,"INSERT INTO iso_rtp_requests(uetr,payer,creditor,message_id,payment_info_id,end_to_end_id,amount,party_digest,execution_at,expires_at,body_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                r.uetr(),r.payer(),actor,r.messageId(),r.paymentInfoId(),r.endToEnd(),r.amount(),r.partyDigest(),
+                OffsetDateTime.ofInstant(r.execution(),java.time.ZoneOffset.UTC),OffsetDateTime.ofInstant(r.expiry(),java.time.ZoneOffset.UTC),hash);
+            return new Result(r.uetr(),"PDNG",null);
+        }
+        if(message instanceof IsoProfile.RequestDecision d){
+            Rtp r=rtp(c,d.uetr());
+            if(r==null||!actor.equals(r.payer())||!d.creditor().equals(r.creditor()))throw new ClearingException("rtp_not_found");
+            if(!r.msg().equals(d.originalMessage())||!r.info().equals(d.paymentInfoId())||!r.end().equals(d.endToEnd()))
+                throw new ClearingException("iso_reference_mismatch");
+            if(r.expired())throw new ClearingException("rtp_expired");
+            if(r.decision()!=null)throw new ClearingException("rtp_already_decided");
+            if(!"PDNG".equals(d.code()))update(c,"INSERT INTO iso_rtp_decisions(uetr,payer,message_id,outcome,reason,body_hash) VALUES(?,?,?,?,?,?)",
+                d.uetr(),actor,d.messageId(),d.code(),d.reason(),hash);
+            // Receipt acknowledges only case processing, never payment settlement.
+            return new Result(d.uetr(),"PDNG",null);
+        }
         if(message instanceof IsoProfile.Credit credit){
+            Rtp request=rtp(c,credit.uetr());
+            if(request!=null){
+                if(!actor.equals(request.payer())||!credit.receiver().equals(request.creditor()))
+                    throw new ClearingException("rtp_not_found");
+                if(request.expired())throw new ClearingException("rtp_expired");
+                if(!request.executable())throw new ClearingException("rtp_not_due");
+                if(!"ACCP".equals(request.decision()))throw new ClearingException("rtp_not_accepted");
+                if(!request.end().equals(credit.endToEnd())||request.amount().compareTo(credit.amount())!=0||
+                        !request.digest().equals(credit.partyDigest()))throw new ClearingException("rtp_payment_mismatch");
+            }
             // Reserve and persist original ISO references in the very same transaction.
             // A collision with a non-ISO transfer must not be adopted as an ISO payment.
             lock(c,"transaction:"+actor+":"+credit.transactionId());
@@ -93,6 +132,7 @@ public final class IsoClearingProcessor {
             var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash);
             update(c,"INSERT INTO iso_transfer_reference(uetr,sender,original_message_id,end_to_end_id,transaction_id) VALUES(?,?,?,?,?)",
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
+            if(request!=null)update(c,"INSERT INTO iso_rtp_payment_links(uetr,transfer,party_digest) VALUES(?,?,?)",credit.uetr(),credit.uetr(),credit.partyDigest());
             return state(transfer);
         }
         if(message instanceof IsoProfile.Resolution resolution){
@@ -206,6 +246,14 @@ public final class IsoClearingProcessor {
             }
         }
         return state(transfer);
+    }
+    private static Rtp rtp(Connection c,UUID uetr)throws SQLException{
+        return one(c,"""
+            SELECT r.payer,r.creditor,r.message_id,r.payment_info_id,r.end_to_end_id,r.amount,r.party_digest,
+                   r.expires_at<=clock_timestamp(),r.execution_at<=clock_timestamp(),d.outcome
+            FROM iso_rtp_requests r LEFT JOIN iso_rtp_decisions d USING(uetr) WHERE r.uetr=?
+            """,x->new Rtp(x.getString(1),x.getString(2),x.getString(3),x.getString(4),x.getString(5),x.getBigDecimal(6),
+                          x.getString(7),x.getBoolean(8),x.getBoolean(9),x.getString(10)),uetr);
     }
     private static Result state(JdbcClearingStore.Transfer t){
         return new Result(t.id(),switch(t.state()){case SETTLED_FINAL->"ACSC";case REJECTED->"RJCT";default->"PDNG";},null);
