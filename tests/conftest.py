@@ -42,17 +42,18 @@ def template_db():
 
 SEED = """
 SET search_path = ipn;
-INSERT INTO participants (participant_id, tier, sponsor_id, status, per_tx_limit, daily_limit, cert_fingerprint, jwks_uri) VALUES
- ('IPN-SETTLEMENT','SYSTEM',   NULL,         'ACTIVE', 0,        0,          'fp-sys', 'internal:'),
- ('GH-BANK-001',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-a',   'https://a/jwks'),
- ('GH-BANK-002',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-b',   'https://b/jwks'),
- ('GH-BANK-003',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-c',   'https://c/jwks'),
- ('GH-EMI-002',    'SPONSORED','GH-BANK-001','ACTIVE', 5000,     20000,      'fp-e',   'https://e/jwks'),
- ('GH-PISP-009',   'OVERLAY',  NULL,         'ACTIVE', 5000,     20000,      'fp-o',   'https://o/jwks'),
- ('GH-GHIPSS-BR',  'BRIDGE',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-g',   'internal:');
+INSERT INTO participants (participant_id, tier, sponsor_id, status, per_tx_limit, daily_limit, cert_fingerprint, jwks_uri, institution_type) VALUES
+ ('IPN-SETTLEMENT','SYSTEM',   NULL,         'ACTIVE', 0,        0,          'fp-sys', 'internal:',      'SYSTEM'),
+ ('GH-BANK-001',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-a',   'https://a/jwks', 'BANK'),
+ ('GH-BANK-002',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-b',   'https://b/jwks', 'BANK'),
+ ('GH-BANK-003',   'DIRECT',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-c',   'https://c/jwks', 'BANK'),
+ ('GH-EMI-002',    'SPONSORED','GH-BANK-001','ACTIVE', 5000,     20000,      'fp-e',   'https://e/jwks', 'EMI'),
+ ('GH-PISP-009',   'OVERLAY',  NULL,         'ACTIVE', 5000,     20000,      'fp-o',   'https://o/jwks', 'PSP'),
+ ('GH-GHIPSS-BR',  'BRIDGE',   NULL,         'ACTIVE', 1000000,  100000000,  'fp-g',   'internal:',      'BRIDGE'),
+ ('GH-IMTO-007',   'SPONSORED','GH-BANK-003','ACTIVE', 50000,    1000000,    'fp-i',   'https://i/jwks', 'IMTO');
 INSERT INTO participant_positions (participant_id, prefund_balance, available_balance, reserved_balance) VALUES
  ('GH-BANK-001', 0, 0, 0), ('GH-BANK-002', 0, 0, 0), ('GH-BANK-003', 0, 0, 0), ('GH-GHIPSS-BR', 0, 0, 0);
-INSERT INTO sponsor_sub_accounts (sponsored_id, sponsor_id) VALUES ('GH-EMI-002', 'GH-BANK-001');
+INSERT INTO sponsor_sub_accounts (sponsored_id, sponsor_id) VALUES ('GH-EMI-002', 'GH-BANK-001'), ('GH-IMTO-007', 'GH-BANK-003');
 """
 
 
