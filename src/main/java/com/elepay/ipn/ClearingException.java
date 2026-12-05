@@ -1,0 +1,13 @@
+package com.elepay.ipn;
+
+public final class ClearingException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    private final String code;
+
+    public ClearingException(String code) {
+        super(code);
+        this.code = code;
+    }
+
+    public String code() { return code; }
+}

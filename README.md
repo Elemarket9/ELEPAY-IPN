@@ -1,5 +1,23 @@
-# ELEPAY Instant Payment Network
+# ELEPAY IPN — Java 25 Phase 1 clearing foundation
 
-Standalone, bank-facing switch for Ghana. ELEPAY-Core is an API client, not the switch. The IPN owns its settlement ledger, participant controls, release pipeline, and database.
+This is the first Java increment of the [Phase 1 production-grade switch specification](docs/BUILD-SPEC.md). It supersedes the unmerged Python implementation. ELEPAY-Core remains an independent merchant system and will be a client of the future, versioned IPN API. IPN does not have access to Core's database, secrets, or wallet.
 
-Phase 1 targets a production-grade switch core. Live connections and money movement remain disabled until verification and onboarding gates are met.
+## What ships in this increment
+
+- Exact GHS prefunding, reservation, settlement and rejection in PostgreSQL. Balances use `NUMERIC(20,4)` and Java `BigDecimal`. Replayed business references cannot reserve twice or change the intended transfer.
+- Tenant-scoped inquiry and definitive receiver decisions. A three-second deadline never releases reserved funds. The recovery job can mark the transfer pending inquiry; only a definitive decision changes the positions.
+- An append-only, hash-chained ledger and ordered participant event streams. Transfer state, journal posting and confirmation commit together. A failed event write rolls the transaction back.
+- An independent consistency audit, least-privilege application access, and a dedicated Java 25/PostgreSQL workflow.
+
+The deliverable is an internal Java/JDBC clearing engine and operator CLI, **not a bank-facing API**. The prior draft's demonstration gateway, directory and Request to Pay were not ported into this increment. The app has no live mode or network listener. Next: implement the authenticated participant gateway and pin a bank-approved ISO 20022 profile before wiring the clearing engine to it. HSM integration, participant isolation, multi-site failover, capacity proof and bank onboarding remain required before live use.
+
+## Verify on a disposable test database
+
+Requires Java 25, Maven and PostgreSQL server/client tools. Run:
+
+```sh
+mvn -B clean package dependency:copy-dependencies
+PGJDBC_JAR="$PWD/target/dependency/postgresql-42.7.11.jar" bash scripts/run-postgres.sh
+```
+
+The script starts a temporary loopback-only PostgreSQL cluster with synthetic prefunds, runs settlement and failure-path tests as the restricted app role, independently reconciles the resulting journal and event streams, and destroys the test cluster. Do not use its test authentication, fixtures, or database configuration outside this test. The JDBC driver and JDK versions used for the baseline are in [Verification](docs/VERIFICATION.md).
