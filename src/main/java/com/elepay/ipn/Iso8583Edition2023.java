@@ -15,6 +15,19 @@ public final class Iso8583Edition2023 {
     private static final DateTimeFormatter LOCAL=DateTimeFormatter.ofPattern("uuuuMMddHHmmss").withResolverStyle(ResolverStyle.STRICT);
     private static final Set<String> ORIGINAL=Set.of("100","101","120","121","140","200","201","220","221","240");
     private static final Set<String> REVERSAL=Set.of("420","421","440");
+    // Table D.18: allocated identifiers only, not every possible digit combination.
+    private static final Set<String> ALLOCATED=Set.of(
+        "100","101","110","120","121","130","140","150","104","105","114","124","125","134","144","154",
+        "200","201","210","220","221","230","240","250","340","350","362","372",
+        "304","305","314","324","325","334","344","354","364","374",
+        "420","421","430","440","450","422","423","432","442","452",
+        "500","501","510","520","521","530","540","550","502","503","512","522","523","532","542","552",
+        "640","650","602","603","612","662","672","604","605","614","624","625","634","644","654",
+        "720","721","730","740","750","722","723","732","742","752","804","805","814","824","825","834","844","854");
+    // Conservative selected action-code subset. No acceptance of reserved ranges.
+    private static final Set<String> DECISION_ACTIONS=Set.of("0000","0002","1000","1010","1015","1016","1022","1030");
+    private static final Set<String> REVERSAL_REASONS=Set.of("4000","4001","4002","4003","4004","4005","4006","4007",
+        "4008","4009","4010","4011","4012","4013","4014","4015","4016","4017","4018","4019","4020","4021");
     private static final Map<Integer,Iso8583Codec.Field> FIELDS=Map.ofEntries(
         Map.entry(3,t(6)),Map.entry(4,n(16)),Map.entry(7,n(10)),Map.entry(11,n(12)),
         Map.entry(12,n(14)),Map.entry(21,t(22)),Map.entry(24,n(3)),Map.entry(25,n(4)),
@@ -79,10 +92,27 @@ public final class Iso8583Edition2023 {
         if(requested.units()<initial.units()&&(amounts==null||amounts.length()!=32||
                 !amount(amounts.substring(0,16)).equals(initial)))throw bad("original_amount");
         if(amounts!=null&&(amounts.length()!=32||!amount(amounts.substring(0,16)).equals(initial)))throw bad("original_amount");
+        String function=field(reversal,24),reason=field(reversal,25);
+        if(!(requested.units()==initial.units()?"400":"401").equals(function))throw bad("reversal_function");
+        if(reason==null||!REVERSAL_REASONS.contains(reason))throw bad("reversal_reason");
         return requested;
     }
     private static void validate(Iso8583Codec.Message m){
-        if(m==null||!m.mti().matches("[1-8][0-9]{2}"))throw bad("mti");
+        if(m==null||!ALLOCATED.contains(m.mti()))throw bad("mti");
+        String action=field(m,39);
+        if(action!=null){
+            boolean allowed=switch(m.mti()){
+                case "110","114","210","120","121","124","125","140","144","220","221","240" -> DECISION_ACTIONS.contains(action);
+                case "430","432","440","442" -> "4000".equals(action);
+                default -> false;
+            };
+            if(!allowed)throw bad("action_code");
+        }
+        String function=field(m,24),reason=field(m,25);
+        if(REVERSAL.contains(m.mti())){
+            if(!Set.of("400","401").contains(function==null?"":function))throw bad("reversal_function");
+            if(reason==null||!REVERSAL_REASONS.contains(reason))throw bad("reversal_reason");
+        }
         String p=field(m,3);if(p!=null&&!p.matches("[A-Z0-9]{6}"))throw bad("processing");
         String a=field(m,4);if(a!=null)amount(a);
         String id=field(m,21);if(id!=null)lifecycle(id);

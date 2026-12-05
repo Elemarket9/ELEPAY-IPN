@@ -176,8 +176,48 @@ public final class IsoChecks {
         }finally{execute("DROP TRIGGER fixture_8583_failure ON iso8583_results");execute("DROP FUNCTION fixture_8583_failure()");}
         response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0210","09");
         response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",failed,A,"000000000100",failedRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
+        iso8583Reversals(a,b,id,rrn);
         check(ledger.reconcile(),"8583 journal reconciles");
         System.out.println("PASS: ISO8583 signed routing, binary/hex participant profiles, replay, receiver authority, finality, rejection and atomic rollback");
+    }
+    private void iso8583Reversals(Keys a,Keys b,UUID original,String originalRrn)throws Exception{
+        var router=new Iso8583Router(runtime);
+        Instant at=Instant.now();
+        UUID v1=UUID.randomUUID(),v2=UUID.randomUUID();
+        String r1="REV000000001",r2="REV000000002";
+        byte[] one=reverse8583(v1,original,originalRrn,"000000000600",r1,at);
+        byte[] two=reverse8583(v2,original,originalRrn,"000000000600",r2,at);
+        UUID q1=admit8583(b,Iso8583Router.REVERSE,at,one),q2=admit8583(b,Iso8583Router.REVERSE,at,two);
+        Iso8583Router.Result x,y;
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var f=pool.submit(()->router.process(B,q1));var g=pool.submit(()->router.process(B,q2));
+            x=f.get();y=g.get();
+        }
+        boolean first=x.error()==null;
+        response8583(first?x:y,Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
+        check("iso8583_reversal_limit".equals((first?y:x).error()),"concurrent cap");
+        UUID winner=first?v1:v2;String rrn=first?r1:r2;
+        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,first?one:two)),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
+        check(count("SELECT count(*) FROM iso8583_reversals WHERE original_transfer=?",original)==1,"single immutable link");
+        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",winner,B,"000000000600",rrn,"TERMA001","05",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","05");
+        UUID partial=UUID.randomUUID();String pr="REV000000003";
+        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(partial,original,originalRrn,"000000000425",pr,at))),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
+        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",partial,B,"000000000425",pr,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","00");
+        UUID remaining=UUID.randomUUID();String rem="REV000000004";
+        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(remaining,original,originalRrn,"000000000600",rem,at))),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
+        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",remaining,B,"000000000600",rem,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","00");
+        UUID excess=UUID.randomUUID();
+        check("iso8583_reversal_limit".equals(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(excess,original,originalRrn,"000000000001","REV000000005",at))).error()),"cap exhausted");
+        check("iso8583_original_reference_mismatch".equals(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(UUID.randomUUID(),original,"WRONG0000000","000000000001","REV000000006",at))).error()),"exact original reference");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",original)==1&&ledger.inquiry(A,original).state()==JdbcClearingStore.State.SETTLED_FINAL,"original unchanged");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",partial)==1&&count("SELECT count(*) FROM journal WHERE transfer=?",remaining)==1,"two compensating postings");
+        System.out.println("PASS: ISO8583 synthetic reversals, concurrent cap, replay, rejection recovery, exact original reference and immutable finality");
+    }
+    private static byte[] reverse8583(UUID id,UUID original,String originalRrn,String amount,String rrn,Instant at){
+        var codec=Iso8583Router.codec(Iso8583Codec.Bitmap.HEX_ASCII);
+        var fields=new java.util.TreeMap<>(codec.decode(wire8583("0420",id,A,amount,rrn,"TERMB001",null,at,Iso8583Codec.Bitmap.HEX_ASCII)).fields());
+        fields.put(61,bytes("123456"+originalRrn));fields.put(63,bytes(original.toString()));
+        return codec.encode(new Iso8583Codec.Message("0420",fields));
     }
     private UUID admit8583(Keys k,String op,Instant at,byte[] body)throws Exception{
         var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),at,body);
