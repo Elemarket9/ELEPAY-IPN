@@ -95,6 +95,35 @@ public final class IsoClearingProcessor {
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
             return state(transfer);
         }
+        if(message instanceof IsoProfile.Resolution resolution){
+            var payment=ledger.inquiry(actor,resolution.uetr());
+            if(!actor.equals(payment.receiver())||!resolution.requester().equals(payment.sender()))
+                throw new ClearingException("recall_not_found");
+            one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),resolution.uetr());
+            payment=ledger.inquiry(actor,resolution.uetr());
+            Ref ref=reference(c,resolution.uetr());
+            if(ref==null||!ref.message().equals(resolution.original().messageId())||
+                    !ref.endToEnd().equals(resolution.original().endToEnd())||
+                    !ref.transaction().equals(resolution.original().transactionId())||
+                    payment.amount().compareTo(resolution.originalAmount())!=0)
+                throw new ClearingException("iso_reference_mismatch");
+            if(one(c,"SELECT original_uetr FROM iso_recall_cases WHERE original_uetr=? AND requester=? AND recipient=? AND cancellation_id=?",
+                    r->r.getObject(1,UUID.class),resolution.uetr(),resolution.requester(),actor,resolution.cancellationId())==null)
+                throw new ClearingException("recall_not_found");
+            if(one(c,"SELECT outcome FROM iso_recall_resolutions WHERE original_uetr=? AND outcome<>'PDCR'",
+                    r->r.getString(1),resolution.uetr())!=null)
+                throw new ClearingException("recall_already_resolved");
+            if("CNCL".equals(resolution.outcome())&&payment.state()!=JdbcClearingStore.State.REJECTED){
+                var returned=one(c,"SELECT coalesce(sum(t.amount),0) FROM iso_recall_return_links l JOIN transfers t ON t.id=l.reverse_transfer WHERE l.original_uetr=? AND t.state='SETTLED_FINAL'",
+                        r->r.getBigDecimal(1),resolution.uetr());
+                if(payment.state()!=JdbcClearingStore.State.SETTLED_FINAL||returned.compareTo(payment.amount())!=0)
+                    throw new ClearingException("recall_financial_evidence_missing");
+            }
+            update(c,"INSERT INTO iso_recall_resolutions(original_uetr,responder,message_id,outcome,reason,body_hash) VALUES(?,?,?,?,?,?)",
+                    resolution.uetr(),actor,resolution.messageId(),resolution.outcome(),resolution.reason(),hash);
+            // Internal receipt only. The case outcome is retrieved from the case history.
+            return new Result(resolution.uetr(),"PDNG",null);
+        }
         if(message instanceof IsoProfile.Cancellation request){
             var payment=ledger.inquiry(actor,request.uetr());
             if(!actor.equals(payment.sender())||!request.receiver().equals(payment.receiver()))
@@ -141,10 +170,15 @@ public final class IsoClearingProcessor {
                     r->r.getBigDecimal(1),ret.uetr());
             if(used.add(ret.amount()).compareTo(originalPayment.amount())>0)
                 throw new ClearingException("return_limit");
+            boolean linked="FOCR".equals(ret.reason());
+            if(linked && one(c,"SELECT original_uetr FROM iso_recall_cases WHERE original_uetr=? AND recipient=? AND NOT EXISTS(SELECT 1 FROM iso_recall_resolutions WHERE original_uetr=? AND outcome<>'PDCR')",
+                    r->r.getObject(1,UUID.class),ret.uetr(),actor,ret.uetr())==null)
+                throw new ClearingException("recall_not_open");
             UUID reverse=UUID.randomUUID();
             var reserved=ledger.reserve(actor,ret.receiver(),reverse,ret.amount().toPlainString(),hash);
             update(c,"INSERT INTO iso_payment_returns(reverse_transfer,original_uetr,return_id,message_id,reason) VALUES(?,?,?,?,?)",
                     reverse,ret.uetr(),ret.returnId(),ret.messageId(),ret.reason());
+            if(linked)update(c,"INSERT INTO iso_recall_return_links(reverse_transfer,original_uetr) VALUES(?,?)",reverse,ret.uetr());
             return state(reserved);
         }
         IsoProfile.Original original=message instanceof IsoProfile.Status s?s.original():((IsoProfile.Inquiry)message).original();

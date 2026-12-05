@@ -25,26 +25,27 @@ import org.xml.sax.SAXException;
 
 /** Strict, version-pinned development participant profile, not a Ghana-certified wire contract. */
 public final class IsoProfile {
-    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09", CANCELLATION="camt.056.001.08";
+    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09", CANCELLATION="camt.056.001.08", RESOLUTION="camt.029.001.09";
     public static final String SWITCH="IPN";
     private static final String PREFIX="urn:iso:std:iso:20022:tech:xsd:";
     private static final ZoneId GHANA=ZoneId.of("Africa/Accra");
     private static final Pattern ID=Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,34}");
     private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
-    private static final Map<String,String> HASHES=Map.of(
-        "pacs.008.001.08","cf048155f70cacd03f1f1dfadf66cba8752be93c249c267351782fd6adb023f7",
-        "pacs.002.001.10","d14da6304db5178b1afc7d8ed6cc6073e6e1a143fc79d9ba66d3246d4a654e90",
-        "pacs.028.001.03","b683ae636887af4ff9d71e05b95e9a27aa54b96b4cb6d1858adc2e8d23b17499",
-        "pacs.004.001.09","e2b13023bed19429bd8347ed9e13d31e6dec33fa4a8ef07dd03138d5442826b9",
-        "camt.056.001.08","16691301a355a7b2429d3da1217f2ae646e4ed207618d00832d170b1e2b39e6d",
-        "camt.053.001.08","338e9cb0c9989b5181802a7b773eece070d6815fc9d6483ac0579117bc24ccba",
-        "head.001.001.02","730d4f342859b57be250b4215973adc36c7e60b0c48f171e1b4b5584dc355247",
-        "camt.052.001.08","9bb093a0c39cd278d25b40d9ec8c59d1e8f6ab37536c83b84d41bbf5c7f8bd6c",
-        "pain.013.001.07","dc0192e19b35bc61c4f1ca74de1bf2a9c52b0592776a193c9945c072214a2296",
-        "pain.014.001.07","6d8303847b8b99e816288ac2227cb74d42ffc4d95c27c91321fc122409d8e3ac");
+    private static final Map<String,String> HASHES=Map.ofEntries(
+        Map.entry("pacs.008.001.08","cf048155f70cacd03f1f1dfadf66cba8752be93c249c267351782fd6adb023f7"),
+        Map.entry("pacs.002.001.10","d14da6304db5178b1afc7d8ed6cc6073e6e1a143fc79d9ba66d3246d4a654e90"),
+        Map.entry("pacs.028.001.03","b683ae636887af4ff9d71e05b95e9a27aa54b96b4cb6d1858adc2e8d23b17499"),
+        Map.entry("pacs.004.001.09","e2b13023bed19429bd8347ed9e13d31e6dec33fa4a8ef07dd03138d5442826b9"),
+        Map.entry("camt.056.001.08","16691301a355a7b2429d3da1217f2ae646e4ed207618d00832d170b1e2b39e6d"),
+        Map.entry("camt.053.001.08","338e9cb0c9989b5181802a7b773eece070d6815fc9d6483ac0579117bc24ccba"),
+        Map.entry("head.001.001.02","730d4f342859b57be250b4215973adc36c7e60b0c48f171e1b4b5584dc355247"),
+        Map.entry("camt.052.001.08","9bb093a0c39cd278d25b40d9ec8c59d1e8f6ab37536c83b84d41bbf5c7f8bd6c"),
+        Map.entry("pain.013.001.07","dc0192e19b35bc61c4f1ca74de1bf2a9c52b0592776a193c9945c072214a2296"),
+        Map.entry("pain.014.001.07","6d8303847b8b99e816288ac2227cb74d42ffc4d95c27c91321fc122409d8e3ac"),
+        Map.entry(RESOLUTION,"8bb500a648f2e6e1c17fbe4b24620b37de35fc9ef20cbcbdce084bd4db276d57"));
     private final Map<String,HardenedXml> schemas;
 
-    public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn,Cancellation {
+    public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn,Cancellation,Resolution {
         String messageId(); UUID uetr();
     }
     public record Credit(String messageId,UUID uetr,String sender,String receiver,String endToEnd,
@@ -54,6 +55,8 @@ public final class IsoProfile {
                                 BigDecimal originalAmount,BigDecimal amount,String reason) implements Message {}
     public record Cancellation(String messageId,UUID uetr,Original original,String cancellationId,
                                String receiver,BigDecimal originalAmount,String reason) implements Message {}
+    public record Resolution(String messageId,UUID uetr,Original original,String cancellationId,
+                             String requester,BigDecimal originalAmount,String outcome,String reason) implements Message {}
     public record Status(String messageId,UUID uetr,Original original,String code,String reason) implements Message {}
     public record Inquiry(String messageId,UUID uetr,Original original) implements Message {}
 
@@ -83,6 +86,7 @@ public final class IsoProfile {
             case "pacs.028" -> INQUIRY;
             case "pacs.004" -> RETURN;
             case "camt.056" -> CANCELLATION;
+            case "camt.029" -> RESOLUTION;
             default -> throw new ClearingException("unsupported_iso_operation");
         };
         try{
@@ -92,12 +96,14 @@ public final class IsoProfile {
                 case STATUS -> "FIToFIPmtStsRpt";
                 case RETURN -> "PmtRtr";
                 case CANCELLATION -> "FIToFIPmtCxlReq";
+                case RESOLUTION -> "RsltnOfInvstgtn";
                 default -> "FIToFIPmtStsReq";
             };
             if(!PREFIX.concat(version).equals(root.getNamespaceURI())||!"Document".equals(root.getLocalName()))
                 throw invalid();
             Element payload=one(root,rootName);
             if(CANCELLATION.equals(version))return cancellation(payload,actor,signedAt);
+            if(RESOLUTION.equals(version))return resolution(payload,actor,signedAt);
             Element group=one(payload,"GrpHdr");
             String msg=id(text(group,"MsgId"));
             Instant created=OffsetDateTime.parse(text(group,"CreDtTm")).toInstant();
@@ -112,6 +118,42 @@ public final class IsoProfile {
                 default -> inquiry(payload,group,msg,target);
             };
         }catch(SAXException | DateTimeParseException e){throw invalid();}
+    }
+
+    private static Resolution resolution(Element payload,String actor,Instant signedAt){
+        allowed(payload,"Assgnmt","RslvdCase","Sts","CxlDtls");
+        Element assignment=one(payload,"Assgnmt");allowed(assignment,"Id","Assgnr","Assgne","CreDtTm");
+        String msg=id(text(assignment,"Id"));
+        Element assigner=one(assignment,"Assgnr"),assignee=one(assignment,"Assgne");
+        allowed(assigner,"Agt");allowed(assignee,"Agt");
+        if(!actor.equals(agent(assigner,"Agt")))throw new ClearingException("iso_actor_mismatch");
+        String requester=agent(assignee,"Agt");
+        if(actor.equals(requester)||SWITCH.equals(requester))throw invalid();
+        Instant created=OffsetDateTime.parse(text(assignment,"CreDtTm")).toInstant();
+        if(Duration.between(created,signedAt).abs().compareTo(Duration.ofMinutes(5))>0)throw new ClearingException("iso_timestamp");
+        Element resolved=one(payload,"RslvdCase");allowed(resolved,"Id","Cretr");
+        Element creator=one(resolved,"Cretr");allowed(creator,"Agt");
+        if(!requester.equals(agent(creator,"Agt")))throw invalid();
+        String cancellationId=id(text(resolved,"Id"));
+        Element status=one(payload,"Sts");allowed(status,"Conf");
+        String outcome=text(status,"Conf"),expected=switch(outcome){
+            case "CNCL" -> "ACCR";case "RJCR" -> "RJCR";case "PDCR" -> "PDCR";default -> throw invalid();
+        };
+        // One case, one underlying transaction, no corrective money movement.
+        Element details=one(payload,"CxlDtls");allowed(details,"TxInfAndSts");
+        Element tx=one(details,"TxInfAndSts");
+        allowed(tx,"OrgnlGrpInf","OrgnlEndToEndId","OrgnlTxId","OrgnlUETR","TxCxlSts","CxlStsRsnInf","OrgnlIntrBkSttlmAmt");
+        Original original=original(tx);
+        if(!CREDIT.equals(original.version())||!expected.equals(text(tx,"TxCxlSts")))throw invalid();
+        String reason=null;
+        if("RJCR".equals(outcome)){
+            Element info=one(tx,"CxlStsRsnInf");allowed(info,"Rsn");
+            Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
+            reason=text(rsn,"Cd");
+            if(!Set.of("AGNT").contains(reason))throw invalid();
+        }else if(has(tx,"CxlStsRsnInf"))throw invalid();
+        return new Resolution(msg,original.uetr(),original,cancellationId,requester,
+                money(one(tx,"OrgnlIntrBkSttlmAmt")),outcome,reason);
     }
 
     private static Cancellation cancellation(Element payload,String actor,Instant signedAt){

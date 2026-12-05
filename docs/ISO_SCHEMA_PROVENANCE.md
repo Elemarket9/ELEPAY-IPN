@@ -10,3 +10,6 @@ Archive SHA-256 values:
 - archive_creditor_payment_activation_request_7_4372140e2e (2).zip: cb6548375820aac86fc5669d9e8cb0aaca8b147b5bbcb86721b038ab59ce5c6c
 
 The duplicate cash-management archive was identical. The packages include message definition documentation and the BAH usage guideline; retain originals as source evidence. No document content is redistributed in this commit. SHA256SUMS records the ten selected files. These are archived versions selected for development, not a statement of Ghana scheme approval. Upload provenance is owner-supplied, not a successful direct server download or cryptographic publisher signature. Only three business operations are implemented; the other seven are schema validation only. No production mode is enabled.
+
+## Additional schema
+camt.029.001.09.xsd is included in the supplied Exceptions and Investigations V09 archive. SHA-256: 8bb500a648f2e6e1c17fbe4b24620b37de35fc9ef20cbcbdce084bd4db276d57; Git blob: 232f24669107fb654b58d93c98b72b5f82450b56. The imported bytes match the supplied archive's blob identity, and Java verifies SHA-256 before use. The selected inventory now contains eleven schemas.

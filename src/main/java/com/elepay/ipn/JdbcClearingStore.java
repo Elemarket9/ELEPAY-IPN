@@ -258,6 +258,17 @@ public final class JdbcClearingStore {
                    WHERE c.requester<>t.sender OR c.recipient<>t.receiver
                    OR (c.original_state='SETTLED_FINAL' AND t.state<>'SETTLED_FINAL')
                 ) OR EXISTS (
+                   SELECT 1 FROM iso_recall_return_links l JOIN iso_payment_returns r ON r.reverse_transfer=l.reverse_transfer
+                   JOIN iso_recall_cases c ON c.original_uetr=l.original_uetr JOIN transfers t ON t.id=l.reverse_transfer
+                   WHERE r.original_uetr<>l.original_uetr OR r.reason<>'FOCR' OR t.sender<>c.recipient OR t.receiver<>c.requester
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_recall_resolutions r JOIN iso_recall_cases c ON c.original_uetr=r.original_uetr
+                   JOIN transfers t ON t.id=r.original_uetr
+                   WHERE r.responder<>c.recipient OR (r.outcome='CNCL' AND t.state<>'REJECTED'
+                    AND (t.state<>'SETTLED_FINAL' OR t.amount<>(SELECT coalesce(sum(v.amount),0)
+                    FROM iso_recall_return_links l JOIN transfers v ON v.id=l.reverse_transfer
+                    WHERE l.original_uetr=t.id AND v.state='SETTLED_FINAL')))
+                ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
                 ) OR EXISTS (

@@ -28,7 +28,7 @@ public final class IsoStatusReports {
             SELECT r.uetr,r.status,r.processed_at,coalesce(f.original_message_id,b.message_id) AS original_message_id,
                    f.end_to_end_id,coalesce(f.transaction_id,b.return_id) AS transaction_id,j.reason,
                    (b.reverse_transfer IS NOT NULL) AS is_return
-            FROM iso_processing_results r JOIN read_iso_inbox(?,?) incoming ON incoming.operation<>'camt.056'
+            FROM iso_processing_results r JOIN read_iso_inbox(?,?) incoming ON incoming.operation NOT IN ('camt.056','camt.029')
             LEFT JOIN iso_transfer_reference f ON f.uetr=r.uetr
             LEFT JOIN iso_payment_returns b ON b.reverse_transfer=r.uetr
             JOIN transfers t ON t.id=r.uetr
