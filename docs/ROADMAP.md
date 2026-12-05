@@ -1,0 +1,21 @@
+# ELEPAY IPN — Phase 1 implementation roadmap
+
+Java 25, Maven and PostgreSQL 18. Independent bank-facing switch, with ELEPAY-Core as an authenticated API client. One authoritative settlement ledger. Phase 1 is not complete.
+
+## Implemented
+Exact GHS prefunding, reserve, settle, reject, late inquiry, participant event streams, restricted database access and independent reconciliation. See [verification](VERIFICATION.md).
+
+## Remaining engineering work
+- Settlement: payload-hash idempotency, daily limits, sponsor liquidity carve-outs, partial returns, fee accrual, liquidity alerts and RTGS reconciliation.
+- Ledger integrity: asynchronous sealing, full posting-field coverage and externally anchored signed Merkle checkpoints; fault and concurrency testing.
+- Governance: maker-checker controls, participant kill switch, fraud holds, bank authority over holds and exact-action approval binding.
+- Participant gateway: mTLS, certificate and tenant binding, distributed replay controls, rate limits and circuit breakers.
+- Cryptography: ML-DSA-65 and ECDSA P-256 hybrid signature verification, key lifecycle and HSM custody; approved test vectors.
+- Fraud: velocity, graph and risk-mark rules, fail-safe controls and distributed state; independently validated ML.
+- Alias directory and Ghana Card: claim-only identity payments, biometric attestations, ownership controls and privacy tests. No Direct-to-ID routing.
+- ISO 20022: bank-approved schemas, message-state mapping, clearing flows, status inquiries, returns and cancellations; schema provenance and adversarial tests.
+- ISO 8583: participant-specific adapters, interoperability and certification tests.
+- Infrastructure: durable delivery workers, multi-site failover, external audit anchors, realistic throughput and fault-injection tests.
+
+## Release gates
+Keep live mode disabled. Use disposable test databases until a reviewed data migration is defined if required. Each feature requires Java tests, integration verification and successful CI. Phase 1 acceptance requires completion of the [engineering specification](BUILD-SPEC.md) and documented release gates.

@@ -1,6 +1,6 @@
 # ELEPAY IPN — Java 25 Phase 1 clearing foundation
 
-Java 25 is the sole canonical application runtime. This is the first Java increment of the [Phase 1 production-grade switch specification](docs/BUILD-SPEC.md). The later Python implementation is preserved only on a reference branch; see the [migration and feature-parity register](docs/JAVA_MIGRATION.md). Phase 1 is not complete. ELEPAY-Core remains an independent merchant system and will be a client of the future, versioned IPN API. IPN does not have access to Core's database, secrets, or wallet.
+Java 25 is the sole canonical application runtime. This is the first Java increment of the [Phase 1 production-grade switch specification](docs/BUILD-SPEC.md). See the [Phase 1 implementation roadmap](docs/ROADMAP.md). Phase 1 is not complete. ELEPAY-Core remains an independent merchant system and will be a client of the future, versioned IPN API. IPN does not have access to Core's database, secrets, or wallet.
 
 ## What ships in this increment
 
@@ -9,7 +9,7 @@ Java 25 is the sole canonical application runtime. This is the first Java increm
 - An append-only, hash-chained ledger and ordered participant event streams. Transfer state, journal posting and confirmation commit together. A failed event write rolls the transaction back.
 - An independent consistency audit, least-privilege application access, and a dedicated Java 25/PostgreSQL workflow.
 
-The deliverable is an internal Java/JDBC clearing engine and operator CLI, **not a bank-facing API**. The prior draft's demonstration gateway, directory and Request to Pay were not ported into this increment. The app has no live mode or network listener. Next: implement the authenticated participant gateway and pin a bank-approved ISO 20022 profile before wiring the clearing engine to it. HSM integration, participant isolation, multi-site failover, capacity proof and bank onboarding remain required before live use.
+The deliverable is an internal Java/JDBC clearing engine and operator CLI, **not a bank-facing API**. The participant gateway, directory and Request to Pay are outstanding implementation work. The app has no live mode or network listener. Next: implement the authenticated participant gateway and pin a bank-approved ISO 20022 profile before wiring the clearing engine to it. HSM integration, participant isolation, multi-site failover, capacity proof and bank onboarding remain required before live use.
 
 ## Verify on a disposable test database
 
