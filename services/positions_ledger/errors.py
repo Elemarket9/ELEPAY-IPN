@@ -60,3 +60,11 @@ class TerminalConflict(LedgerError):
 
 class DualControlRequired(LedgerError):
     pass
+
+
+class HoldAuthorityError(LedgerError):
+    """Only the sending participant (or its settling sponsor) or the IPN may act on a hold."""
+
+
+class HoldLimitExceeded(LedgerError):
+    """A hold may not run past the bank's own maximum or the 72-hour scheme limit."""

@@ -23,6 +23,7 @@ Start with these docs:
 | `db/migrations/0001_core_schema.sql` | §5, Task 1 | Settlement ledger. Positions with the `prefund = available + reserved` invariant. `transfers` with a database trigger that enforces the state machine. Append-only postings and hash chain that even the table owner can't change. Least-privilege roles. |
 | `db/migrations/0002_ledgers_governance.sql` | §7, §8 | Dual control, KillSwitch audit trail, sponsor sub-accounts, returns, BRIDGE tier, fees ledger, RTGS reconciliation, liquidity alerts, Merkle checkpoints. |
 | `db/migrations/0003_alias_directory.sql` | Task 4 | HMAC-keyed alias index, DICT claims, anti-harvesting counters, shared fraud marks. |
+| `db/migrations/0006_bank_hold_authority.sql` | Security v2.1 | Sending banks control holds on their own payments: policy, extend, shorten, approve, reject (72 h outer limit). |
 | `db/migrations/0005_security_v2_1.sql` | Security v2.1 | Fraud-hold state, canary aliases, decoy tripwires, key-event audit. |
 | `db/migrations/0004_fee_neutrality.sql`, `db/seed/scheme_fees_default.sql` | Fees | Neutral pricing: a published 0.5% default, cheaper negotiated agreements only, and customer pricing left to each bank. |
 | `services/positions_ledger/` | Task 2 | Reserve, settle and release; returns; sub-accounts; liquidity; fee accrual; chain sealer; reconciliation across all books (`ledger.py`, `chain.py`). Also `fees.py`, `rtgs.py`, `liquidity.py`, `checkpoints.py`. |
@@ -32,7 +33,7 @@ Start with these docs:
 | `packages/elepay_crypto/` | Invariant 2 | ML-DSA-65 + ECDSA P-256 hybrid detached JWS, key registry with rotation and revocation. |
 | `packages/elepay_governance/` | §7 | Dual control (four-eyes) and KillSwitch. |
 | `packages/elepay_iso20022/` | Invariant 5 | Hardened XML validator. |
-| `tests/` | Task 7 | 168 tests against a real PostgreSQL 16, no mocks of the database. |
+| `tests/` | Task 7 | 175 tests against a real PostgreSQL 16, no mocks of the database. |
 
 ## How to run
 
@@ -47,7 +48,7 @@ Each test gets a fresh database cloned from a migrated template.
 
 ## Measured results (development sandbox, not production-equivalent)
 
-- **Whole suite:** 168 passed.
+- **Whole suite:** 175 passed.
 - **Mixed concurrent workload:** reserve, settle, receiver rejection, inquiry timeout, dual-control release, partial returns, sponsored participants and fee accrual all run at once. Results: 0 reconciliation discrepancies across all five books, hash chain verified, money conserved, exactly one fee per settlement. Figures are in `docs/LOAD_RESULTS.md`.
 - **Hybrid post-quantum signature verification:** under 10 ms each, which fits the 30 ms ingress budget.
 - **Fraud scoring:** p99 under 120 ms over 20,000 events.
