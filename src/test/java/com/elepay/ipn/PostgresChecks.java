@@ -36,6 +36,10 @@ public final class PostgresChecks {
         run("database rejects terminal transition without journal evidence",this::enforceJournal);
         run("insufficient funds leaves no event or sequence increment",this::failedReserve);
         run("runtime cannot mutate journal, event stream, registry or opening balances",this::permissions);
+        run("payload digest binds idempotent replay",this::payloadBinding);
+        run("concurrent daily cap and replay accounting",this::dailyCap);
+        run("quota rollback and independent reconciliation",this::quotaAudit);
+        run("transfer identity is immutable",this::immutableTransfer);
         run("journal, funds and outbox reconcile",() -> verify(store.reconcile(),"reconciliation"));
         System.out.println("PASS: "+passed+" Java/PostgreSQL checks");
     }
@@ -199,6 +203,69 @@ public final class PostgresChecks {
                 "UPDATE positions SET opening=0")) {
             databaseError("42501",() -> execute(runtime,sql));
         }
+    }
+
+    private void payloadBinding() throws Exception {
+        UUID id=UUID.randomUUID();
+        String digest="a".repeat(64);
+        store.reserve("BANK-A","BANK-B",id,"1",digest);
+        verify(store.reserve("BANK-A","BANK-B",id,"1.0000",digest).id().equals(id),"same digest");
+        expected("idempotency_conflict",() -> store.reserve("BANK-A","BANK-B",id,"1","b".repeat(64)));
+        expected("invalid_payload_hash",() -> store.reserve("BANK-A","BANK-B",id,"1","bad"));
+        expected("transfer_not_found",() -> store.reserve("BANK-C","BANK-B",id,"1",digest));
+        store.decide("BANK-B",id,REJECT);
+        verify(store.reserve("BANK-A","BANK-B",id,"1",digest).state()==REJECTED,"durable replay");
+    }
+
+    private void dailyCap() throws Exception {
+        BigDecimal before=usage("BANK-C");
+        execute(admin,"UPDATE participants SET daily_limit="+before.add(new BigDecimal("20")).toPlainString()+" WHERE id='BANK-C'");
+        try {
+            try(var pool=Executors.newFixedThreadPool(4)) {
+                var jobs=java.util.stream.IntStream.range(0,4).mapToObj(i -> (Callable<UUID>) () -> {
+                    try { return reserve("BANK-C","BANK-B","10"); }
+                    catch(ClearingException e) { verify(e.code().equals("daily_limit"),e.code()); return null; }
+                }).toList();
+                var accepted=new java.util.ArrayList<UUID>();
+                for(var f:pool.invokeAll(jobs)) { UUID id=f.get(); if(id!=null) accepted.add(id); }
+                verify(accepted.size()==2,"cap admits exactly two");
+                for(UUID id:accepted) {
+                    store.decide("BANK-B",id,REJECT);
+                    verify(store.reserve("BANK-C","BANK-B",id,"10").state()==REJECTED,"replay at cap");
+                }
+            }
+            expected("daily_limit",() -> reserve("BANK-C","BANK-B","0.0001"));
+            verify(usage("BANK-C").compareTo(before.add(new BigDecimal("20")))==0,"gross quota, no duplicate or rejection refund");
+        } finally {
+            execute(admin,"UPDATE participants SET daily_limit=100000 WHERE id='BANK-C'");
+        }
+    }
+
+    private BigDecimal usage(String actor) throws SQLException {
+        try(var c=runtime.getConnection(); var p=c.prepareStatement("""
+                SELECT coalesce(sum(admitted),0) FROM participant_daily_usage
+                WHERE participant=? AND business_day=(now() AT TIME ZONE 'Africa/Accra')::date
+                """)) {
+            p.setString(1,actor);
+            try(var r=p.executeQuery()) { r.next(); return r.getBigDecimal(1); }
+        }
+    }
+
+    private void quotaAudit() throws Exception {
+        BigDecimal before=usage("BANK-C");
+        expected("insufficient_prefund",() -> reserve("BANK-C","BANK-A","1000.0001"));
+        verify(usage("BANK-C").compareTo(before)==0,"failed reservation rolls back usage");
+        databaseError("42501",() -> execute(runtime,"UPDATE participant_daily_usage SET admitted=1"));
+        execute(admin,"UPDATE participant_daily_usage SET admitted=admitted+1 WHERE participant='BANK-C'");
+        try { verify(!store.reconcile(),"usage tampering detected"); }
+        finally { execute(admin,"UPDATE participant_daily_usage SET admitted=admitted-1 WHERE participant='BANK-C'"); }
+        verify(store.reconcile(),"quota restored");
+    }
+
+    private void immutableTransfer() throws Exception {
+        UUID id=reserve("BANK-A","BANK-B","1");
+        databaseError("23514",() -> execute(admin,"UPDATE transfers SET payload_hash=repeat('b',64) WHERE id='"+id+"'"));
+        store.decide("BANK-B",id,REJECT);
     }
 
     private UUID reserve(String sender,String receiver,String amount) throws SQLException {

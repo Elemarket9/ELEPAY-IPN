@@ -5,3 +5,8 @@ The clearing service consumes an authenticated identity from an upstream partici
 Reserve, final acceptance, rejection, and inquiry use one isolated PostgreSQL cluster in the verified build. Lock order is deterministic for positions and recipient event counters; terminal operations first lock the transfer, and batched expiry prelocks all affected event counters in database order. The journal uses one global chain head. That serializes journal ordering and may constrain throughput; no load or failover guarantee has been measured.
 
 Participants consume only their events and resume after their last processed sequence; eventual network clients must deduplicate deliveries. Acceptance from a receiver is not proof of settlement. Only the switch's recorded final state and committed settlement event are authoritative. Inquiry and recovery stay fail-closed when the outcome is ambiguous.
+
+## Admission controls (V002)
+The UUID, parties, amount and SHA-256 business payload digest are bound on admission. The digest overload is for trusted ingress; the internal overload hashes canonical fields. Authentication and wire canonicalization are separate requirements. Transfer identity is immutable.
+
+Daily usage is gross admitted outbound amount per Africa/Accra date. The database owns the atomic quota update; failure and duplicate inserts consume no additional quota. Rejections do not restore quota, a conservative policy pending rulebook confirmation. The runtime cannot modify the usage book. Independent reconciliation rebuilds usage from transfers. The default cap is development configuration, not a live scheme limit.

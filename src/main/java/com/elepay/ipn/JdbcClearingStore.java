@@ -1,6 +1,9 @@
 package com.elepay.ipn;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -20,6 +23,7 @@ import javax.sql.DataSource;
  */
 public final class JdbcClearingStore {
     private static final Pattern PARTICIPANT = Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final String TRANSFER_FIELDS = "id,sender,receiver,amount,state";
     private final DataSource source;
 
@@ -37,15 +41,29 @@ public final class JdbcClearingStore {
     public JdbcClearingStore(DataSource source) { this.source = Objects.requireNonNull(source); }
 
     public Transfer reserve(String sender, String receiver, UUID id, String rawAmount) throws SQLException {
+        return reserveInternal(sender,receiver,id,rawAmount,null);
+    }
+
+    /** Trusted ingress supplies the digest of the complete authenticated business payload. */
+    public Transfer reserve(String sender,String receiver,UUID id,String rawAmount,String payloadSha256)
+            throws SQLException {
+        if (payloadSha256 == null || !SHA256.matcher(payloadSha256).matches())
+            throw new ClearingException("invalid_payload_hash");
+        return reserveInternal(sender,receiver,id,rawAmount,payloadSha256);
+    }
+
+    private Transfer reserveInternal(String sender,String receiver,UUID id,String rawAmount,String payloadSha256)
+            throws SQLException {
         participant(sender);
         participant(receiver);
         if (sender.equals(receiver)) throw new ClearingException("same_participant");
         if (id == null) throw new ClearingException("invalid_transfer_id");
         BigDecimal amount = Money.parse(rawAmount);
+        String digest = payloadSha256 == null ? canonicalDigest(sender,receiver,id,amount) : payloadSha256;
         return transact(false, c -> {
             Transfer existing = one(c, "SELECT " + TRANSFER_FIELDS + " FROM transfers WHERE id=?",
                     JdbcClearingStore::readTransfer, id);
-            if (existing != null) return replay(existing, sender, receiver, amount);
+            if (existing != null) return replay(c,existing,sender,receiver,amount,digest);
 
             var people = query(c, "SELECT * FROM lock_ipn_participants(?,?)", rs ->
                 new ParticipantRow(rs.getString("id"), rs.getString("status"), rs.getBigDecimal("per_transfer")),
@@ -57,13 +75,19 @@ public final class JdbcClearingStore {
 
             // Match decide(): take positions in canonical order before state and outbox updates.
             lockPositions(c, sender, receiver);
-            Transfer created = one(c, """
-                    INSERT INTO transfers(id,sender,receiver,amount) VALUES (?,?,?,?)
+            Transfer created;
+            try {
+                created = one(c, """
+                    INSERT INTO transfers(id,sender,receiver,amount,payload_hash) VALUES (?,?,?,?,?)
                     ON CONFLICT (id) DO NOTHING RETURNING id,sender,receiver,amount,state
-                    """, JdbcClearingStore::readTransfer, id, sender, receiver, amount);
+                    """, JdbcClearingStore::readTransfer, id,sender,receiver,amount,digest);
+            } catch (SQLException e) {
+                if ("P1001".equals(e.getSQLState())) throw new ClearingException("daily_limit");
+                throw e;
+            }
             if (created == null) {
-                return replay(one(c, "SELECT " + TRANSFER_FIELDS + " FROM transfers WHERE id=?",
-                    JdbcClearingStore::readTransfer, id), sender, receiver, amount);
+                return replay(c,one(c, "SELECT " + TRANSFER_FIELDS + " FROM transfers WHERE id=?",
+                    JdbcClearingStore::readTransfer, id),sender,receiver,amount,digest);
             }
             if (update(c, """
                     UPDATE positions SET available=available-?,reserved=reserved+?
@@ -201,7 +225,8 @@ public final class JdbcClearingStore {
                 ), booked AS (SELECT participant,sum(delta) AS delta FROM legs GROUP BY participant),
                    holds AS (SELECT sender,sum(amount) AS amount FROM transfers WHERE state IN ('AWAITING','PENDING_INQUIRY')
                              GROUP BY sender),
-                   streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient)
+                   streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient),
+                   admissions AS (SELECT sender AS participant,admission_day AS business_day,sum(amount) AS admitted FROM transfers GROUP BY sender,admission_day)
                 SELECT EXISTS (
                    SELECT 1 FROM positions p LEFT JOIN booked b USING(participant)
                    LEFT JOIN holds h ON h.sender=p.participant
@@ -213,6 +238,9 @@ public final class JdbcClearingStore {
                 ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
+                ) OR EXISTS (
+                   SELECT 1 FROM participant_daily_usage u FULL JOIN admissions a USING(participant,business_day)
+                   WHERE u.admitted IS DISTINCT FROM a.admitted
                 ) OR EXISTS (
                    SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
                    WHERE NOT EXISTS (
@@ -242,11 +270,22 @@ public final class JdbcClearingStore {
                 rs.getBigDecimal("amount"),State.valueOf(rs.getString("state")));
     }
 
-    private static Transfer replay(Transfer record,String sender,String receiver,BigDecimal amount) {
+    private static Transfer replay(Connection c,Transfer record,String sender,String receiver,BigDecimal amount,
+                                   String digest) throws SQLException {
         if (record==null || !record.sender().equals(sender)) throw new ClearingException("transfer_not_found");
-        if (!record.receiver().equals(receiver) || record.amount().compareTo(amount)!=0)
+        if (!record.receiver().equals(receiver) || record.amount().compareTo(amount)!=0
+                || !digest.equals(one(c,"SELECT payload_hash FROM transfers WHERE id=?",rs -> rs.getString(1),record.id())))
             throw new ClearingException("idempotency_conflict");
         return record;
+    }
+
+    private static String canonicalDigest(String sender,String receiver,UUID id,BigDecimal amount) {
+        try {
+            String canonical = sender+"\n"+receiver+"\n"+id+"\n"+amount.toPlainString();
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable",e);
+        }
     }
 
     private <T> T transact(boolean readOnly, Work<T> work) throws SQLException {
