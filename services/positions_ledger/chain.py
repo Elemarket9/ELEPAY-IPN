@@ -139,8 +139,11 @@ def reconcile(pool: ConnectionPool, *, system_participant: str = "IPN-SETTLEMENT
                 UNION ALL
                 SELECT debit_participant, currency, -amount FROM ledger_postings),
             net AS (SELECT pid, currency, SUM(amount) AS v FROM flows GROUP BY pid, currency),
-            held AS (SELECT debit_participant AS pid, currency, SUM(amount) AS v FROM transfers
-                     WHERE state = ANY(%(open)s) GROUP BY 1, 2)
+            held AS (SELECT pid, currency, SUM(v) AS v FROM (
+                         SELECT debit_participant AS pid, currency, amount AS v FROM transfers WHERE state = ANY(%(open)s)
+                         UNION ALL
+                         SELECT debit_participant, currency, amount FROM id_claims WHERE status = 'RESERVED') x
+                     GROUP BY 1, 2)
             SELECT COALESCE(pos.participant_id, net.pid, held.pid) AS pid,
                    COALESCE(pos.currency, net.currency, held.currency) AS ccy,
                    pos.prefund_balance, COALESCE(net.v, 0) AS exp_prefund,
@@ -174,8 +177,13 @@ def reconcile(pool: ConnectionPool, *, system_participant: str = "IPN-SETTLEMENT
 
         # 3. Daily usage vs non-released transfers.
         cur.execute("""
-            WITH exp AS (SELECT instructing_participant AS pid, business_date, currency, SUM(amount) AS v
-                         FROM transfers WHERE state = ANY(%s) GROUP BY 1, 2, 3)
+            WITH exp AS (SELECT pid, business_date, currency, SUM(v) AS v FROM (
+                             SELECT instructing_participant AS pid, business_date, currency, amount AS v
+                             FROM transfers WHERE state = ANY(%s) AND claim_id IS NULL
+                             UNION ALL
+                             SELECT instructing_participant, business_date, currency, amount
+                             FROM id_claims WHERE status IN ('RESERVED', 'CLAIMED')) x
+                         GROUP BY 1, 2, 3)
             SELECT COALESCE(u.participant_id, e.pid) AS pid, COALESCE(u.business_date, e.business_date) AS d,
                    COALESCE(u.used_amount, 0) AS used, COALESCE(e.v, 0) AS expected
             FROM participant_daily_usage u
@@ -189,8 +197,13 @@ def reconcile(pool: ConnectionPool, *, system_participant: str = "IPN-SETTLEMENT
                                SUM(CASE WHEN movement_type IN ('ALLOCATE', 'TRANSFER_IN', 'RETURN_IN')
                                         THEN amount ELSE -amount END) AS net
                         FROM sub_account_movements GROUP BY 1, 2),
-            held AS (SELECT instructing_participant AS pid, currency, SUM(amount) AS v FROM transfers
-                     WHERE state = ANY(%s) AND instructing_participant <> debit_participant GROUP BY 1, 2)
+            held AS (SELECT pid, currency, SUM(v) AS v FROM (
+                         SELECT instructing_participant AS pid, currency, amount AS v FROM transfers
+                         WHERE state = ANY(%s) AND instructing_participant <> debit_participant
+                         UNION ALL
+                         SELECT instructing_participant, currency, amount FROM id_claims
+                         WHERE status = 'RESERVED' AND instructing_participant <> debit_participant) x
+                     GROUP BY 1, 2)
             SELECT s.sponsored_id, s.available_balance, s.reserved_balance,
                    COALESCE(mv.net, 0) AS net, COALESCE(held.v, 0) AS held
             FROM sponsor_sub_accounts s
@@ -225,6 +238,15 @@ def reconcile(pool: ConnectionPool, *, system_participant: str = "IPN-SETTLEMENT
             FROM transfers t JOIN transfer_returns r ON r.original_transfer_id = t.transfer_id
             GROUP BY t.transfer_id, t.amount HAVING SUM(r.amount) > t.amount""")
         out += [f"return {r['id']}: {r['issue']}" for r in cur.fetchall()]
+
+        # 4b2. Ghana Card claims: every non-on-us CLAIMED claim has exactly its settled transfer.
+        cur.execute("""
+            SELECT c.claim_id FROM id_claims c LEFT JOIN transfers t ON t.claim_id = c.claim_id
+            WHERE (c.status = 'CLAIMED' AND NOT c.on_us AND (t.transfer_id IS NULL OR t.state <> 'SETTLED_FINAL'
+                   OR t.amount <> c.amount OR t.transfer_id <> c.redeemed_transfer_id))
+               OR (c.status <> 'CLAIMED' AND t.transfer_id IS NOT NULL)
+               OR (c.on_us AND t.transfer_id IS NOT NULL)""")
+        out += [f"claim {r['claim_id']}: status and settlement disagree" for r in cur.fetchall()]
 
         # 4c. Fee invoices equal their lines.
         cur.execute("""

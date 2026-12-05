@@ -216,8 +216,91 @@ class PositionsLedger:
                      base, fee, currency, default_fee, agreement_id))
         return fee
 
+    # ------------------------------------------------------------------ shared money movements
+    def _reserve_funds(self, cur, instr: dict, debit_id: str, amount: Decimal, ccy: str):
+        """Daily-limit check and check-and-reserve of prefunding, under row locks. Returns
+        (reject_code or None, business_date). Used by transfers and Ghana Card claims."""
+        cur.execute(f"""INSERT INTO participant_daily_usage (participant_id, business_date, currency)
+                        VALUES (%s, {_ACCRA_DATE}, %s) ON CONFLICT DO NOTHING""", (instr["participant_id"], ccy))
+        cur.execute(f"""SELECT used_amount, business_date FROM participant_daily_usage
+                        WHERE participant_id = %s AND currency = %s AND business_date = {_ACCRA_DATE}
+                        FOR UPDATE""", (instr["participant_id"], ccy))
+        usage = cur.fetchone()
+        if usage["used_amount"] + amount > instr["daily_limit"]:
+            return E.AM14_DAILY_LIMIT, usage["business_date"]
+        pos = self._lock_position(cur, debit_id, ccy)
+        if pos is None or self._spendable(cur, debit_id, instr["participant_id"], ccy, pos) < amount:
+            return E.AM04_INSUFFICIENT, usage["business_date"]
+        cur.execute("""UPDATE participant_positions
+                       SET available_balance = available_balance - %s,
+                           reserved_balance  = reserved_balance  + %s, updated_at = now()
+                       WHERE participant_id = %s AND currency = %s""", (amount, amount, debit_id, ccy))
+        if instr["participant_id"] != debit_id:
+            self._sub_move(cur, instr["participant_id"], ccy, d_available=-amount, d_reserved=amount)
+        cur.execute("""UPDATE participant_daily_usage SET used_amount = used_amount + %s
+                       WHERE participant_id = %s AND business_date = %s AND currency = %s""",
+                    (amount, instr["participant_id"], usage["business_date"], ccy))
+        return None, usage["business_date"]
+
+    def _release_funds(self, cur, instructing: str, debit_id: str, amount: Decimal, ccy: str, business_date) -> None:
+        """Return reserved funds to available and give back daily usage."""
+        cur.execute("""SELECT 1 FROM participant_daily_usage
+                       WHERE participant_id = %s AND business_date = %s AND currency = %s FOR UPDATE""",
+                    (instructing, business_date, ccy))
+        self._lock_position(cur, debit_id, ccy)
+        cur.execute("""UPDATE participant_positions
+                       SET available_balance = available_balance + %s, reserved_balance = reserved_balance - %s,
+                           updated_at = now()
+                       WHERE participant_id = %s AND currency = %s""", (amount, amount, debit_id, ccy))
+        if instructing != debit_id:
+            self._lock_sub(cur, instructing, ccy)
+            self._sub_move(cur, instructing, ccy, d_available=amount, d_reserved=-amount)
+        cur.execute("""UPDATE participant_daily_usage SET used_amount = used_amount - %s
+                       WHERE participant_id = %s AND business_date = %s AND currency = %s""",
+                    (amount, instructing, business_date, ccy))
+
+    def _settle_locked(self, cur, t: dict) -> Outcome:
+        """Consume the reservation, credit the receiver, post, accrue the fee, record finality.
+        Caller holds the transfer row lock and has validated the state."""
+        transfer_id, amt, ccy = t["transfer_id"], t["amount"], t["currency"]
+        for pid in sorted((t["debit_participant"], t["credit_participant"])):
+            if self._lock_position(cur, pid, ccy) is None:
+                raise E.LedgerError(f"position missing for {pid}/{ccy}")
+        subs = sorted({p for p, acct in ((t["instructing_participant"], t["debit_participant"]),
+                                         (t["receiving_participant"], t["credit_participant"])) if p != acct})
+        for sp in subs:
+            self._lock_sub(cur, sp, ccy)
+        cur.execute("""UPDATE participant_positions
+                       SET prefund_balance = prefund_balance - %s, reserved_balance = reserved_balance - %s,
+                           updated_at = now()
+                       WHERE participant_id = %s AND currency = %s""", (amt, amt, t["debit_participant"], ccy))
+        cur.execute("""UPDATE participant_positions
+                       SET prefund_balance = prefund_balance + %s, available_balance = available_balance + %s,
+                           updated_at = now()
+                       WHERE participant_id = %s AND currency = %s""", (amt, amt, t["credit_participant"], ccy))
+        if t["instructing_participant"] != t["debit_participant"]:
+            self._sub_move(cur, t["instructing_participant"], ccy, d_reserved=-amt,
+                           movement="TRANSFER_OUT", amount=amt, reference_id=transfer_id)
+        if t["receiving_participant"] != t["credit_participant"]:
+            self._sub_move(cur, t["receiving_participant"], ccy, d_available=amt,
+                           movement="TRANSFER_IN", amount=amt, reference_id=transfer_id)
+        cur.execute("""INSERT INTO ledger_postings (transfer_id, end_to_end_id, debit_participant, credit_participant,
+                           amount, currency, posting_type)
+                       VALUES (%s, %s, %s, %s, %s, %s, 'CREDIT_TRANSFER')""",
+                    (transfer_id, t["end_to_end_id"], t["debit_participant"], t["credit_participant"], amt, ccy))
+        cur.execute("UPDATE transfers SET state = 'SETTLED_FINAL', finalised_at = now() WHERE transfer_id = %s",
+                    (transfer_id,))
+        self._accrue_fee(cur, t["instructing_participant"], "CREDIT_TRANSFER", transfer_id, amt, ccy)
+        payload = {"transfer_id": str(transfer_id), "end_to_end_id": t["end_to_end_id"],
+                   "amount": str(amt), "currency": ccy, "status": "SETTLED_FINAL"}
+        for dest in {t["instructing_participant"], t["receiving_participant"]}:
+            self._outbox(cur, transfer_id, dest, "SETTLEMENT_CONFIRMED", payload)
+        return Outcome(transfer_id, "SETTLED_FINAL")
+
     # ------------------------------------------------------------------ reserve
-    def reserve_position(self, req: ReserveRequest) -> Outcome:
+    def reserve_position(self, req: ReserveRequest, *, on_reserved: Optional[Callable] = None) -> Outcome:
+        """`on_reserved(cur)` runs in the same transaction right after a successful reservation
+        (used to record the Ghana Card route a Direct-to-ID transfer took)."""
         amount = parse_amount(req.amount)
         _validate_ref(req.end_to_end_id, req.payload_hash)
         if not re.fullmatch(r"[A-Z]{3}", req.currency):
@@ -284,37 +367,19 @@ class PositionsLedger:
                 if cur.fetchone() is None:
                     return reject(E.AM03_CURRENCY)
 
-            # 4. Daily limit (locks usage row before the position row: global lock order).
-            cur.execute(f"""INSERT INTO participant_daily_usage (participant_id, business_date, currency)
-                            VALUES (%s, {_ACCRA_DATE}, %s) ON CONFLICT DO NOTHING""",
-                        (instr["participant_id"], req.currency))
-            cur.execute(f"""SELECT used_amount, business_date FROM participant_daily_usage
-                            WHERE participant_id = %s AND currency = %s AND business_date = {_ACCRA_DATE}
-                            FOR UPDATE""", (instr["participant_id"], req.currency))
-            usage = cur.fetchone()
-            if usage["used_amount"] + amount > instr["daily_limit"]:
-                return reject(E.AM14_DAILY_LIMIT)
-
-            # 5. Prefunding: atomic check-and-reserve under the row lock. No intraday credit.
-            pos = self._lock_position(cur, debit_id, req.currency)
-            if self._spendable(cur, debit_id, instr["participant_id"], req.currency, pos) < amount:
-                return reject(E.AM04_INSUFFICIENT)
-            cur.execute("""UPDATE participant_positions
-                           SET available_balance = available_balance - %s,
-                               reserved_balance  = reserved_balance  + %s, updated_at = now()
-                           WHERE participant_id = %s AND currency = %s""", (amount, amount, debit_id, req.currency))
-            if instr["tier"] == "SPONSORED":
-                self._sub_move(cur, instr["participant_id"], req.currency, d_available=-amount, d_reserved=amount)
-            cur.execute("""UPDATE participant_daily_usage SET used_amount = used_amount + %s
-                           WHERE participant_id = %s AND business_date = %s AND currency = %s""",
-                        (amount, instr["participant_id"], usage["business_date"], req.currency))
+            # 4-5. Daily limit and prefunding (usage row before position row: global lock order).
+            code, business_date = self._reserve_funds(cur, instr, debit_id, amount, req.currency)
+            if code:
+                return reject(code)
             cur.execute("""INSERT INTO transfers (transfer_id, end_to_end_id, instructing_participant, debit_participant,
                                receiving_participant, credit_participant, amount, currency, payload_hash,
                                business_date, state)
                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'RESERVED')""",
                         (req.transfer_id, req.end_to_end_id, instr["participant_id"], debit_id,
                          recv["participant_id"], credit_id, amount, req.currency, req.payload_hash,
-                         usage["business_date"]))
+                         business_date))
+            if on_reserved is not None:
+                on_reserved(cur)
             return Outcome(req.transfer_id, "RESERVED")
 
         # A concurrent identical request loses the unique race and is retried into the replay path.
@@ -364,40 +429,7 @@ class PositionsLedger:
                 raise E.TerminalConflict(transfer_id, t["state"], "SETTLED_FINAL")
             if t["state"] not in ("FORWARDED_TO_RECEIVER", "PENDING_INQUIRY"):
                 raise E.IllegalTransition(f"{transfer_id}: cannot settle from {t['state']}")
-            amt, ccy = t["amount"], t["currency"]
-            for pid in sorted((t["debit_participant"], t["credit_participant"])):
-                if self._lock_position(cur, pid, ccy) is None:
-                    raise E.LedgerError(f"position missing for {pid}/{ccy}")
-            subs = sorted({p for p, acct in ((t["instructing_participant"], t["debit_participant"]),
-                                             (t["receiving_participant"], t["credit_participant"])) if p != acct})
-            for s in subs:
-                self._lock_sub(cur, s, ccy)
-            cur.execute("""UPDATE participant_positions
-                           SET prefund_balance = prefund_balance - %s, reserved_balance = reserved_balance - %s,
-                               updated_at = now()
-                           WHERE participant_id = %s AND currency = %s""", (amt, amt, t["debit_participant"], ccy))
-            cur.execute("""UPDATE participant_positions
-                           SET prefund_balance = prefund_balance + %s, available_balance = available_balance + %s,
-                               updated_at = now()
-                           WHERE participant_id = %s AND currency = %s""", (amt, amt, t["credit_participant"], ccy))
-            if t["instructing_participant"] != t["debit_participant"]:
-                self._sub_move(cur, t["instructing_participant"], ccy, d_reserved=-amt,
-                               movement="TRANSFER_OUT", amount=amt, reference_id=transfer_id)
-            if t["receiving_participant"] != t["credit_participant"]:
-                self._sub_move(cur, t["receiving_participant"], ccy, d_available=amt,
-                               movement="TRANSFER_IN", amount=amt, reference_id=transfer_id)
-            cur.execute("""INSERT INTO ledger_postings (transfer_id, end_to_end_id, debit_participant, credit_participant,
-                               amount, currency, posting_type)
-                           VALUES (%s, %s, %s, %s, %s, %s, 'CREDIT_TRANSFER')""",
-                        (transfer_id, t["end_to_end_id"], t["debit_participant"], t["credit_participant"], amt, ccy))
-            cur.execute("UPDATE transfers SET state = 'SETTLED_FINAL', finalised_at = now() WHERE transfer_id = %s",
-                        (transfer_id,))
-            self._accrue_fee(cur, t["instructing_participant"], "CREDIT_TRANSFER", transfer_id, amt, ccy)
-            payload = {"transfer_id": str(transfer_id), "end_to_end_id": t["end_to_end_id"],
-                       "amount": str(amt), "currency": ccy, "status": "SETTLED_FINAL"}
-            for dest in {t["instructing_participant"], t["receiving_participant"]}:
-                self._outbox(cur, transfer_id, dest, "SETTLEMENT_CONFIRMED", payload)
-            return Outcome(transfer_id, "SETTLED_FINAL")
+            return self._settle_locked(cur, t)
         return self._tx(work)
 
     # ------------------------------------------------------------------ release
@@ -426,21 +458,9 @@ class PositionsLedger:
     def _release_locked(self, cur, t: dict, target: str, evidence: str, reason_code: Optional[str],
                         approvers: Sequence[str], reviewer: Optional[str] = None) -> Outcome:
         """Return a hold to the sender. Caller holds the transfer row lock."""
-        transfer_id, amt, ccy = t["transfer_id"], t["amount"], t["currency"]
-        cur.execute("""SELECT 1 FROM participant_daily_usage
-                       WHERE participant_id = %s AND business_date = %s AND currency = %s FOR UPDATE""",
-                    (t["instructing_participant"], t["business_date"], ccy))
-        self._lock_position(cur, t["debit_participant"], ccy)
-        cur.execute("""UPDATE participant_positions
-                       SET available_balance = available_balance + %s, reserved_balance = reserved_balance - %s,
-                           updated_at = now()
-                       WHERE participant_id = %s AND currency = %s""", (amt, amt, t["debit_participant"], ccy))
-        if t["instructing_participant"] != t["debit_participant"]:
-            self._lock_sub(cur, t["instructing_participant"], ccy)
-            self._sub_move(cur, t["instructing_participant"], ccy, d_available=amt, d_reserved=-amt)
-        cur.execute("""UPDATE participant_daily_usage SET used_amount = used_amount - %s
-                       WHERE participant_id = %s AND business_date = %s AND currency = %s""",
-                    (amt, t["instructing_participant"], t["business_date"], ccy))
+        transfer_id = t["transfer_id"]
+        self._release_funds(cur, t["instructing_participant"], t["debit_participant"], t["amount"], t["currency"],
+                            t["business_date"])
         cur.execute("""UPDATE transfers SET state = %s, reason_code = %s, release_evidence = %s,
                            release_approvals = %s, reviewed_by = COALESCE(%s, reviewed_by), finalised_at = now()
                        WHERE transfer_id = %s""",
@@ -699,6 +719,84 @@ class PositionsLedger:
                                amount=amt, reference_id=request_id)
             return Outcome(request_id, "SETTLED_FINAL")
         return self._tx(work)
+
+    # ------------------------------------------------------------------ Ghana Card claims (money side)
+    PAYOUT_INSTITUTIONS = ("BANK", "EMI")   # claims pay out only into a bank account or MoMo wallet
+
+    def claim_reserve_in_tx(self, cur, *, instructing: str, amount: Decimal, ccy: str):
+        """Reserve claim funds in the sender's prefunded position at the switch.
+        Returns (reject_code or None, debit_participant, business_date)."""
+        cur.execute("SELECT * FROM participants WHERE participant_id = %s", (instructing,))
+        instr = cur.fetchone()
+        if instr is None:
+            return E.RC01_UNKNOWN_AGENT, None, None
+        if instr["tier"] not in ("DIRECT", "SPONSORED") or instr["status"] not in CAN_SEND:
+            return E.AG01_FORBIDDEN, None, None
+        debit_id = instr["sponsor_id"] or instr["participant_id"]
+        if debit_id != instr["participant_id"]:
+            cur.execute("SELECT status FROM participants WHERE participant_id = %s", (debit_id,))
+            if cur.fetchone()["status"] not in CAN_SEND:
+                return E.AG01_FORBIDDEN, None, None
+        if amount > instr["per_tx_limit"]:
+            return E.AM02_PER_TX_LIMIT, None, None
+        code, bdate = self._reserve_funds(cur, instr, debit_id, amount, ccy)
+        return code, debit_id, bdate
+
+    def claim_release_in_tx(self, cur, claim: dict, status: str) -> None:
+        """EXPIRED or CANCELLED: return the reserved funds to the sender."""
+        self._release_funds(cur, claim["instructing_participant"], claim["debit_participant"], claim["amount"],
+                            claim["currency"], claim["business_date"])
+        cur.execute("UPDATE id_claims SET status = %s, finalised_at = now() WHERE claim_id = %s",
+                    (status, claim["claim_id"]))
+        self._outbox(cur, claim["claim_id"], claim["instructing_participant"], f"ID_CLAIM_{status}",
+                     {"claim_id": str(claim["claim_id"]), "amount": str(claim["amount"]), "currency": claim["currency"]})
+
+    def claim_settle_in_tx(self, cur, claim: dict, *, receiving: dict) -> Outcome:
+        """Pay a claim into the redeeming bank or EMI. Through the switch it becomes an ordinary
+        settled transfer (the receiver is the requester, so acceptance is implied). If the payer
+        and payee settle through the same account, it is an on-us credit: the reservation is
+        released and the bank credits its customer internally."""
+        ccy, amt = claim["currency"], claim["amount"]
+        credit_id = receiving["sponsor_id"] or receiving["participant_id"]
+        if credit_id == claim["debit_participant"]:
+            cur.execute("SELECT * FROM participant_positions WHERE participant_id = %s AND currency = %s FOR UPDATE",
+                        (credit_id, ccy))
+            cur.execute("""UPDATE participant_positions SET available_balance = available_balance + %s,
+                               reserved_balance = reserved_balance - %s, updated_at = now()
+                           WHERE participant_id = %s AND currency = %s""", (amt, amt, credit_id, ccy))
+            if claim["instructing_participant"] != claim["debit_participant"]:
+                self._lock_sub(cur, claim["instructing_participant"], ccy)
+                self._sub_move(cur, claim["instructing_participant"], ccy, d_reserved=-amt,
+                               movement="TRANSFER_OUT", amount=amt, reference_id=claim["claim_id"])
+            if receiving["participant_id"] != credit_id:
+                self._lock_sub(cur, receiving["participant_id"], ccy)
+                self._sub_move(cur, receiving["participant_id"], ccy, d_available=amt,
+                               movement="TRANSFER_IN", amount=amt, reference_id=claim["claim_id"])
+            cur.execute("""UPDATE id_claims SET status = 'CLAIMED', on_us = TRUE, redeemed_by_participant = %s,
+                               finalised_at = now() WHERE claim_id = %s""", (receiving["participant_id"], claim["claim_id"]))
+            self._outbox(cur, claim["claim_id"], receiving["participant_id"], "ID_CLAIM_ON_US_CREDIT",
+                         {"claim_id": str(claim["claim_id"]), "amount": str(amt), "currency": ccy})
+            return Outcome(claim["claim_id"], "CLAIMED_ON_US")
+        if receiving["participant_id"] != credit_id:
+            cur.execute("SELECT 1 FROM sponsor_sub_accounts WHERE sponsored_id = %s AND currency = %s",
+                        (receiving["participant_id"], ccy))
+            if cur.fetchone() is None:
+                return Outcome(claim["claim_id"], "REJECTED", E.AM03_CURRENCY, persisted=False)
+        transfer_id = uuid.uuid5(uuid.NAMESPACE_URL, f"elepay-ipn:claim:{claim['claim_id']}")
+        cur.execute("""INSERT INTO transfers (transfer_id, end_to_end_id, instructing_participant, debit_participant,
+                           receiving_participant, credit_participant, amount, currency, payload_hash, business_date,
+                           state, claim_id)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'RESERVED', %s)""",
+                    (transfer_id, "CLM-" + claim["claim_id"].hex[:28], claim["instructing_participant"],
+                     claim["debit_participant"], receiving["participant_id"], credit_id, amt, ccy, claim["payload_hash"],
+                     claim["business_date"], claim["claim_id"]))
+        cur.execute("""UPDATE transfers SET state = 'FORWARDED_TO_RECEIVER', forwarded_at = now(),
+                           response_deadline_at = now() WHERE transfer_id = %s""", (transfer_id,))
+        out = self._settle_locked(cur, self._lock_transfer(cur, transfer_id))
+        cur.execute("""UPDATE id_claims SET status = 'CLAIMED', redeemed_by_participant = %s, redeemed_transfer_id = %s,
+                           finalised_at = now() WHERE claim_id = %s""",
+                    (receiving["participant_id"], transfer_id, claim["claim_id"]))
+        return Outcome(claim["claim_id"], "CLAIMED", duplicate=False) if out.state == "SETTLED_FINAL" else out
 
     # ------------------------------------------------------------------ liquidity
     def apply_liquidity_topup(self, participant_id: str, amount, *, reference_id: uuid.UUID,
