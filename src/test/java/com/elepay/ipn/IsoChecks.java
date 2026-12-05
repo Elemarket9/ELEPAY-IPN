@@ -105,9 +105,58 @@ public final class IsoChecks {
         }finally{execute("DROP TRIGGER fixture_iso_failure ON iso_processing_results");execute("DROP FUNCTION fixture_iso_failure()");}
         expect(processor.process(A,broken),"PDNG");
         expect(processor.process(B,admit(b,"pacs.002",rollback.at(),status(rollback,B,"RJCT","AC01"))),"RJCT");
+        recalls(a,b,c,p,r,reports);
         returns(a,b,c,p,r,reports);
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void recalls(Keys a,Keys b,Keys c,Payment settled,Payment rejected,IsoStatusReports reports)throws Exception{
+        var cases=new IsoRecallCases(runtime);
+        Payment pending=payment();
+        expect(processor.process(A,admit(a,"pacs.008",pending.at(),credit(pending,"5.00"))),"PDNG");
+        String assignment=shortId(),cancel=shortId();
+        String xml=cancelXml(pending,assignment,cancel,"5.00",A,B);
+        UUID req=admit(a,"camt.056",pending.at(),xml);
+        expect(processor.process(A,req),"PDNG");
+        expect(processor.process(A,req),"PDNG");
+        expect(processor.process(A,admit(a,"camt.056",pending.at(),xml)),"PDNG");
+        check(count("SELECT count(*) FROM iso_recall_cases WHERE original_uetr=?",pending.id())==1,"one durable case");
+        check(cases.find(A,pending.id()).kind().equals("CANCELLATION"),"pending case classification");
+        check(cases.received(B,null,100).stream().anyMatch(x->x.originalUetr().equals(pending.id())),"recipient sees case");
+        check(cases.received(C,null,100).isEmpty(),"unrelated participant has no case");
+        try{cases.find(C,pending.id());throw new AssertionError("foreign case");}catch(ClearingException e){check("recall_not_found".equals(e.code()),e.code());}
+        try{reports.report(A,req);throw new AssertionError("case rendered as payment status");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
+        check(ledger.inquiry(A,pending.id()).state()==JdbcClearingStore.State.AWAITING,"request cannot release reservation");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",pending.id())==0,"request cannot post");
+        error(processor.process(A,admit(a,"camt.056",pending.at(),cancelXml(pending,shortId(),shortId(),"5.00",A,B))),"recall_case_exists");
+        error(processor.process(B,admit(b,"camt.056",pending.at(),cancelXml(pending,shortId(),shortId(),"5.00",B,A))),"transfer_not_found");
+        error(processor.process(A,admit(a,"camt.056",pending.at(),xml.replace("<Cd>DUPL</Cd>","<Cd>TECH</Cd>"))),"iso_message_id_conflict");
+        expect(processor.process(B,admit(b,"pacs.002",pending.at(),status(pending,B,"RJCT","AC01"))),"RJCT");
+        check(cases.find(A,pending.id()).currentPaymentState().equals("REJECTED"),"payment state visible separately");
+        error(processor.process(A,admit(a,"camt.056",rejected.at(),cancelXml(rejected,shortId(),shortId(),"2.00",A,B))),"recall_original_rejected");
+        error(processor.process(A,admit(a,"camt.056",settled.at(),cancelXml(settled,shortId(),shortId(),"10.26",A,B))),"iso_reference_mismatch");
+        error(processor.process(A,admit(a,"camt.056",settled.at(),cancelXml(settled,shortId(),shortId(),"10.25",A,B).replace("<NbOfTxs>1</NbOfTxs>","<NbOfTxs>2</NbOfTxs>"))),"iso_profile_invalid");
+        error(processor.process(A,admit(a,"camt.056",settled.at(),cancelXml(settled,shortId(),cancel,"10.25",A,B))),"recall_id_conflict");
+        String recall=cancelXml(settled,shortId(),shortId(),"10.25",A,B);
+        UUID retry=admit(a,"camt.056",settled.at(),recall);
+        execute("CREATE FUNCTION fixture_recall_failure() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'fixture'; END; $");
+        execute("CREATE TRIGGER fixture_recall_failure BEFORE INSERT ON iso_processing_results FOR EACH ROW EXECUTE FUNCTION fixture_recall_failure()");
+        try{
+            try{processor.process(A,retry);throw new AssertionError("expected failure");}
+            catch(SQLException e){check("P0001".equals(e.getSQLState()),e.toString());}
+            check(count("SELECT count(*) FROM iso_recall_cases WHERE original_uetr=?",settled.id())==0,"case rolled back");
+        }finally{execute("DROP TRIGGER fixture_recall_failure ON iso_processing_results");execute("DROP FUNCTION fixture_recall_failure()");}
+        expect(processor.process(A,retry),"PDNG");
+        check(cases.find(B,settled.id()).kind().equals("RECALL"),"settled recall classification");
+        check(ledger.inquiry(A,settled.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"finality preserved");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",settled.id())==1,"original posting remains");
+        System.out.println("PASS: camt.056 case admission, tenant retrieval, idempotency, rollback and no financial mutation");
+    }
+    private static String cancelXml(Payment p,String assignment,String cancellation,String amount,String from,String to){
+        String head="<Assgnmt><Id>"+assignment+"</Id><Assgnr>"+agent("Agt",from)+"</Assgnr><Assgne>"+agent("Agt",to)+"</Assgne><CreDtTm>"+Instant.now()+"</CreDtTm></Assgnmt>";
+        String control="<CtrlData><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+"</CtrlSum></CtrlData>";
+        String tx="<Undrlyg><TxInf><CxlId>"+cancellation+"</CxlId>"+original(p)+"<OrgnlIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</OrgnlIntrBkSttlmAmt><CxlRsnInf><Rsn><Cd>DUPL</Cd></Rsn></CxlRsnInf></TxInf></Undrlyg>";
+        return doc(IsoProfile.CANCELLATION,"FIToFIPmtCxlReq",head+control+tx);
     }
     private void returns(Keys a,Keys b,Keys c,Payment p,Payment rejected,IsoStatusReports reports)throws Exception{
         String id1=shortId(),id2=shortId(),msg1=shortId(),msg2=shortId();

@@ -95,6 +95,32 @@ public final class IsoClearingProcessor {
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
             return state(transfer);
         }
+        if(message instanceof IsoProfile.Cancellation request){
+            var payment=ledger.inquiry(actor,request.uetr());
+            if(!actor.equals(payment.sender())||!request.receiver().equals(payment.receiver()))
+                throw new ClearingException("transfer_not_found");
+            one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),request.uetr());
+            payment=ledger.inquiry(actor,request.uetr());
+            Ref ref=reference(c,request.uetr());
+            if(ref==null||!ref.message().equals(request.original().messageId())||
+                    !ref.endToEnd().equals(request.original().endToEnd())||
+                    !ref.transaction().equals(request.original().transactionId())||
+                    payment.amount().compareTo(request.originalAmount())!=0)
+                throw new ClearingException("iso_reference_mismatch");
+            if(payment.state()==JdbcClearingStore.State.REJECTED)throw new ClearingException("recall_original_rejected");
+            lock(c,"cancellation:"+actor+":"+request.cancellationId());
+            if(one(c,"SELECT original_uetr FROM iso_recall_cases WHERE requester=? AND cancellation_id=?",
+                    r->r.getObject(1,UUID.class),actor,request.cancellationId())!=null)
+                throw new ClearingException("recall_id_conflict");
+            if(one(c,"SELECT original_uetr FROM iso_recall_cases WHERE original_uetr=?",
+                    r->r.getObject(1,UUID.class),request.uetr())!=null)
+                throw new ClearingException("recall_case_exists");
+            String kind=payment.state()==JdbcClearingStore.State.SETTLED_FINAL?"RECALL":"CANCELLATION";
+            update(c,"INSERT INTO iso_recall_cases(original_uetr,requester,recipient,assignment_id,cancellation_id,reason,kind,original_state,body_hash) VALUES(?,?,?,?,?,?,?,?,?)",
+                    request.uetr(),actor,request.receiver(),request.messageId(),request.cancellationId(),request.reason(),kind,payment.state().name(),hash);
+            // Case admission only, not a pacs.002 payment status.
+            return new Result(request.uetr(),"PDNG",null);
+        }
         if(message instanceof IsoProfile.PaymentReturn ret){
             lock(c,"return:"+ret.returnId());
             var originalPayment=ledger.inquiry(actor,ret.uetr());
