@@ -30,9 +30,10 @@ public final class IsoAccountReports {
     private final DataSource source;
     private final IsoProfile profile;
     public record Document(String version,long after,long through,int entries,BigDecimal opening,
-                           BigDecimal closing,BigDecimal available,byte[] xml){
-        public Document{xml=xml.clone();}
+                           BigDecimal closing,BigDecimal available,byte[] xml,byte[] envelope){
+        public Document{xml=xml.clone();envelope=envelope.clone();}
         @Override public byte[] xml(){return xml.clone();}
+        @Override public byte[] envelope(){return envelope.clone();}
     }
     private record Position(BigDecimal opening,BigDecimal available,BigDecimal reserved,
                             OffsetDateTime openedAt,long head,OffsetDateTime now){}
@@ -87,9 +88,9 @@ public final class IsoAccountReports {
                 if(intraday)exact(p.reserved());
                 byte[] xml=render(actor,after,through,intraday,p.now(),start,end,opening,closing,available,rows,totals);
                 String version=intraday?REPORT:STATEMENT;
-                profile.validate(version,xml);
+                byte[] bound=new IsoEnvelope(profile).outbound(actor,version,xml);
                 c.commit();
-                return new Document(version,after,through,rows.size(),opening,closing,available,xml);
+                return new Document(version,after,through,rows.size(),opening,closing,available,xml,bound);
             }catch(SQLException|IOException|SAXException|ParserConfigurationException|XMLStreamException|RuntimeException|Error e){
                 try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;
             }
