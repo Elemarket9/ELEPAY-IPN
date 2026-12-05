@@ -116,8 +116,54 @@ public final class IsoChecks {
         check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"recall resolution never changes payment finality");
         error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,finalCase.cancellationId(),"10.25",B,A,"RJCR"))),"recall_already_resolved");
         try{reports.report(B,resolved);throw new AssertionError("resolution rendered as payment status");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
+        accountReports();
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void accountReports()throws Exception{
+        String d="BANK-D",e="BANK-E";
+        execute("INSERT INTO participants(id) VALUES ('BANK-D'),('BANK-E'),('BANK-F')");
+        execute("INSERT INTO positions(participant,opening,available) VALUES ('BANK-D',100,100),('BANK-E',100,100),('BANK-F',100,100)");
+        var reports=new IsoAccountReports(runtime,profile);
+        var empty=reports.report(d,0);
+        check(empty.entries()==0&&empty.opening().toPlainString().equals("100.00")&&empty.through()==0,"empty report");
+        UUID outbound=UUID.randomUUID(),inbound=UUID.randomUUID(),pending=UUID.randomUUID();
+        ledger.reserve(d,e,outbound,"10.50");ledger.decide(e,outbound,JdbcClearingStore.Decision.ACCEPT);
+        ledger.reserve(e,d,inbound,"4.25");ledger.decide(d,inbound,JdbcClearingStore.Decision.ACCEPT);
+        ledger.reserve(d,e,pending,"3.00");
+        var snap=reports.report(d,0);
+        check(snap.entries()==2&&snap.opening().toPlainString().equals("100.00")&&snap.closing().toPlainString().equals("93.75")&&snap.available().toPlainString().equals("90.75"),"booked and available balances");
+        check(snap.through()==5,"participant event boundary includes pending events");
+        var doc=profile.validate(IsoAccountReports.REPORT,snap.xml());
+        String ns=doc.getDocumentElement().getNamespaceURI();
+        check(doc.getElementsByTagNameNS(ns,"Ntry").getLength()==2,"booked entries only");
+        String raw=new String(snap.xml(),StandardCharsets.UTF_8);
+        check(raw.contains("ITBD")&&raw.contains("ITAV")&&raw.contains("reserved GHS 3.00"),"intraday balance types");
+        check(!raw.contains(pending.toString().replace("-","")),"pending transfer excluded");
+        var statement=reports.statement(d,0,snap.through());
+        check(statement.entries()==2&&statement.available()==null&&statement.closing().compareTo(snap.closing())==0,"booked statement");
+        var first=reports.statement(d,0,2);
+        var remainder=reports.statement(d,2,5);
+        check(first.entries()==1&&remainder.entries()==1&&first.closing().compareTo(remainder.opening())==0,"adjacent window reconciliation");
+        ledger.decide(e,pending,JdbcClearingStore.Decision.ACCEPT);
+        check(reports.statement(d,0,5).closing().compareTo(statement.closing())==0,"historical cursor stable");
+        check(reports.report(d,5).closing().toPlainString().equals("90.75"),"next incremental report");
+        var other=reports.report(e,0);
+        check(other.closing().toPlainString().equals("109.25")&&other.entries()==3,"counterparty own report");
+        check(reports.report("BANK-F",0).entries()==0&&!new String(reports.report("BANK-F",0).xml(),StandardCharsets.UTF_8).contains(outbound.toString().replace("-","")),"foreign posting excluded");
+        try{reports.statement(d,0,999999);throw new AssertionError("future cursor");}catch(ClearingException x){check("invalid_report_range".equals(x.code()),x.code());}
+        try{reports.report("BANK-UNKNOWN",0);throw new AssertionError("unknown account");}catch(ClearingException x){check("report_account_not_found".equals(x.code()),x.code());}
+        execute("UPDATE positions SET available=available+1 WHERE participant='BANK-D'");
+        try{reports.report(d,0);throw new AssertionError("drift report");}catch(ClearingException x){check("report_ledger_mismatch".equals(x.code()),x.code());}
+        finally{execute("UPDATE positions SET available=available-1 WHERE participant='BANK-D'");}
+        UUID fractional=UUID.randomUUID();ledger.reserve(d,e,fractional,"0.0001");
+        try{reports.report(d,0);throw new AssertionError("fractional amount rounded");}catch(ClearingException x){check("report_currency_precision".equals(x.code()),x.code());}
+        finally{ledger.decide(e,fractional,JdbcClearingStore.Decision.REJECT);}
+        // Limit is fail-closed, not silent truncation.
+        for(int i=0;i<51;i++){UUID id=UUID.randomUUID();ledger.reserve(d,e,id,"0.01");ledger.decide(e,id,JdbcClearingStore.Decision.ACCEPT);}
+        try{reports.report(d,0);throw new AssertionError("truncated report");}catch(ClearingException x){check("report_range_too_large".equals(x.code()),x.code());}
+        check(reports.statement(d,0,6).entries()==3,"bounded statement still available");
+        System.out.println("PASS: camt.052/053 booked and available balances, exact cursor windows, privacy, drift, precision and bounded entries");
     }
     private void recalls(Keys a,Keys b,Keys c,Payment settled,Payment rejected,IsoStatusReports reports)throws Exception{
         var cases=new IsoRecallCases(runtime);
