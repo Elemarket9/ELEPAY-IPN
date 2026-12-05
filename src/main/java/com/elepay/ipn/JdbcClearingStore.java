@@ -245,6 +245,15 @@ public final class JdbcClearingStore {
                    WHERE (t.state='SETTLED_FINAL')<>(j.transfer IS NOT NULL)
                    OR (j.transfer IS NOT NULL AND (t.amount<>j.amount OR t.sender<>j.debit OR t.receiver<>j.credit))
                 ) OR EXISTS (
+                   SELECT 1 FROM iso_payment_returns r JOIN transfers o ON o.id=r.original_uetr
+                   JOIN transfers t ON t.id=r.reverse_transfer
+                   WHERE o.state<>'SETTLED_FINAL' OR t.sender<>o.receiver OR t.receiver<>o.sender
+                   OR EXISTS(SELECT 1 FROM iso_transfer_reference f WHERE f.uetr=t.id)
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_payment_returns r JOIN transfers o ON o.id=r.original_uetr
+                   JOIN transfers t ON t.id=r.reverse_transfer WHERE t.state<>'REJECTED'
+                   GROUP BY o.id,o.amount HAVING sum(t.amount)>o.amount
+                ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
                 ) OR EXISTS (

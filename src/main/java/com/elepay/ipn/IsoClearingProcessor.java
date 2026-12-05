@@ -53,7 +53,11 @@ public final class IsoClearingProcessor {
                     answer=receipt.operation().equals(inbox.operation())&&receipt.hash().equals(hash)?
                         receipt.result():new Result(null,null,"iso_message_id_conflict");
                 }else{
-                    lock(c,"uetr:"+message.uetr());
+                    if(message.uetr()!=null)lock(c,"uetr:"+message.uetr());
+                    else {
+                        var original=message instanceof IsoProfile.Status s?s.original():((IsoProfile.Inquiry)message).original();
+                        lock(c,"return:"+original.transactionId());
+                    }
                     var savepoint=c.setSavepoint();
                     try{
                         answer=apply(c,actor,message,hash);
@@ -91,20 +95,54 @@ public final class IsoClearingProcessor {
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
             return state(transfer);
         }
+        if(message instanceof IsoProfile.PaymentReturn ret){
+            lock(c,"return:"+ret.returnId());
+            var originalPayment=ledger.inquiry(actor,ret.uetr());
+            if(!actor.equals(originalPayment.receiver())||!ret.receiver().equals(originalPayment.sender()))
+                throw new ClearingException("transfer_not_found");
+            if(originalPayment.state()!=JdbcClearingStore.State.SETTLED_FINAL)
+                throw new ClearingException("return_original_not_final");
+            Ref ref=reference(c,ret.uetr());
+            if(ref==null||!ref.message().equals(ret.original().messageId())||
+                    !ref.endToEnd().equals(ret.original().endToEnd())||!ref.transaction().equals(ret.original().transactionId())||
+                    originalPayment.amount().compareTo(ret.originalAmount())!=0)
+                throw new ClearingException("iso_reference_mismatch");
+            if(one(c,"SELECT reverse_transfer FROM iso_payment_returns WHERE return_id=?",r->r.getObject(1,UUID.class),ret.returnId())!=null)
+                throw new ClearingException("return_id_conflict");
+            // Serialize cap checks with the DB trigger before taking position locks.
+            one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),ret.uetr());
+            var used=one(c,"SELECT coalesce(sum(t.amount),0) FROM iso_payment_returns r JOIN transfers t ON t.id=r.reverse_transfer WHERE r.original_uetr=? AND t.state<>'REJECTED'",
+                    r->r.getBigDecimal(1),ret.uetr());
+            if(used.add(ret.amount()).compareTo(originalPayment.amount())>0)
+                throw new ClearingException("return_limit");
+            UUID reverse=UUID.randomUUID();
+            var reserved=ledger.reserve(actor,ret.receiver(),reverse,ret.amount().toPlainString(),hash);
+            update(c,"INSERT INTO iso_payment_returns(reverse_transfer,original_uetr,return_id,message_id,reason) VALUES(?,?,?,?,?)",
+                    reverse,ret.uetr(),ret.returnId(),ret.messageId(),ret.reason());
+            return state(reserved);
+        }
         IsoProfile.Original original=message instanceof IsoProfile.Status s?s.original():((IsoProfile.Inquiry)message).original();
-        var transfer=ledger.inquiry(actor,original.uetr());
+        UUID transferId=original.uetr();
+        if(IsoProfile.RETURN.equals(original.version())){
+            transferId=one(c,"SELECT reverse_transfer FROM iso_payment_returns WHERE return_id=? AND message_id=?",
+                    r->r.getObject(1,UUID.class),original.transactionId(),original.messageId());
+            if(transferId==null)throw new ClearingException("transfer_not_found");
+        }
+        var transfer=ledger.inquiry(actor,transferId);
         if(message instanceof IsoProfile.Status&&!actor.equals(transfer.receiver()))
             throw new ClearingException("transfer_not_found");
-        Ref ref=reference(c,original.uetr());
-        if(ref==null||!ref.message().equals(original.messageId())||!ref.endToEnd().equals(original.endToEnd())||
-                !ref.transaction().equals(original.transactionId()))throw new ClearingException("iso_reference_mismatch");
+        if(IsoProfile.CREDIT.equals(original.version())){
+            Ref ref=reference(c,transferId);
+            if(ref==null||!ref.message().equals(original.messageId())||!ref.endToEnd().equals(original.endToEnd())||
+                    !ref.transaction().equals(original.transactionId()))throw new ClearingException("iso_reference_mismatch");
+        }
         if(message instanceof IsoProfile.Status status){
-            if(status.code().equals("ACSP"))transfer=ledger.decide(actor,original.uetr(),JdbcClearingStore.Decision.ACCEPT);
+            if(status.code().equals("ACSP"))transfer=ledger.decide(actor,transferId,JdbcClearingStore.Decision.ACCEPT);
             else if(status.code().equals("RJCT")){
-                String previous=one(c,"SELECT reason FROM iso_rejection_reasons WHERE uetr=?",r->r.getString(1),original.uetr());
+                String previous=one(c,"SELECT reason FROM iso_rejection_reasons WHERE uetr=?",r->r.getString(1),transferId);
                 if(previous!=null&&!previous.equals(status.reason()))throw new ClearingException("iso_rejection_reason_conflict");
-                transfer=ledger.decide(actor,original.uetr(),JdbcClearingStore.Decision.REJECT);
-                if(previous==null)update(c,"INSERT INTO iso_rejection_reasons(uetr,reason) VALUES(?,?)",original.uetr(),status.reason());
+                transfer=ledger.decide(actor,transferId,JdbcClearingStore.Decision.REJECT);
+                if(previous==null)update(c,"INSERT INTO iso_rejection_reasons(uetr,reason) VALUES(?,?)",transferId,status.reason());
             }
         }
         return state(transfer);

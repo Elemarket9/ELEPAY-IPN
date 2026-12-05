@@ -25,7 +25,7 @@ import org.xml.sax.SAXException;
 
 /** Strict, version-pinned development participant profile, not a Ghana-certified wire contract. */
 public final class IsoProfile {
-    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03";
+    public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09";
     public static final String SWITCH="IPN";
     private static final String PREFIX="urn:iso:std:iso:20022:tech:xsd:";
     private static final ZoneId GHANA=ZoneId.of("Africa/Accra");
@@ -44,12 +44,14 @@ public final class IsoProfile {
         "pain.014.001.07","6d8303847b8b99e816288ac2227cb74d42ffc4d95c27c91321fc122409d8e3ac");
     private final Map<String,HardenedXml> schemas;
 
-    public sealed interface Message permits Credit,Status,Inquiry {
+    public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn {
         String messageId(); UUID uetr();
     }
     public record Credit(String messageId,UUID uetr,String sender,String receiver,String endToEnd,
                          String transactionId,BigDecimal amount) implements Message {}
-    public record Original(String messageId,String endToEnd,String transactionId,UUID uetr) {}
+    public record Original(String version,String messageId,String endToEnd,String transactionId,UUID uetr) {}
+    public record PaymentReturn(String messageId,UUID uetr,Original original,String returnId,String receiver,
+                                BigDecimal originalAmount,BigDecimal amount,String reason) implements Message {}
     public record Status(String messageId,UUID uetr,Original original,String code,String reason) implements Message {}
     public record Inquiry(String messageId,UUID uetr,Original original) implements Message {}
 
@@ -77,6 +79,7 @@ public final class IsoProfile {
             case "pacs.008" -> CREDIT;
             case "pacs.002" -> STATUS;
             case "pacs.028" -> INQUIRY;
+            case "pacs.004" -> RETURN;
             default -> throw new ClearingException("unsupported_iso_operation");
         };
         try{
@@ -84,6 +87,7 @@ public final class IsoProfile {
             String rootName=switch(version){
                 case CREDIT -> "FIToFICstmrCdtTrf";
                 case STATUS -> "FIToFIPmtStsRpt";
+                case RETURN -> "PmtRtr";
                 default -> "FIToFIPmtStsReq";
             };
             if(!PREFIX.concat(version).equals(root.getNamespaceURI())||!"Document".equals(root.getLocalName()))
@@ -98,6 +102,7 @@ public final class IsoProfile {
             return switch(version){
                 case CREDIT -> credit(payload,group,msg,actor,target,created);
                 case STATUS -> status(payload,group,msg,target);
+                case RETURN -> paymentReturn(payload,group,msg,actor,target,created);
                 default -> inquiry(payload,group,msg,target);
             };
         }catch(SAXException | DateTimeParseException e){throw invalid();}
@@ -135,6 +140,33 @@ public final class IsoProfile {
         return new Credit(msg,uuid(text(ids,"UETR")),actor,target,id(text(ids,"EndToEndId")),id(text(ids,"TxId")),amount);
     }
 
+    private static PaymentReturn paymentReturn(Element payload,Element group,String msg,String actor,String target,Instant created){
+        allowed(payload,"GrpHdr","TxInf");
+        allowed(group,"MsgId","CreDtTm","NbOfTxs","CtrlSum","GrpRtr","TtlRtrdIntrBkSttlmAmt","IntrBkSttlmDt","SttlmInf","InstgAgt","InstdAgt");
+        if(!"1".equals(text(group,"NbOfTxs"))||actor.equals(target)||SWITCH.equals(target))throw invalid();
+        if(has(group,"GrpRtr")&&!Set.of("false","0").contains(text(group,"GrpRtr")))throw invalid();
+        Element settlement=one(group,"SttlmInf");allowed(settlement,"SttlmMtd");
+        if(!"CLRG".equals(text(settlement,"SttlmMtd")))throw invalid();
+        Element tx=one(payload,"TxInf");
+        allowed(tx,"RtrId","OrgnlGrpInf","OrgnlEndToEndId","OrgnlTxId","OrgnlUETR","OrgnlIntrBkSttlmAmt",
+                "RtrdIntrBkSttlmAmt","IntrBkSttlmDt","ChrgBr","RtrRsnInf");
+        Original original=original(tx);
+        if(!CREDIT.equals(original.version())||!"SLEV".equals(text(tx,"ChrgBr")))throw invalid();
+        BigDecimal amount=money(one(tx,"RtrdIntrBkSttlmAmt")),originalAmount=money(one(tx,"OrgnlIntrBkSttlmAmt"));
+        if(amount.compareTo(originalAmount)>0)throw invalid();
+        if(has(group,"CtrlSum")&&Money.parse(text(group,"CtrlSum")).compareTo(amount)!=0)throw invalid();
+        if(has(group,"TtlRtrdIntrBkSttlmAmt")&&money(one(group,"TtlRtrdIntrBkSttlmAmt")).compareTo(amount)!=0)throw invalid();
+        if(has(group,"IntrBkSttlmDt")==has(tx,"IntrBkSttlmDt"))throw invalid();
+        String day=created.atZone(GHANA).toLocalDate().toString();
+        if(!day.equals(has(group,"IntrBkSttlmDt")?text(group,"IntrBkSttlmDt"):text(tx,"IntrBkSttlmDt")))throw invalid();
+        Element info=one(tx,"RtrRsnInf");allowed(info,"Rsn");
+        Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
+        String reason=text(rsn,"Cd");
+        // Restricted development scheme allowlist; not the entire external ISO code set.
+        if(!Set.of("AC01","AC04","FOCR","MS03").contains(reason))throw invalid();
+        return new PaymentReturn(msg,original.uetr(),original,id(text(tx,"RtrId")),target,originalAmount,amount,reason);
+    }
+
     private static Status status(Element payload,Element group,String msg,String target){
         if(!SWITCH.equals(target))throw invalid();
         allowed(group,"MsgId","CreDtTm","InstgAgt","InstdAgt");
@@ -165,9 +197,12 @@ public final class IsoProfile {
 
     private static Original original(Element tx){
         Element grp=one(tx,"OrgnlGrpInf");allowed(grp,"OrgnlMsgId","OrgnlMsgNmId");
-        if(!CREDIT.equals(text(grp,"OrgnlMsgNmId")))throw invalid();
-        return new Original(id(text(grp,"OrgnlMsgId")),id(text(tx,"OrgnlEndToEndId")),
-                id(text(tx,"OrgnlTxId")),uuid(text(tx,"OrgnlUETR")));
+        String version=text(grp,"OrgnlMsgNmId"),msg=id(text(grp,"OrgnlMsgId")),transaction=id(text(tx,"OrgnlTxId"));
+        if(CREDIT.equals(version))return new Original(version,msg,id(text(tx,"OrgnlEndToEndId")),transaction,uuid(text(tx,"OrgnlUETR")));
+        // Returns have RtrId, not a new UETR. Reference the return message and RtrId only.
+        if(RETURN.equals(version)&&!has(tx,"OrgnlEndToEndId")&&!has(tx,"OrgnlUETR"))
+            return new Original(version,msg,null,transaction,null);
+        throw invalid();
     }
 
     private static String agent(Element parent,String name){

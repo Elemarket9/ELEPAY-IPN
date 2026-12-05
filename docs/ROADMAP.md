@@ -6,7 +6,7 @@ Java 25, Maven and PostgreSQL 18. Independent bank-facing switch, with ELEPAY-Co
 Exact GHS prefunding, reserve, settle, reject, late inquiry, participant event streams, restricted database access and independent reconciliation. See [verification](VERIFICATION.md).
 
 ## Remaining engineering work
-- Settlement: sponsor liquidity carve-outs, partial returns, fee accrual, liquidity alerts and RTGS reconciliation.
+- Settlement: sponsor liquidity carve-outs, return delivery and operational policy, fee accrual, liquidity alerts and RTGS reconciliation.
 - Ledger integrity: asynchronous sealing, full posting-field coverage and externally anchored signed Merkle checkpoints; fault and concurrency testing.
 - Governance: maker-checker controls, participant kill switch, fraud holds, bank authority over holds and exact-action approval binding.
 - Participant gateway: promote development mTLS ingress to approved HTTP/JWS profile, operation-specific status policies, durable inbox dispatch/recovery, distributed quotas, absolute deadlines and independent resource pools; measure isolation.
