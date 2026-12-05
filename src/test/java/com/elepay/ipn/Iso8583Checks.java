@@ -89,7 +89,7 @@ public final class Iso8583Checks {
         var legacy=new Iso8583Development(Iso8583Codec.Bitmap.HEX_ASCII).codec();
         expect(()->legacy.encode(original),"invalid_mti");
         var rev=new Iso8583Codec.Message("420",Map.of(3,b("400000"),4,b("9362000000000500"),
-            11,b("000000000002"),21,b(life),30,b(amount+"9362000000001025"),32,b("12345")));
+            11,b("000000000002"),21,b(life),24,b("401"),25,b("4004"),30,b(amount+"9362000000001025"),32,b("12345")));
         var response=new Iso8583Codec.Message("430",Map.of(11,b("000000000002"),39,b("4000")));
         check(Iso8583Edition2023.messageMatches(rev,response),"same exchange STAN");
         check(!Iso8583Edition2023.messageMatches(original,response),"separate exchange STAN");
@@ -99,6 +99,14 @@ public final class Iso8583Checks {
         expect(()->Iso8583Edition2023.checkReversalAmount(original,new Iso8583Codec.Message("420",wrong)),"2023_lifecycle_mismatch");
         var a=Iso8583Edition2023.lifecycle(life);var d=Iso8583Edition2023.lifecycle("2ABCDEFGHIJKLMNO020000");
         check(!Iso8583Edition2023.sameLifecycle(a,d)&&Iso8583Edition2023.sameAuthorizationGroup(a,d),"split presentment matching scope");
+        check(Arrays.equals(c.encode(rev),c.encode(c.decode(c.encode(rev)))),"validated reversal round trip");
+        expect(()->c.encode(new Iso8583Codec.Message("999",Map.of(11,b("000000000001")))),"2023_mti");
+        expect(()->c.encode(new Iso8583Codec.Message("430",Map.of(39,b("4001")))),"2023_action_code");
+        expect(()->c.encode(new Iso8583Codec.Message("210",Map.of(39,b("9001")))),"2023_action_code");
+        var wrongFunction=new TreeMap<>(rev.fields());wrongFunction.put(24,b("400"));
+        expect(()->Iso8583Edition2023.checkReversalAmount(original,new Iso8583Codec.Message("420",wrongFunction)),"2023_reversal_function");
+        var wrongReason=new TreeMap<>(rev.fields());wrongReason.put(25,b("4022"));
+        expect(()->c.encode(new Iso8583Codec.Message("420",wrongReason)),"2023_reversal_reason");
         var missing=new TreeMap<>(rev.fields());missing.remove(30);
         expect(()->Iso8583Edition2023.checkReversalAmount(original,new Iso8583Codec.Message("420",missing)),"2023_original_amount");
         var oversized=new TreeMap<>(rev.fields());oversized.put(4,b("9362000000001026"));

@@ -19,15 +19,16 @@ import javax.sql.DataSource;
 /** Internal worker consuming only authenticated, committed inbox messages.
  * Synthetic PAN-free scheme; not a bank interface or card acquiring service. */
 public final class Iso8583Router {
-    public static final String RESERVE="iso8583.dev.reserve", DECIDE="iso8583.dev.decision", INQUIRE="iso8583.dev.inquiry";
+    public static final String RESERVE="iso8583.dev.reserve", DECIDE="iso8583.dev.decision", INQUIRE="iso8583.dev.inquiry", REVERSE="iso8583.dev.reverse";
     private static final Set<Integer> BASE=Set.of(3,4,7,11,37,41,48,49,62);
+    private static final Set<Integer> REVERSE_FIELDS=Set.of(3,4,7,11,37,41,48,49,61,62,63);
     private static final Set<Integer> DECISION=Set.of(3,4,7,11,37,39,41,48,49,62);
     private static final DateTimeFormatter STAMP=DateTimeFormatter.ofPattern("MMddHHmmss").withZone(ZoneOffset.UTC);
     private static final Map<Integer,Iso8583Codec.Field> FIELDS=Map.ofEntries(
         Map.entry(3,n(6)),Map.entry(4,n(12)),Map.entry(7,n(10)),Map.entry(11,n(6)),
         Map.entry(37,t(12)),Map.entry(39,t(2)),Map.entry(41,t(8)),
         Map.entry(48,new Iso8583Codec.Field(Iso8583Codec.Kind.PRINTABLE_ASCII,Iso8583Codec.Length.LLVAR,32)),
-        Map.entry(49,n(3)),Map.entry(62,t(36)));
+        Map.entry(49,n(3)),Map.entry(61,t(18)),Map.entry(62,t(36)),Map.entry(63,t(36)));
     private final DataSource source;
     public record Result(UUID transfer,byte[] response,String error){
         public Result{response=response==null?null:response.clone();}
@@ -53,7 +54,7 @@ public final class Iso8583Router {
                 Inbox in=one(c,"SELECT * FROM read_iso_inbox(?,?)",r->new Inbox(r.getString("operation"),r.getBytes("body"),
                     r.getObject("signed_at",OffsetDateTime.class).toInstant()),actor,requestId);
                 if(in==null)throw bad("request_not_found");
-                if(!Set.of(RESERVE,DECIDE,INQUIRE).contains(in.operation()))throw bad("unsupported_operation");
+                if(!Set.of(RESERVE,DECIDE,INQUIRE,REVERSE).contains(in.operation()))throw bad("unsupported_operation");
                 Result result;
                 var savepoint=c.setSavepoint();
                 try{
@@ -78,8 +79,8 @@ public final class Iso8583Router {
     }
     private static Request parse(Iso8583Codec codec,Inbox in,Config cfg,String actor){
         var m=codec.decode(in.body());
-        String expected=switch(in.operation()){case RESERVE->"0200";case DECIDE->"0220";case INQUIRE->"0600";default->throw bad("unsupported_operation");};
-        if(!expected.equals(m.mti())||!m.fields().keySet().equals(DECIDE.equals(in.operation())?DECISION:BASE))
+        String expected=switch(in.operation()){case RESERVE->"0200";case DECIDE->"0220";case INQUIRE->"0600";case REVERSE->"0420";default->throw bad("unsupported_operation");};
+        if(!expected.equals(m.mti())||!m.fields().keySet().equals(DECIDE.equals(in.operation())?DECISION:REVERSE.equals(in.operation())?REVERSE_FIELDS:BASE))
             throw bad("invalid_message_profile");
         if(!"400000".equals(text(m,3))||!"936".equals(text(m,49)))throw bad("unsupported_processing_or_currency");
         if(!STAMP.format(in.signedAt()).equals(text(m,7)))throw bad("timestamp_mismatch");
@@ -87,9 +88,7 @@ public final class Iso8583Router {
         String peer=text(m,48),rrn=text(m,37),idText=text(m,62);
         if(!peer.matches("[A-Z0-9][A-Z0-9-]{0,31}")||actor.equals(peer)||!rrn.matches("[A-Z0-9]{12}"))
             throw bad("invalid_reference");
-        UUID id;
-        try{id=UUID.fromString(idText);}catch(IllegalArgumentException e){throw bad("invalid_reference");}
-        if(!id.toString().equals(idText)||id.version()!=4||id.variant()!=2)throw bad("invalid_reference");
+        UUID id=uuid(idText);
         BigDecimal amount=new BigDecimal(text(m,4)).movePointLeft(2).setScale(4);
         if(amount.signum()<=0)throw bad("invalid_amount");
         String code=DECIDE.equals(in.operation())?text(m,39):null;
@@ -101,14 +100,16 @@ public final class Iso8583Router {
         Ref ref=one(c,"SELECT sender,receiver,stan,rrn,body_hash FROM iso8583_transfer_refs WHERE transfer=?",
             r->new Ref(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),q.id());
         JdbcClearingStore.Transfer transfer;
-        if(RESERVE.equals(in.operation())){
+        if(RESERVE.equals(in.operation())||REVERSE.equals(in.operation())){
+            boolean reversal=REVERSE.equals(in.operation());
+            String responseMti=reversal?"0430":"0210";
             String hash=IsoProfile.digest(in.body());
             if(ref!=null){
                 if(!actor.equals(ref.sender())||!q.peer().equals(ref.receiver()))throw bad("transfer_not_found");
                 if(!hash.equals(ref.hash()))throw bad("duplicate_conflict");
                 transfer=ledger.inquiry(actor,q.id());
                 // A business retransmission receives the original admission outcome, not a new posting.
-                return response(q,codec,"0210","09",transfer.id());
+                return response(q,codec,responseMti,"09",transfer.id());
             }
             lock(c,"8583-rrn:"+actor+":"+q.rrn());
             if(one(c,"SELECT transfer FROM iso8583_transfer_refs WHERE sender=? AND rrn=?",r->r.getObject(1,UUID.class),actor,q.rrn())!=null)
@@ -117,10 +118,31 @@ public final class Iso8583Router {
             if(one(c,"SELECT id FROM transfers WHERE id=?",r->r.getObject(1,UUID.class),q.id())!=null||
                one(c,"SELECT uetr FROM iso_rtp_requests WHERE uetr=?",r->r.getObject(1,UUID.class),q.id())!=null)
                 throw bad("duplicate_conflict");
+            UUID original=null;
+            if(reversal){
+                original=uuid(text(q.message(),63));
+                if(original.equals(q.id()))throw bad("invalid_reference");
+                // Only the original recipient can fund a compensating reverse transfer.
+                Ref originalRef=one(c,"SELECT sender,receiver,stan,rrn,body_hash FROM iso8583_transfer_refs WHERE transfer=?",
+                    r->new Ref(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),original);
+                if(originalRef==null||!actor.equals(originalRef.receiver())||!q.peer().equals(originalRef.sender()))
+                    throw bad("transfer_not_found");
+                if(!(originalRef.stan()+originalRef.rrn()).equals(text(q.message(),61)))
+                    throw bad("original_reference_mismatch");
+                one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),original);
+                var originalTransfer=ledger.inquiry(actor,original);
+                if(originalTransfer.state()!=JdbcClearingStore.State.SETTLED_FINAL||
+                   one(c,"SELECT original_transfer FROM iso8583_reversals WHERE reverse_transfer=?",r->r.getObject(1,UUID.class),original)!=null)
+                    throw bad("original_not_reversible");
+                var used=one(c,"SELECT coalesce(sum(t.amount),0) FROM iso8583_reversals r JOIN transfers t ON t.id=r.reverse_transfer WHERE r.original_transfer=? AND t.state<>'REJECTED'",
+                    r->r.getBigDecimal(1),original);
+                if(used.add(q.amount()).compareTo(originalTransfer.amount())>0)throw bad("reversal_limit");
+            }
             transfer=ledger.reserve(actor,q.peer(),q.id(),q.amount().toPlainString(),hash);
             update(c,"INSERT INTO iso8583_transfer_refs(transfer,sender,receiver,stan,rrn,terminal,body_hash) VALUES(?,?,?,?,?,?,?)",
                 q.id(),actor,q.peer(),q.stan(),q.rrn(),text(q.message(),41),hash);
-            return response(q,codec,"0210","09",transfer.id());
+            if(reversal)update(c,"INSERT INTO iso8583_reversals(reverse_transfer,original_transfer) VALUES(?,?)",q.id(),original);
+            return response(q,codec,responseMti,"09",transfer.id());
         }
         if(ref==null||!(actor.equals(ref.sender())&&q.peer().equals(ref.receiver())||
                         actor.equals(ref.receiver())&&q.peer().equals(ref.sender())))throw bad("transfer_not_found");
@@ -141,6 +163,12 @@ public final class Iso8583Router {
     private static Config config(Connection c,String actor)throws SQLException{
         return one(c,"SELECT bitmap,terminal FROM iso8583_dev_profiles WHERE participant=?",
             r->new Config(Iso8583Codec.Bitmap.valueOf(r.getString(1)),r.getString(2)),actor);
+    }
+    private static UUID uuid(String value){
+        try{UUID id=UUID.fromString(value);
+            if(!id.toString().equals(value)||id.version()!=4||id.variant()!=2)throw bad("invalid_reference");
+            return id;
+        }catch(IllegalArgumentException e){throw bad("invalid_reference");}
     }
     private static String text(Iso8583Codec.Message m,int id){return new String(m.field(id),StandardCharsets.US_ASCII);}
     private static Iso8583Codec.Field n(int size){return new Iso8583Codec.Field(Iso8583Codec.Kind.NUMERIC,Iso8583Codec.Length.FIXED,size);}
