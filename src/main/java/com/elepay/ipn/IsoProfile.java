@@ -112,11 +112,13 @@ public final class IsoProfile {
                 "DbtrAgt","CdtrAgt","Cdtr","CdtrAcct","RmtInf");
         if(!"SLEV".equals(text(tx,"ChrgBr"))||!actor.equals(agent(tx,"DbtrAgt"))||!target.equals(agent(tx,"CdtrAgt")))
             throw invalid();
-        if(has(tx,"InstgAgt")&&!actor.equals(agent(tx,"InstgAgt")))throw invalid();
-        if(has(tx,"InstdAgt")&&!target.equals(agent(tx,"InstdAgt")))throw invalid();
+        // Repository InstructingAgentRule and InstructedAgentRule: group agents exclude transaction agents.
+        if(has(tx,"InstgAgt")||has(tx,"InstdAgt"))throw invalid();
         BigDecimal amount=money(one(tx,"IntrBkSttlmAmt"));
         if(has(group,"CtrlSum")&&Money.parse(text(group,"CtrlSum")).compareTo(amount)!=0)throw invalid();
         if(has(group,"TtlIntrBkSttlmAmt")&&money(one(group,"TtlIntrBkSttlmAmt")).compareTo(amount)!=0)throw invalid();
+        // Repository requires exactly one settlement-date level.
+        if(has(group,"IntrBkSttlmDt")==has(tx,"IntrBkSttlmDt"))throw invalid();
         String day=created.atZone(GHANA).toLocalDate().toString();
         if(has(group,"IntrBkSttlmDt")&&!day.equals(text(group,"IntrBkSttlmDt")))throw invalid();
         if(has(tx,"IntrBkSttlmDt")&&!day.equals(text(tx,"IntrBkSttlmDt")))throw invalid();
@@ -175,7 +177,10 @@ public final class IsoProfile {
     }
     private static BigDecimal money(Element e){
         if(!"GHS".equals(e.getAttribute("Ccy")))throw new ClearingException("iso_currency");
-        return Money.parse(e.getTextContent());
+        BigDecimal amount=Money.parse(e.getTextContent());
+        // GHS ISO 4217 minor unit is two; internal ledger retains four decimal places.
+        if(amount.stripTrailingZeros().scale()>2)throw new ClearingException("iso_currency_precision");
+        return amount;
     }
     private static UUID uuid(String value){
         try{UUID id=UUID.fromString(value);

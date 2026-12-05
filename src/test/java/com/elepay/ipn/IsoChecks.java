@@ -1,0 +1,144 @@
+package com.elepay.ipn;
+
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.stream.IntStream;
+import org.postgresql.ds.PGSimpleDataSource;
+
+/** Full schema, real signature admission and database clearing; no test-only ledger. */
+public final class IsoChecks {
+    private static final String A="BANK-A",B="BANK-B",C="BANK-C";
+    private final PGSimpleDataSource admin=Main.dataSource("IPN_OWNER");
+    private final PGSimpleDataSource runtime=Main.dataSource("IPN_DB");
+    private final IsoProfile profile;
+    private final IsoClearingProcessor processor;
+    private final ParticipantAuthenticator auth=new ParticipantAuthenticator(runtime);
+    private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
+    private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
+    private record Payment(UUID id,String msg,String end,String tx,Instant at){}
+    private IsoChecks()throws Exception{profile=new IsoProfile();processor=new IsoClearingProcessor(runtime,profile);}
+    public static void main(String[] args)throws Exception{new IsoChecks().run();}
+
+    private void run()throws Exception{
+        Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
+        Payment p=payment();
+        String xml=credit(p,"10.25");
+        check(profile.parse("pacs.008",A,p.at(),bytes(xml)) instanceof IsoProfile.Credit,"schema and business validation");
+        bad(p,xml.replace("<NbOfTxs>1</NbOfTxs>","<NbOfTxs>2</NbOfTxs>"));
+        bad(p,xml.replace("Ccy=\"GHS\"","Ccy=\"USD\""));
+        bad(p,xml.replace("10.25","10.251"));
+        bad(p,xml.replace("<CtrlSum>10.25</CtrlSum>","<CtrlSum>10.26</CtrlSum>"));
+        bad(p,xml.replaceFirst("<IntrBkSttlmDt>[^<]+</IntrBkSttlmDt>",""));
+        bad(p,xml.replace("<ChrgBr>", "<IntrBkSttlmDt>"+day(p)+"</IntrBkSttlmDt><ChrgBr>"));
+        bad(p,xml.replace("<Dbtr>",agent("InstgAgt",A)+"<Dbtr>"));
+        bad(p,xml.replace("<MmbId>BANK-A</MmbId>","<MmbId>BANK-C</MmbId>"));
+        bad(p,xml.replace(IsoProfile.CREDIT,"pacs.008.001.09"));
+        bad(p,"<!DOCTYPE Document [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>"+xml);
+        System.out.println("PASS: full ISO schemas, repository date/agent/count/amount rules and GHS precision");
+
+        UUID req=admit(a,"pacs.008",p.at(),xml);
+        expect(processor.process(A,req),"PDNG");
+        expect(processor.process(A,req),"PDNG");
+        expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
+        check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.AWAITING,"reserved");
+        error(processor.process(A,admit(a,"pacs.008",p.at(),xml.replace("10.25","11.25"))),"iso_message_id_conflict");
+        Payment duplicate=new Payment(p.id(),shortId(),p.end(),shortId(),p.at());
+        error(processor.process(A,admit(a,"pacs.008",p.at(),credit(duplicate,"10.25"))),"iso_uetr_conflict");
+        System.out.println("PASS: authenticated credit reservation and duplicate/conflict handling");
+
+        expect(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"ACTC",null))),"PDNG");
+        expect(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"ACCP",null))),"PDNG");
+        error(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"ACSC",null))),"iso_status_not_allowed");
+        error(processor.process(A,admit(a,"pacs.002",p.at(),status(p,A,"ACSP",null))),"transfer_not_found");
+        error(processor.process(C,admit(c,"pacs.028",p.at(),inquiry(p,C))),"transfer_not_found");
+        error(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null).replace(p.tx(),"WRONG"))),"iso_reference_mismatch");
+        check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.AWAITING,"no premature settlement");
+        try(var db=admin.getConnection();var st=db.prepareStatement("UPDATE transfers SET deadline=clock_timestamp()-interval '1 second' WHERE id=?")){
+            st.setObject(1,p.id());st.executeUpdate();
+        }
+        ledger.markOverdue(100);
+        expect(processor.process(A,admit(a,"pacs.028",p.at(),inquiry(p,A))),"PDNG");
+        check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.PENDING_INQUIRY,"hold retained");
+        UUID decision=admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null));
+        try(var pool=Executors.newFixedThreadPool(4)){
+            var jobs=IntStream.range(0,4).mapToObj(i->(Callable<IsoClearingProcessor.Result>)()->processor.process(B,decision)).toList();
+            for(var f:pool.invokeAll(jobs))expect(f.get(),"ACSC");
+        }
+        expect(processor.process(A,admit(a,"pacs.028",p.at(),inquiry(p,A))),"ACSC");
+        error(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"decision_conflict");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"exactly one final posting");
+        System.out.println("PASS: status authority, provisional acceptance, timeout, late finality and concurrent replay");
+
+        Payment r=payment();
+        expect(processor.process(A,admit(a,"pacs.008",r.at(),credit(r,"2.00"))),"PDNG");
+        expect(processor.process(B,admit(b,"pacs.002",r.at(),status(r,B,"RJCT","AC01"))),"RJCT");
+        expect(processor.process(A,admit(a,"pacs.028",r.at(),inquiry(r,A))),"RJCT");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",r.id())==0,"rejected never posted");
+
+        Payment rollback=payment();
+        UUID broken=admit(a,"pacs.008",rollback.at(),credit(rollback,"3.00"));
+        execute("CREATE FUNCTION fixture_iso_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END; $$");
+        execute("CREATE TRIGGER fixture_iso_failure BEFORE INSERT ON iso_processing_results FOR EACH ROW EXECUTE FUNCTION fixture_iso_failure()");
+        try{
+            try{processor.process(A,broken);throw new AssertionError("expected receipt failure");}
+            catch(SQLException e){check("P0001".equals(e.getSQLState()),e.toString());}
+            check(count("SELECT count(*) FROM transfers WHERE id=?",rollback.id())==0,"atomic reserve rollback");
+        }finally{execute("DROP TRIGGER fixture_iso_failure ON iso_processing_results");execute("DROP FUNCTION fixture_iso_failure()");}
+        expect(processor.process(A,broken),"PDNG");
+        expect(processor.process(B,admit(b,"pacs.002",rollback.at(),status(rollback,B,"RJCT","AC01"))),"RJCT");
+        check(ledger.reconcile(),"independent ledger reconciliation");
+        System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void bad(Payment p,String xml)throws Exception{
+        try{profile.parse("pacs.008",A,p.at(),bytes(xml));throw new AssertionError("invalid ISO accepted");}
+        catch(ClearingException expected){/* fail closed */}
+    }
+    private static Payment payment(){return new Payment(UUID.randomUUID(),shortId(),shortId(),shortId(),Instant.now());}
+    private static String shortId(){return UUID.randomUUID().toString().replace("-","");}
+    private static String day(Payment p){return p.at().atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();}
+    private static String agent(String role,String actor){return "<"+role+"><FinInstnId><ClrSysMmbId><MmbId>"+actor+"</MmbId></ClrSysMmbId></FinInstnId></"+role+">";}
+    private static String header(String msg,Instant at,String from,String to){return "<MsgId>"+msg+"</MsgId><CreDtTm>"+at+"</CreDtTm>"+agent("InstgAgt",from)+agent("InstdAgt",to);}
+    private static String doc(String version,String root,String payload){return "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:"+version+"\"><"+root+">"+payload+"</"+root+"></Document>";}
+    private static String credit(Payment p,String amount){
+        String g="<GrpHdr><MsgId>"+p.msg()+"</MsgId><CreDtTm>"+p.at()+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+"</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day(p)+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>";
+        String t="<CdtTrfTxInf><PmtId><EndToEndId>"+p.end()+"</EndToEndId><TxId>"+p.tx()+"</TxId><UETR>"+p.id()+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Test Sender</Nm></Dbtr><DbtrAcct><Id><Othr><Id>TEST1</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Test Receiver</Nm></Cdtr><CdtrAcct><Id><Othr><Id>TEST2</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>";
+        return doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf",g+t);
+    }
+    private static String original(Payment p){return "<OrgnlGrpInf><OrgnlMsgId>"+p.msg()+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.CREDIT+"</OrgnlMsgNmId></OrgnlGrpInf><OrgnlEndToEndId>"+p.end()+"</OrgnlEndToEndId><OrgnlTxId>"+p.tx()+"</OrgnlTxId><OrgnlUETR>"+p.id()+"</OrgnlUETR>";}
+    private static String status(Payment p,String actor,String code,String reason){return doc(IsoProfile.STATUS,"FIToFIPmtStsRpt","<GrpHdr>"+header(shortId(),p.at(),actor,"IPN")+"</GrpHdr><TxInfAndSts>"+original(p)+"<TxSts>"+code+"</TxSts>"+(reason==null?"":"<StsRsnInf><Rsn><Cd>"+reason+"</Cd></Rsn></StsRsnInf>")+"</TxInfAndSts>");}
+    private static String inquiry(Payment p,String actor){return doc(IsoProfile.INQUIRY,"FIToFIPmtStsReq","<GrpHdr>"+header(shortId(),p.at(),actor,"IPN")+"</GrpHdr><TxInf>"+original(p)+"</TxInf>");}
+    private Keys keys(String actor,String cert)throws Exception{
+        var ec=KeyPairGenerator.getInstance("EC");ec.initialize(new ECGenParameterSpec("secp256r1"));
+        var k=new Keys(actor,cert,KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),ec.generateKeyPair());
+        try(var db=admin.getConnection();var s=db.prepareStatement("INSERT INTO participant_certificates(fingerprint,participant,valid_from,valid_until) VALUES(?,?,now()-interval '1 hour',now()+interval '1 hour')")){
+            s.setString(1,cert);s.setString(2,actor);s.executeUpdate();
+        }
+        try(var db=admin.getConnection();var s=db.prepareStatement("INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until) VALUES(?,'iso-test',?,?,now()-interval '1 hour',now()+interval '1 hour')")){
+            s.setString(1,actor);s.setBytes(2,k.pq().getPublic().getEncoded());s.setBytes(3,k.ec().getPublic().getEncoded());s.executeUpdate();
+        }
+        return k;
+    }
+    private UUID admit(Keys k,String op,Instant at,String xml)throws Exception{
+        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),Instant.now(),bytes(xml));
+        check(auth.authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"signed admission");
+        return m.requestId();
+    }
+    private static byte[] sign(String alg,KeyPair k,HybridVerifier.Message m)throws Exception{
+        var s=Signature.getInstance(alg);s.initSign(k.getPrivate());s.update(HybridVerifier.signingInput(m));return s.sign();
+    }
+    private long count(String sql,UUID id)throws Exception{try(var db=admin.getConnection();var s=db.prepareStatement(sql)){s.setObject(1,id);try(var r=s.executeQuery()){r.next();return r.getLong(1);}}}
+    private void execute(String sql)throws Exception{try(var db=admin.getConnection();var s=db.createStatement()){s.execute(sql);}}
+    private static byte[] bytes(String s){return s.getBytes(StandardCharsets.UTF_8);}
+    private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
+    private static void expect(IsoClearingProcessor.Result r,String status){check(status.equals(r.status())&&r.error()==null,"expected "+status+": "+r);}
+    private static void error(IsoClearingProcessor.Result r,String error){check(error.equals(r.error()),"expected "+error+": "+r);}
+}

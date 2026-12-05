@@ -78,6 +78,7 @@ public final class IsoClearingProcessor {
         if(message instanceof IsoProfile.Credit credit){
             // Reserve and persist original ISO references in the very same transaction.
             // A collision with a non-ISO transfer must not be adopted as an ISO payment.
+            lock(c,"transaction:"+actor+":"+credit.transactionId());
             Ref known=reference(c,credit.uetr());
             if(known!=null)throw new ClearingException("iso_uetr_conflict");
             if(one(c,"SELECT id FROM transfers WHERE id=?",r->r.getObject(1,UUID.class),credit.uetr())!=null)
