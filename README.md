@@ -1,6 +1,8 @@
-# ELEPAY IPN — Java 25 Phase 1 clearing foundation
+# ELEPAY IPN — development clearing core (Java 25)
 
-Java 25 is the sole canonical application runtime. ISO 20022 is the sole supported financial messaging standard. This is the first Java increment of the [Phase 1 production-grade switch specification](docs/BUILD-SPEC.md). See the [Phase 1 implementation roadmap](docs/ROADMAP.md). Phase 1 is not complete. ELEPAY-Core remains an independent merchant system and will be a client of the future, versioned IPN API. IPN does not have access to Core's database, secrets, or wallet.
+**What this is:** a development-only, database-enforced prefunded clearing core. It is one Java 25 deployable, structured as a modular monolith, on one PostgreSQL database. **What this is not:** a live, certified or bank-facing Instant Payment Network. Live mode is refused, every listener binds to loopback, and there is no HSM-backed key custody, multi-site operation, measured capacity or regulatory approval.
+
+The long-term target is the switch described in [Target architecture & requirements](docs/BUILD-SPEC.md). That document opens with a **build status table** showing what exists and what does not; most of it is not built. The code layout and module rules are in [Architecture](docs/ARCHITECTURE.md). ISO 20022 is the sole supported financial messaging standard. ELEPAY-Core remains an independent merchant system and will be a client of a future, versioned IPN API; IPN has no access to Core's database, secrets or wallet.
 
 ## What ships in this increment
 
@@ -14,7 +16,7 @@ Java 25 is the sole canonical application runtime. ISO 20022 is the sole support
 - An independent consistency audit, least-privilege application access, and a dedicated Java 25/PostgreSQL workflow.
 - Funds authority (V034): the clearing runtime has no direct money writes. Money moves only through database functions, and only as an instruction the debited bank signed allows: its own gateway records a debit mandate, the clearing runtime re-verifies the signature, and the database refuses any debit without a matching mandate. See [security](docs/SECURITY.md#v034-funds-authority).
 
-The deliverable is an internal Java/JDBC clearing engine and operator CLI, **not a bank-facing API**. The participant gateway, directory and Request to Pay are outstanding implementation work. A development-only loopback TLS 1.3 admission listener and atomic signed-message inbox are included; no live mode or settlement API. Next: implement the approved bank wire profile and durable inbox dispatch before wiring the clearing engine to it. HSM integration, participant isolation, multi-site failover, capacity proof and bank onboarding remain required before live use.
+The deliverable is an internal clearing core with a development-only, loopback per-participant gateway and an operator CLI, **not a bank-facing API**. Before any live use: an approved bank wire profile, HSM key custody, multi-site failover, a measured capacity proof, external security testing, bank onboarding and regulatory approval.
 
 ## Verify on a disposable test database
 

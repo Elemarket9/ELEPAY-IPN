@@ -1,9 +1,36 @@
-# ELEPAY Instant Payment Network (IPN) — Engineering Handover & Build Specification
+# ELEPAY Instant Payment Network (IPN) — Target Architecture & Requirements
 
-**Version:** 2.1 (Phase 1 Production-Grade Switch Core)  
+**Version:** 2.1 — target architecture. Most of this document is **not built**; see the build status below.  
 **Target Environment:** Standalone, Isolated Instant Payment Switch for Ghana  
 **Document Status:** Build and release requirements, not evidence of production approval or deployment.  
 **Compliance Baseline:** [Payment Systems and Services Act, 2019 (Act 987)](https://www.bog.gov.gh/wp-content/uploads/2019/08/Payment-Systems-and-Services-Act-2019-Act-987-.pdf), Notice No. 43, BoG Cyber Directive, Cybersecurity Act 1038 (CII), Data Protection Act 843, CPMI-IOSCO PFMI. Confirm applicable requirements before live operation.  
+
+
+> **Read this first.** This document describes the switch ELEPAY intends to build. It is a set of requirements, not a description of the code. The repository today is a **development-only prefunded clearing core**: one Java 25 deployable (a modular monolith, see [Architecture](ARCHITECTURE.md)) on one PostgreSQL database. Live mode is refused, and every network listener binds to loopback.
+
+## Build status (December 2026)
+
+| Spec area | Status | What actually exists |
+| :--- | :--- | :--- |
+| §1 Money invariants: exact GHS, prefunding, no release on timeout, idempotency | **Built** | `NUMERIC(20,4)` / `BigDecimal`; holds retained until a definitive decision; payload-bound idempotency. Tested. |
+| §1 Single fenced writer with synchronous replication | **Not started** | One PostgreSQL instance; no replication, fencing or failover. |
+| §2 Service layout (`services/`, `packages/`, `infra/`, `tests/chaos`, `tests/load`) | **Replaced / not started** | One modular-monolith deployable. No Terraform, Kubernetes, load or chaos suites. |
+| §3 Latency budgets, 500/2,500 TPS, RPO 0, RTO < 5 min | **Not measured** | No load test exists. A 60 s concurrency soak ran at about 20 payments/s, including test-harness signing; that is not a capacity figure. |
+| §4 `pacs.008` clearing state machine | **Built (development)** | Reserve, receiver accept/reject, pending inquiry, late finality. |
+| §5 Hash-chained double-entry ledger | **Built** | Append-only journal, hash chain, independent reconciliation. |
+| §6 Participant gateway | **Partial** | Per-participant HTTPS gateway: client certificates, rate limit, circuit breaker, signed responses. Loopback-only, development-only. Internal hybrid ML-DSA-65 + ECDSA header encoding, not JWS. Paths differ from the table in §6 (`/v1/messages`, …). |
+| §6 Alias directory (`/v1/alias/*`) | **Not started** | Only a participant directory lookup (`ipn.directory`). |
+| §6 Fraud marks (`/v1/fraud/marks`) | **Not started** | Rule-based customer alerts and a mandatory sender-review gate exist (V031–V033). |
+| §7 Automated quarantine / fraud hub | **Partial** | Trusted security monitor with scoped automatic pause; bounded graph risk rules; dual-control recovery. No 30-day velocity baseline, no measured 120 ms scoring. |
+| Request to Pay (`pain.013` / `pain.014`) | **Partial** | Clearing-side linkage of RTP to credits; no merchant KYB. |
+| Case manager / disputes | **Partial** | Non-financial `camt.056` / `camt.029` case intake only. |
+| GhIPSS bridge | **Not started** | — |
+| HSM | **Partial** | PKCS#11 adapter for response signing only; not validated on hardware. Participant and authority keys are software keys. |
+| Funds authority (not in the original spec) | **Built** | No single compromised component (clearing runtime, a bank gateway) can move funds without the debited bank's signature; independent authorizer (V034–V036). |
+| Act 987, BoG directives, PFMI compliance | **Not assessed** | No regulatory engagement or certification. |
+| §10 Phase 1 definition of done | **Not met** | — |
+
+Update this table in the same pull request that changes what is built.
 
 ---
 
@@ -27,7 +54,9 @@ Any human or AI engineer contributing to this repository **MUST** enforce these 
 
 ---
 
-## 2. Repository & Service Structure
+## 2. Repository & Service Structure (target — not built)
+
+The tree below is the original target. The code is organised as a modular monolith instead; see [Architecture](ARCHITECTURE.md).
 
 ```text
 elepay-ipn/
@@ -60,7 +89,7 @@ elepay-ipn/
 
 ---
 
-## 3. Performance & Latency Budgets
+## 3. Performance & Latency Budgets (targets — not measured)
 
 Release targets are `<5s` end-to-end at p95, a `3,000 ms` payee-response deadline, and `RPO = 0` for acknowledged settlement commits. Measure the stage budgets under representative load. The response deadline does not determine whether a transfer settled:
 
