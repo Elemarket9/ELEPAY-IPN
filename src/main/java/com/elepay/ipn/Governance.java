@@ -18,6 +18,13 @@ public final class Governance {
             try(var r=p.executeQuery()){if(!r.next())throw new SQLException("pause missing result");return r.getLong(1);}
         }
     }
+    /** Irreversible credential revocation; emergency authority only. Commit monetary pause separately first. */
+    public static int revokeParticipantCredentials(Connection c,String scope,String reason)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_revoke_participant_credentials(?,?)")){
+            p.setString(1,scope);p.setString(2,reason);
+            try(var r=p.executeQuery()){if(!r.next())throw new SQLException("revocation missing result");return r.getInt(1);}
+        }
+    }
     public static Proposal resume(Connection c,UUID id,String scope,String reason)throws SQLException{
         return propose(c,id,"RESUME",scope,null,null,null,null,reason);
     }

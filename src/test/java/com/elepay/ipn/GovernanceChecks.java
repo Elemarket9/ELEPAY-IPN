@@ -26,7 +26,14 @@ public final class GovernanceChecks {
             UUID pending=UUID.randomUUID();ledger.reserve("BANK-A","BANK-B",pending,"1.00");
             expect("42501",()->Governance.pause(app,"*","forbidden"));
             expect("42501",()->Governance.pause(maker,"*","forbidden"));
-            Governance.pause(emergency,"BANK-A","participant incident");
+            // An unrelated in-flight B/C transaction must not delay a scoped A pause.
+            try(var active=runtime.getConnection();var pool=Executors.newVirtualThreadPerTaskExecutor()){
+                active.setAutoCommit(false);
+                try(var s=active.createStatement()){s.execute("SELECT gov_assert_open('BANK-B','BANK-C')");}
+                var pause=pool.submit(()->Governance.pause(emergency,"BANK-A","participant incident"));
+                pause.get(3,TimeUnit.SECONDS);
+                active.commit();
+            }
             expect("P1401",()->ledger.reserve("BANK-A","BANK-B",UUID.randomUUID(),"1.00"));
             expect("P1401",()->ledger.reserve("BANK-B","BANK-A",UUID.randomUUID(),"1.00"));
             expect("P1401",()->ledger.decide("BANK-B",pending,JdbcClearingStore.Decision.ACCEPT));
@@ -65,9 +72,21 @@ public final class GovernanceChecks {
             Governance.approve(checker,all.id(),Governance.review(checker,all.id()).digest());
             expect("42501",()->{try(var s=app.createStatement()){s.executeUpdate("UPDATE governance_controls SET paused=false");}});
             expect("42501",()->{try(var s=maker.createStatement()){s.executeUpdate("DELETE FROM governance_audit");}});
+            expect("42501",()->Governance.revokeParticipantCredentials(app,"BANK-C","forbidden"));
+            expect("42501",()->Governance.revokeParticipantCredentials(maker,"BANK-C","forbidden"));
+            Governance.pause(emergency,"BANK-C","credential incident");
+            check(Governance.revokeParticipantCredentials(emergency,"BANK-C","compromised credentials")>=2,"credential incident revokes keys and certificates");
+            check(Governance.revokeParticipantCredentials(emergency,"BANK-C","repeat incident")==0,"irreversible repeat safe");
+            try(var c=owner.getConnection();var s=c.createStatement();var r=s.executeQuery("""
+                SELECT NOT EXISTS(SELECT 1 FROM participant_signing_keys WHERE participant='BANK-C' AND revoked_at IS NULL)
+                AND NOT EXISTS(SELECT 1 FROM participant_certificates WHERE participant='BANK-C' AND revoked_at IS NULL)
+                AND EXISTS(SELECT 1 FROM participant_signing_keys WHERE participant='BANK-B' AND revoked_at IS NULL)
+                """)){r.next();check(r.getBoolean(1),"only target credentials revoked");}
+            UUID healthy=UUID.randomUUID();ledger.reserve("BANK-A","BANK-B",healthy,"1.00");
+            ledger.decide("BANK-B",healthy,JdbcClearingStore.Decision.REJECT);
             check(ledger.reconcile(),"governance leaves ledger reconciled");
         }
-        System.out.println("PASS: maker-checker exact action, stale revision, role separation, one-shot approval, participant/global freeze, retained holds, concurrent drain");
+        System.out.println("PASS: maker-checker exact action, stale revision, role separation, one-shot approval, participant/global freeze, retained holds, concurrent drain, scoped freeze isolation and credential revocation");
     }
     private Connection session(String role)throws SQLException{
         var c=owner.getConnection();
