@@ -28,7 +28,26 @@ public final class NativeDispatch {
             try(var r=p.executeQuery()){r.next();request=r.getObject(1,UUID.class);}
         }
         if(request==null)return false;
-        processor.process(actor,request);
+        try{processor.process(actor,request);}
+        catch(SQLException|RuntimeException failure){
+            // A message that keeps failing would otherwise be retried every lease forever and the bank would never get
+            // an answer. After dispatch_max_attempts it gets a final processing_failed result; nothing was reserved,
+            // because every failed attempt rolled back.
+            if(!exhausted(actor,request))throw failure;
+            try(var c=source.getConnection();var p=c.prepareStatement(
+                    "INSERT INTO iso_processing_results(participant,request_id,uetr,status,error_code) VALUES(?,?,NULL,NULL,'processing_failed') ON CONFLICT DO NOTHING")){
+                p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,request);p.executeUpdate();
+            }
+            System.err.println("Dispatch gave up on "+actor+" request "+request+" after the maximum attempts: "
+                +(failure instanceof SQLException s?s.getSQLState():failure.getClass().getSimpleName()));
+        }
         return true;
+    }
+    private boolean exhausted(String actor,UUID request)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement(
+                "SELECT native_dispatch_exhausted(?,?)")){
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,request);
+            try(var r=p.executeQuery()){return r.next()&&r.getBoolean(1);}
+        }
     }
 }

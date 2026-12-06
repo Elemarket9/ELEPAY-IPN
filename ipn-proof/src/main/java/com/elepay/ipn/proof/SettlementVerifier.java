@@ -98,6 +98,20 @@ public final class SettlementVerifier {
                     return "acceptance does not accept this instruction";
                 return null;
             }
+            if("pacs.004".equals(i.operation())){
+                // A return: the returning bank's signed pacs.004 names the receiver and amount; the receiver's signed
+                // pacs.002 ACSP accepts exactly that return (its message ID and return ID). IPN chooses the return's
+                // transfer ID, so it is not part of either signature; the witness checks each return backs one entry.
+                if(!(envelope.verify(i.operation(),p.sender(),iAt,i.body()) instanceof IsoProfile.PaymentReturn r))return "instruction is not a payment return";
+                if(!r.receiver().equals(p.receiver()))return "sender's signed return names "+r.receiver()+" as receiver, not "+p.receiver();
+                if(r.amount().compareTo(p.amount())!=0)return "sender's signed return is for "+r.amount().toPlainString()+", not "+p.amount().toPlainString();
+                if(!"pacs.002".equals(a.operation())||!(envelope.verify(a.operation(),p.receiver(),aAt,a.body()) instanceof IsoProfile.Status s))
+                    return "acceptance is not a payment status report";
+                var o=s.original();
+                if(!"ACSP".equals(s.code())||!IsoProfile.RETURN.equals(o.version())||!r.messageId().equals(o.messageId())||!r.returnId().equals(o.transactionId()))
+                    return "acceptance does not accept this return";
+                return null;
+            }
             return "unsupported instruction type "+i.operation();
         }catch(Exception e){return "instruction or acceptance unreadable";}
     }

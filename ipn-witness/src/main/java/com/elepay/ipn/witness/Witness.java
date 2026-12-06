@@ -51,6 +51,7 @@ public final class Witness {
     private final Map<String,BigDecimal> booked=new HashMap<>();
     private final Map<String,Alarm> standing=new HashMap<>();   // ledger-entry alarms persist once found
     private final Map<UUID,String> seenFundings=new LinkedHashMap<>();
+    private final Map<String,Long> instructionUse=new HashMap<>();   // signed instruction -> the one entry it backs
     private Map<String,Alarm> active=new LinkedHashMap<>();
     private List<UUID> fundingOrder=List.of();
 
@@ -142,6 +143,10 @@ public final class Witness {
         if(remembered!=null&&seq==remembered.sequence()&&!HexFormat.of().formatHex(hash).equals(remembered.head()))
             standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+seq+" differs from the witness log"));
         String why=proofProblem(r,transfer,debit,credit,amount,seq,prev,hash);
+        if(why==null){      // one signed instruction backs at most one ledger entry (returns carry no signed transfer ID)
+            Long earlier=instructionUse.putIfAbsent(debit+"|"+r.getObject("i_request",UUID.class),seq);
+            if(earlier!=null)why="its signed instruction already backs ledger entry "+earlier;
+        }
         if(why==null){
             booked.merge(debit,amount.negate(),BigDecimal::add);booked.merge(credit,amount,BigDecimal::add);
         }else{

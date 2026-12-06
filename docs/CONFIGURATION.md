@@ -91,6 +91,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `customer_flood_count_default` | 5 | 2–1000 | Incoming payments to one account in the window that raise a flood alert (receiving bank default). |
 | `customer_flood_window_seconds_default` | 60 | 10–600 | Flood detection window (receiving bank default). |
 | `customer_flood_amount_default` | 10000 GHS | 1–100000000 | Incoming total in the window that raises a flood alert (receiving bank default). |
+| `dispatch_max_attempts` | 20 | 1–1000 | Times the clearing worker takes a message before giving it a final `processing_failed` result (V046). |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
 
 To change one, as the database owner:
