@@ -92,6 +92,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
              catch(IllegalArgumentException|DateTimeParseException e){reply(x,400,"{\"error\":\"invalid_request\"}");}
              catch(SQLException e){
                 if("P1701".equals(e.getSQLState()))reply(x,429,"{\"error\":\"rate_limit\"}");
+                else if("P1704".equals(e.getSQLState()))reply(x,429,"{\"error\":\"name_enquiry_suspended\"}");
                 else if("P1702".equals(e.getSQLState()))reply(x,400,"{\"error\":\"lookup_unavailable\"}");
                 else{failed();reply(x,503,"{\"error\":\"temporarily_unavailable\"}");}
              }catch(java.security.GeneralSecurityException e){reply(x,503,"{\"error\":\"signature_unavailable\"}");}

@@ -28,12 +28,16 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_GATEWAY_WORKERS` | 4 | 1–32 | Worker threads per participant gateway; also its connection pool size. The bank's gateway login limit must be at least this. |
 | `IPN_GATEWAY_QUEUE` | 32 | 1–256 | Requests a participant gateway queues while all workers are busy; beyond this it refuses. |
 | `IPN_GATEWAY_REQUESTS_PER_SECOND` | 200 | 1–10000 | Requests per second a participant gateway accepts before answering 429. |
+| `IPN_GATEWAY_WAIT_MAX_SECONDS` | 20 | 0–25 | Longest a gateway holds a /v1/cop/pending or /v1/cop/status call open waiting for news (the caller asks for up to this). 0 turns waiting off. |
+| `IPN_GATEWAY_WAITERS` | 2 | 0–31 | Calls one participant gateway may hold open waiting at once. Must be below GATEWAY_WORKERS so waiting never starves other requests; beyond it, calls answer at once. |
+| `IPN_NOTIFY_RECHECK_MS` | 1000 | 50–5000 | Milliseconds a waiting call or idle worker re-checks the database if no notification arrives. Must stay below DB_SOCKET_TIMEOUT_SECONDS. |
+| `IPN_NOTIFY_RECONNECT_MS` | 2000 | 100–60000 | Milliseconds before a notification listener reconnects after losing its database connection. |
 | `IPN_CIRCUIT_FAILURES` | 3 | 1–100 | Consecutive database failures that open a gateway's or ingress listener's circuit breaker. |
 | `IPN_CIRCUIT_OPEN_MS` | 5000 | 100–600000 | Milliseconds an open circuit breaker refuses work before trying again. |
 | `IPN_INGRESS_READ_TIMEOUT_MS` | 3000 | 100–60000 | Milliseconds the development ingress listener waits for each read. |
 | `IPN_INGRESS_CONNECTION_DEADLINE_MS` | 5000 | 500–60000 | Milliseconds the development ingress listener allows for a whole connection. |
 | `IPN_AUTHORITY_POLL_MS` | 250 | 10–60000 | Milliseconds the independent authority sleeps between polls when idle. |
-| `IPN_CLEARING_POLL_MS` | 250 | 10–60000 | Milliseconds between clearing worker passes over a participant's queues. |
+| `IPN_CLEARING_POLL_MS` | 250 | 10–60000 | Longest a clearing worker waits between passes over a participant's queues; name enquiry traffic wakes it at once. |
 | `IPN_CLEARING_PAYMENT_BATCH` | 32 | 1–1000 | Payment messages a clearing worker processes per pass. |
 | `IPN_CLEARING_REVIEW_BATCH` | 16 | 1–1000 | Customer review messages a clearing worker processes per pass. |
 | `IPN_CLEARING_COP_BATCH` | 16 | 1–1000 | Confirmation-of-payee messages a clearing worker processes per pass. |
@@ -59,6 +63,10 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `name_enquiry_per_minute_default` | 20 | 1–1000 | Name enquiries one institution may send per minute without its own row in `native_request_limits`. |
 | `request_per_second_default` | 200 | 1–10000 | Signed requests one institution may send per second without its own row in `native_request_limits`. |
 | `name_confirmation_window_seconds` | 600 | 60–86400 | How long a confirmed account name may back a payment to that account. |
+| `name_enquiry_harvest_window_seconds` | 3600 | 300–86400 | Look-back window for spotting name harvesting (V042). |
+| `name_enquiry_harvest_not_found` | 15 | 3–100000 | NOT_FOUND answers in the window at which a sending institution is suspected of guessing account numbers. |
+| `name_enquiry_harvest_ratio_percent` | 40 | 1–100 | Share of NOT_FOUND among its answers in the window that must also be reached. |
+| `name_enquiry_block_seconds` | 900 | 60–86400 | How long a suspected harvester may not send name enquiries. Lift early: `UPDATE name_enquiry_suspensions SET lifted_at=now(), lifted_by=session_user WHERE participant='X' AND lifted_at IS NULL`. |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
 
 To change one, as the database owner:

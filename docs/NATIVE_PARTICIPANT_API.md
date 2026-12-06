@@ -31,9 +31,9 @@ The destination participant resolves its own accounts. IPN does not maintain a c
 | POST path | Signed operation | Body (ASCII) |
 |---|---|---|
 | /v1/cop/request | ipn.cop.request | destination participant ID, pipe, account identifier |
-| /v1/cop/pending | ipn.cop.pending | 0 |
+| /v1/cop/pending | ipn.cop.pending | seconds to wait for a lookup (0 answers at once; capped by IPN_GATEWAY_WAIT_MAX_SECONDS) |
 | /v1/cop/answer | ipn.cop.answer | lookup UUID, pipe, FOUND, pipe, base64 UTF-8 name; or UUID, pipe, NOT_FOUND, pipe, hyphen. Name only: no account status or other detail (V041). |
-| /v1/cop/status | ipn.cop.status | original request UUID |
+| /v1/cop/status | ipn.cop.status | original request UUID, optionally pipe and seconds to wait for the answer |
 | /v1/liquidity | ipn.liquidity | 0 |
 
 The lookup and its replay claim are atomic. Only the destination participant sees the pending request, and only the requester can read the answer; the answer expires five minutes after creation. A conflicting answer is rejected, not overwritten. Pending polling returns at most twenty oldest unanswered requests. Account data is retained in the private development database and immutable inbox; production encryption, retention, minimisation, anti-enumeration rules and customer consent are release blockers.
@@ -69,8 +69,12 @@ The flow behind "enter the receiver's account number, choose the receiving bank 
 
 1. The sending bank's app shows the list from `/v1/participants`.
 2. The customer enters the account number and picks the institution. The sending bank calls `/v1/cop/request` with `INSTITUTION|ACCOUNT`.
-3. The receiving institution's core banking polls `/v1/cop/pending`, looks the account up in its own records and answers `/v1/cop/answer`. IPN keeps no copy of account records.
-4. The sending bank polls `/v1/cop/status` and shows the customer the result: `{"outcome","name","recipient","institution","institutionType","answeredAt"}`. Measured on the live multi-process check: about 0.45–1.1 s from request to name, warm.
+3. The receiving institution's core banking keeps a long poll open on `/v1/cop/pending` (body: seconds to wait), looks the account up in its own records and answers `/v1/cop/answer`. IPN keeps no copy of account records.
+4. The sending bank calls `/v1/cop/status` and shows the customer the result: `{"outcome","name","recipient","institution","institutionType","answeredAt"}`. With waits (`UUID|8`) the answer is pushed. Measured on the live multi-process check: about 0.23–0.25 s from request to name, warm.
+
+**Push (V042).** Each gateway and clearing worker listens on a private, random PostgreSQL notification channel that only database functions can name. A new lookup wakes the receiving bank's waiting `/v1/cop/pending` call; an answer wakes the sending bank's waiting `/v1/cop/status` call; both requests wake the clearing worker that verifies their signatures. A lost notification only costs latency: waiters re-check every `IPN_NOTIFY_RECHECK_MS`. At most `IPN_GATEWAY_WAITERS` calls per gateway wait at once (below `IPN_GATEWAY_WORKERS`), so waiting never starves payments; the gateway login needs one extra connection for its listener.
+
+**Anti-harvesting (V042).** Someone guessing account numbers gets mostly NOT_FOUND. When a sending institution reaches both `name_enquiry_harvest_not_found` NOT_FOUND answers and `name_enquiry_harvest_ratio_percent` of its answers within `name_enquiry_harvest_window_seconds`, its name enquiries are refused for `name_enquiry_block_seconds` (HTTP 429 `name_enquiry_suspended`), and a `NAME_HARVESTING` event is written to its tamper-evident security stream and audit feed. Its payments and other institutions are unaffected.
 
 Only the registered account name is returned. Account status, phone numbers, addresses, ID numbers and balances are never returned: account status is between the customer and their own bank (V041) (Data Protection Act 2012, Act 843: data minimisation). The receiving institution vouches for the name; the answer is immutable.
 

@@ -161,6 +161,8 @@ public final class LiveSystemCheck {
         if(!body.contains("payee_name_not_confirmed"))throw new IllegalStateException("unconfirmed payee was not refused: "+body);
         System.out.println("   pacs.008 to "+B+" ACCT999 without a name enquiry refused before any funds moved: "+body);
     }
+    /** Seconds each core-banking call may wait for a push; below the 10 s HTTP client timeout. */
+    static final String WAIT="8";
     /** Customer at bank A enters an account number at bank B; B's core banking answers; A shows the registered name. */
     static void nameEnquiry(Path dir,HttpClient clientA,HttpClient clientB)throws Exception{
         long t0=System.nanoTime();
@@ -172,8 +174,8 @@ public final class LiveSystemCheck {
         var ask=send(dir,clientA,portA,"/v1/cop/request",A,"a","ipn.cop.request",(B+"|ACCT002").getBytes(StandardCharsets.US_ASCII));
         if(ask.reply().statusCode()>=300)throw new IllegalStateException("lookup refused: "+ask.reply().statusCode()+" "+ask.reply().body());
         String lookupId=null;
-        for(int i=0;i<200&&lookupId==null;i++){     // bank B's core banking polls for queries addressed to it
-            var pending=send(dir,clientB,portB,"/v1/cop/pending",B,"b","ipn.cop.pending","0".getBytes(StandardCharsets.US_ASCII));
+        for(int i=0;i<200&&lookupId==null;i++){     // bank B's core banking waits on a long poll; IPN pushes the lookup to it
+            var pending=send(dir,clientB,portB,"/v1/cop/pending",B,"b","ipn.cop.pending",WAIT.getBytes(StandardCharsets.US_ASCII));
             var m=java.util.regex.Pattern.compile("\"lookupId\":\"([0-9a-f-]{36})\",\"requester\":\""+A+"\",\"account\":\"ACCT002\"").matcher(pending.reply().body());
             if(m.find())lookupId=m.group(1);else Thread.sleep(POLL_MS);
         }
@@ -184,7 +186,7 @@ public final class LiveSystemCheck {
         if(answered.reply().statusCode()>=300)throw new IllegalStateException("answer refused: "+answered.reply().body());
         String body="";
         for(int i=0;i<200;i++){
-            body=send(dir,clientA,portA,"/v1/cop/status",A,"a","ipn.cop.status",ask.request().requestId().toString().getBytes(StandardCharsets.US_ASCII)).reply().body();
+            body=send(dir,clientA,portA,"/v1/cop/status",A,"a","ipn.cop.status",(ask.request().requestId()+"|"+WAIT).getBytes(StandardCharsets.US_ASCII)).reply().body();
             if(body.contains("\"FOUND\""))break;Thread.sleep(POLL_MS);
         }
         if(!body.contains("KOFI BOATENG")||body.contains("Status"))throw new IllegalStateException("name not returned: "+body);

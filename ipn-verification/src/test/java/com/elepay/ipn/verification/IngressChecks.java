@@ -43,6 +43,44 @@ public final class IngressChecks {
     private final PGSimpleDataSource owner=Database.dataSource("IPN_OWNER");
     private final PGSimpleDataSource runtime=Database.dataSource("IPN_DB");
     private record Signing(KeyPair pq,KeyPair ec) {}
+    /** Someone guessing account numbers gets mostly NOT_FOUND: their name enquiries are suspended and logged. */
+    private void harvesting(java.net.http.HttpClient client,java.net.http.HttpClient wrong,int portA,int portB,Signing a,Signing b,VerifiedCopDispatch cop)throws Exception{
+        execute("UPDATE ipn_settings SET value=3 WHERE key='name_enquiry_harvest_not_found'");
+        try{
+            for(int k=0;k<3;k++){
+                var guess=command("BANK-A",a,"ipn.cop.request","BANK-B|9900000"+k);
+                check(client.send(http(portA,"/v1/cop/request",guess),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"guess queued");
+                check(cop.runOnce("BANK-A"),"guess verified");
+                var miss=command("BANK-B",b,"ipn.cop.answer",lookupIdFor(guess.m().requestId())+"|NOT_FOUND|-");
+                check(wrong.send(http(portB,"/v1/cop/answer",miss),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"miss queued");
+                check(cop.runOnce("BANK-B"),"miss verified");
+            }
+            var next=command("BANK-A",a,"ipn.cop.request","BANK-B|99000099");
+            var refused=client.send(http(portA,"/v1/cop/request",next),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(refused.statusCode()==429&&refused.body().contains("name_enquiry_suspended"),"harvesting sender suspended: "+refused.statusCode()+" "+refused.body());
+            check(claimCount(next.m().requestId())==0,"suspended request not admitted");
+            check(count("SELECT count(*) FROM security_events WHERE participant='BANK-A' AND signal='NAME_HARVESTING'")==1L,"harvesting recorded in the security stream");
+            check(count("SELECT count(*) FROM name_enquiry_suspensions WHERE participant='BANK-A' AND lifted_at IS NULL AND until>clock_timestamp()")==1L,"one active suspension");
+            var payeeSide=command("BANK-B",b,"ipn.cop.request","BANK-A|ACCT1");
+            check(wrong.send(http(portB,"/v1/cop/request",payeeSide),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"other institutions unaffected");
+            check(cop.runOnce("BANK-B"),"other institution lookup verified");
+        }finally{
+            execute("UPDATE ipn_settings SET value=15 WHERE key='name_enquiry_harvest_not_found'");
+            execute("UPDATE name_enquiry_suspensions SET lifted_at=clock_timestamp(),lifted_by=session_user WHERE participant='BANK-A' AND lifted_at IS NULL");
+        }
+        System.out.println("PASS: name harvesting suspends the guessing institution's enquiries and is recorded; others unaffected");
+    }
+    private UUID lookupIdFor(UUID request)throws Exception{
+        try(var c=owner.getConnection();var p=c.prepareStatement("SELECT lookup_id FROM native_cop_queries WHERE request_id=?")){
+            p.setObject(1,request);try(var r=p.executeQuery()){check(r.next(),"lookup exists");return r.getObject(1,UUID.class);}
+        }
+    }
+    private static String channel(java.sql.Connection c,String actor)throws java.sql.SQLException{
+        try(var p=c.prepareStatement("SELECT gateway_notify_channel(?)")){p.setString(1,actor);try(var r=p.executeQuery()){r.next();return r.getString(1);}}
+    }
+    private static java.net.http.HttpResponse<String> send(java.net.http.HttpClient c,java.net.http.HttpRequest r){
+        try{return c.send(r,java.net.http.HttpResponse.BodyHandlers.ofString());}catch(Exception e){throw new IllegalStateException(e);}
+    }
     /** A customer credit must match a recent FOUND answer for that exact account from the receiving bank. */
     private void nameBinding()throws Exception{
         String row="INSERT INTO customer_payment_observations SELECT gen_random_uuid(),'BANK-A',?,sha256(secret||sha256(convert_to('BANK-A:LOCAL:PAYER','UTF8'))),"
@@ -228,8 +266,10 @@ public final class IngressChecks {
         catch(java.security.GeneralSecurityException expected){/* fail closed */}
         try{responseSigner.sign(command("BANK-B",b,"ipn.liquidity","0").m(),200,new byte[]{1});throw new AssertionError("foreign response signer");}
         catch(java.security.GeneralSecurityException expected){/* fail closed */}
-        try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(dbA),new NativeParticipantApi(dbA),responseSigner,0,2,8);
-            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(dbB),new NativeParticipantApi(dbB),responseSignerB,0,2,8);
+        try(var wakeA=new com.elepay.ipn.kernel.DatabaseWakeups("test-a",dbA,c->channel(c,"BANK-A"));
+            var wakeB=new com.elepay.ipn.kernel.DatabaseWakeups("test-b",dbB,c->channel(c,"BANK-B"));
+            var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(dbA),new NativeParticipantApi(dbA,wakeA,1),responseSigner,0,2,8);
+            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(dbB),new NativeParticipantApi(dbB,wakeB,1),responseSignerB,0,2,8);
             var client=java.net.http.HttpClient.newBuilder().sslContext(clientA).version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(java.time.Duration.ofSeconds(5)).build();
             var wrong=java.net.http.HttpClient.newBuilder().sslContext(clientB).version(java.net.http.HttpClient.Version.HTTP_1_1)
@@ -292,6 +332,33 @@ public final class IngressChecks {
             var withStatus=command("BANK-B",b,"ipn.cop.answer",lookupId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Synthetic Customer".getBytes(StandardCharsets.UTF_8))+"|ACTIVE");
             check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",withStatus),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"answers carry the name only, no account status");
             nameBinding();
+            // Push: bank B's core waits on /v1/cop/pending; the lookup reaches it as soon as clearing creates it.
+            var waitPending=command("BANK-B",b,"ipn.cop.pending","10");
+            var pendingCall=java.util.concurrent.CompletableFuture.supplyAsync(()->send(wrong,http(gatewayB.port(),"/v1/cop/pending",waitPending)));
+            Thread.sleep(300);
+            check(!pendingCall.isDone(),"empty pending call waits for a push");
+            var pushed=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567893");
+            check(client.send(http(gateway.port(),"/v1/cop/request",pushed),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"pushed lookup queued");
+            long pushStart=System.nanoTime();
+            check(cop.runOnce("BANK-A"),"pushed lookup verified");
+            var woke=pendingCall.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            long pushMs=(System.nanoTime()-pushStart)/1_000_000;
+            check(woke.statusCode()==200&&woke.body().contains("1234567893")&&pushMs<2000,"lookup pushed to the waiting receiver in "+pushMs+" ms: "+woke.body());
+            verifyReply(outboundB,waitPending,woke);
+            // Push the other way: bank A waits on /v1/cop/status; B's answer wakes it.
+            UUID pushedId=lookupIdFor(pushed.m().requestId());
+            var waitStatus=command("BANK-A",a,"ipn.cop.status",pushed.m().requestId()+"|10");
+            var statusCall=java.util.concurrent.CompletableFuture.supplyAsync(()->send(client,http(gateway.port(),"/v1/cop/status",waitStatus)));
+            Thread.sleep(300);
+            check(!statusCall.isDone(),"unanswered status call waits for a push");
+            var pushedAnswer=command("BANK-B",b,"ipn.cop.answer",pushedId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Pushed Customer".getBytes(StandardCharsets.UTF_8)));
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",pushedAnswer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"pushed answer queued");
+            pushStart=System.nanoTime();
+            check(cop.runOnce("BANK-B"),"pushed answer verified");
+            var answered=statusCall.get(5,java.util.concurrent.TimeUnit.SECONDS);
+            pushMs=(System.nanoTime()-pushStart)/1_000_000;
+            check(answered.statusCode()==200&&answered.body().contains("Pushed Customer")&&pushMs<2000,"name pushed to the waiting sender in "+pushMs+" ms");
+            System.out.println("PASS: name enquiry pushed both ways to waiting gateway calls (private notification channels)");
             // Simulate a compromised gateway SQL login submitting forged signature evidence.
             UUID forged=UUID.randomUUID();String cert;
             try(var c=owner.getConnection();var st=c.createStatement();var rows=st.executeQuery("SELECT fingerprint FROM participant_certificates WHERE participant='BANK-A' AND revoked_at IS NULL ORDER BY valid_from DESC LIMIT 1")){
@@ -313,6 +380,7 @@ public final class IngressChecks {
                 check(client.send(http(gateway.port(),"/v1/cop/request",denied),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==429,"database payee rate limit");
                 check(claimCount(denied.m().requestId())==0,"quota denial rolls back replay claim");
             }finally{execute("DELETE FROM native_request_limits WHERE participant='BANK-A'");}
+            harvesting(client,wrong,gateway.port(),gatewayB.port(),a,b,cop);
             var liq=command("BANK-A",a,"ipn.liquidity","0");
             var balances=client.send(http(gateway.port(),"/v1/liquidity",liq),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(balances.statusCode()==200&&balances.body().contains("reserved"),"own liquidity view");
@@ -466,6 +534,9 @@ public final class IngressChecks {
     private long claimCount(UUID id)throws Exception{return query("SELECT count(*) FROM authenticated_requests WHERE request_id=?",id);}
     private long query(String sql,UUID id)throws Exception{
         try(var c=owner.getConnection();var p=c.prepareStatement(sql)){p.setObject(1,id);try(var r=p.executeQuery()){r.next();return r.getLong(1);}}
+    }
+    private long count(String sql)throws Exception{
+        try(var c=owner.getConnection();var st=c.createStatement();var r=st.executeQuery(sql)){r.next();return r.getLong(1);}
     }
     private void execute(String sql)throws Exception{try(var c=owner.getConnection();var s=c.createStatement()){s.execute(sql);}}
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}

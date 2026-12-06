@@ -40,7 +40,7 @@ public final class SecurityAuditExport {
                         long n=r.getLong("sequence");UUID id=r.getObject("request_id",UUID.class);
                         String signal=r.getString("signal"),stamp=r.getString("stamp");
                         Instant.parse(stamp);
-                        if(!List.of("DIGEST_MISMATCH","SIGNATURE_INVALID","CREDENTIAL_INVALID","MESSAGE_REJECTED","IDENTITY_CONFLICT").contains(signal)
+                        if(!List.of("DIGEST_MISMATCH","SIGNATURE_INVALID","CREDENTIAL_INVALID","MESSAGE_REJECTED","IDENTITY_CONFLICT","NAME_HARVESTING").contains(signal)
                             ||n!=++seq||n>head||!MessageDigest.isEqual(prev,r.getBytes("previous_hash")))
                             throw new GeneralSecurityException("audit sequence or anchor mismatch");
                         var digest=MessageDigest.getInstance("SHA-256");digest.update(prev);

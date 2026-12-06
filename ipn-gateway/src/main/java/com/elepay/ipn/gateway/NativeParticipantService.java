@@ -24,11 +24,18 @@ public final class NativeParticipantService {
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
-        var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS));GatewayIsolation.check(db,actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS));
+        var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS));GatewayIsolation.check(db,actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS)+1);
+        int workers=Settings.getInt(Settings.Key.GATEWAY_WORKERS),waiting=Settings.getInt(Settings.Key.GATEWAY_WAITERS);
+        if(waiting>=workers)throw new IllegalStateException("IPN_GATEWAY_WAITERS must be below IPN_GATEWAY_WORKERS");
+        // One extra dedicated connection listens for this participant's pushes; size the login limit for it.
+        var wakeups=new com.elepay.ipn.kernel.DatabaseWakeups("gateway-"+actor,Database.dataSource("IPN_GATEWAY_DB"),c->{
+            try(var p=c.prepareStatement("SELECT gateway_notify_channel(?)")){p.setString(1,actor);
+                try(var r=p.executeQuery()){r.next();return r.getString(1);}}
+        });
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db),signer(db,actor),port,Settings.getInt(Settings.Key.GATEWAY_WORKERS),Settings.getInt(Settings.Key.GATEWAY_QUEUE))){
+                new NativeParticipantApi(db,wakeups,waiting),signer(db,actor),port,Settings.getInt(Settings.Key.GATEWAY_WORKERS),Settings.getInt(Settings.Key.GATEWAY_QUEUE))){
             System.out.println("Native isolated gateway "+actor+" listening on loopback port "+gate.port());
             stop.await();
         }

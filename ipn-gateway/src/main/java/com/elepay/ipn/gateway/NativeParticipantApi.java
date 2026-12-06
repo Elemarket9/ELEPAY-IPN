@@ -1,5 +1,7 @@
 package com.elepay.ipn.gateway;
 
+import com.elepay.ipn.kernel.Settings;
+
 import com.elepay.ipn.kernel.HybridVerifier;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 
@@ -16,8 +18,35 @@ public final class NativeParticipantApi {
     private static final Set<String> NATIVE=ParticipantProtocol.NATIVE;
     private final DataSource source;
     public record Reply(int status,String json){}
-    public NativeParticipantApi(DataSource source){
-        this.source=Objects.requireNonNull(source);
+    private static final String NO_LOOKUPS="{\"lookups\":[]}";
+    private final com.elepay.ipn.kernel.DatabaseWakeups wakeups;
+    private final java.util.concurrent.Semaphore waiters;
+    /** Answers every call at once (no waiting). */
+    public NativeParticipantApi(DataSource source){this(source,null,0);}
+    /** Lets up to {@code maxWaiters} cop pending/status calls wait for a push from the database (V042). */
+    public NativeParticipantApi(DataSource source,com.elepay.ipn.kernel.DatabaseWakeups wakeups,int maxWaiters){
+        this.source=Objects.requireNonNull(source);this.wakeups=wakeups;this.waiters=new java.util.concurrent.Semaphore(Math.max(0,maxWaiters));
+    }
+    @FunctionalInterface private interface Query{Reply run()throws SQLException;}
+    /** Long poll: re-runs {@code query} when the database pushes a wake-up for this participant (or after
+     * NOTIFY_RECHECK_MS), until it is {@code ready} or the requested wait, capped by settings, runs out. */
+    private Reply waitFor(int seconds,Query query,java.util.function.Predicate<Reply> ready)throws SQLException{
+        long seen=wakeups==null?0:wakeups.generation();
+        Reply reply=query.run();
+        int limit=Math.min(seconds,Settings.getInt(Settings.Key.GATEWAY_WAIT_MAX_SECONDS));
+        if(ready.test(reply)||limit<=0||wakeups==null||!waiters.tryAcquire())return reply;
+        try{
+            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(limit);
+            while(true){
+                long left=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
+                if(left<=0)return reply;
+                wakeups.awaitAfter(seen,Math.min(left,Settings.get(Settings.Key.NOTIFY_RECHECK_MS)));
+                seen=wakeups.generation();
+                reply=query.run();
+                if(ready.test(reply))return reply;
+            }
+        }catch(InterruptedException e){Thread.currentThread().interrupt();return reply;}
+        finally{waiters.release();}
     }
     static boolean matches(String path,String op){
         return switch(path){
@@ -52,9 +81,12 @@ public final class NativeParticipantApi {
             case "ipn.directory" -> directory(actor,value);
             case "ipn.directory.list" -> participantList(actor);
             case "ipn.cop.request" -> copStatus(actor,message.requestId());
-            case "ipn.cop.pending" -> copPending(actor);
+            case "ipn.cop.pending" -> waitFor(Integer.parseInt(value),()->copPending(actor),r->!r.json().equals(NO_LOOKUPS));
             case "ipn.cop.answer" -> copStatus(actor,message.requestId());
-            case "ipn.cop.status" -> copStatus(actor,UUID.fromString(value));
+            case "ipn.cop.status" -> {
+                String[] parts=value.split("\\|",-1);UUID request=UUID.fromString(parts[0]);
+                yield waitFor(parts.length==2?Integer.parseInt(parts[1]):0,()->copStatus(actor,request),r->r.status()!=202);
+            }
             case "ipn.liquidity" -> liquidity(actor);
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
             case "ipn.settlement.proof" -> settlementProof(actor,UUID.fromString(value));
