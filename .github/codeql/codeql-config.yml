@@ -1,0 +1,10 @@
+name: ELEPAY IPN CodeQL
+queries:
+  - uses: security-extended
+query-filters:
+  # java/weak-cryptographic-algorithm flags every algorithm name it does not know, including ML-DSA-65
+  # (NIST FIPS 204), which IPN uses on purpose. It is replaced by an explicit allowlist enforced in CI:
+  # ConfigurationChecks fails on any algorithm outside ML-DSA-65, ECDSA P-256 with SHA-256, SHA-256 and TLS 1.3,
+  # and on any known-weak algorithm name anywhere in main sources.
+  - exclude:
+      id: java/weak-cryptographic-algorithm
