@@ -108,6 +108,10 @@ public final class IngressChecks {
     }
     private void isolationChecks(PGSimpleDataSource dbA,PGSimpleDataSource dbB)throws Exception{
         GatewayIsolation.check(dbA,"BANK-A");GatewayIsolation.check(dbB,"BANK-B");
+        // V036: a login with fewer connections than the gateway's workers is refused at startup.
+        GatewayIsolation.check(dbA,"BANK-A",6);
+        try{GatewayIsolation.check(dbA,"BANK-A",7);throw new AssertionError("undersized gateway login boot");}
+        catch(IllegalStateException expected){/* refused */}
         try{GatewayIsolation.check(dbA,"BANK-B");throw new AssertionError("foreign gateway boot");}
         catch(IllegalStateException expected){/* fail closed */}
         try{GatewayIsolation.check(runtime,"BANK-A");throw new AssertionError("core gateway boot");}

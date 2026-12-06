@@ -33,9 +33,31 @@ public final class FundsAuthorityChecks {
         compromisedRuntimeCannotWriteMoney();
         compromisedRuntimeCannotRedirectOrInflate();
         compromisedGatewayCannotMoveMoney();
+        expiredInstructionIsDistinct();
         unsignedTerminalDecisionDenied();
         check(ledger.reconcile(),"reconciliation after attacks");
         System.out.println("PASS: funds authority: runtime and gateway compromise each refused, signed transfers settle");
+    }
+
+    /** V036: a stale signed instruction is still refused, but as instruction_expired, not as unauthorized. */
+    private void expiredInstructionIsDistinct()throws Exception{
+        BigDecimal a0=available(A);
+        UUID id=UUID.randomUUID();
+        check(signer.authorize(A,B,id,"2.00"),"signed A->B 2.00");
+        UUID source=mandateFor(A,id);
+        // Simulate a three-minute authority/dispatch backlog. Disposable test database, owner only.
+        try(var c=owner.getConnection();var st=c.createStatement()){
+            st.execute("ALTER TABLE debit_mandates DISABLE TRIGGER debit_mandates_immutable");
+            try(var p=c.prepareStatement("UPDATE debit_mandates SET created_at=created_at-interval '3 minutes' WHERE participant=? AND request_id=?")){
+                p.setString(1,A);p.setObject(2,source);check(p.executeUpdate()==1,"mandate backdated");
+            }finally{st.execute("ALTER TABLE debit_mandates ENABLE TRIGGER debit_mandates_immutable");}
+        }
+        expectCode("instruction_expired",()->ledger.reserve(A,B,id,"2.00"));
+        check(available(A).equals(a0),"expired instruction moves nothing");
+        // A fresh signed instruction for the same payment then succeeds.
+        check(signer.authorize(A,B,id,"2.00"),"resubmitted");
+        ledger.reserve(A,B,id,"2.00");
+        System.out.println("PASS: expired signed instruction refused as instruction_expired; resubmission succeeds");
     }
 
     private void signedTransferWorks()throws Exception{
