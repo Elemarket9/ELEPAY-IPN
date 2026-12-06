@@ -135,9 +135,48 @@ public final class IsoChecks {
         error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,finalCase.cancellationId(),"10.25",B,A,"RJCR"))),"recall_already_resolved");
         try{reports.report(B,resolved);throw new AssertionError("resolution rendered as payment status");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         accountReports();
+        customerControls(a,b);
         queuedSecurity(a,b);
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void customerControls(Keys a,Keys b)throws Exception{
+        execute("INSERT INTO customer_risk_policy VALUES('BANK-A',20,10,24,5,60,10000),('BANK-B',5000,1000,24,2,600,25)");
+        try{
+            var p=payment();
+            String digital=credit(p,"25.00").replace("TEST2","REVIEW-NEW");
+            expect(processor.process(A,admit(a,"pacs.008",p.at(),digital)),"PDNG");
+            check(count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND recipient='BANK-A' AND reason IN ('LARGE_PAYMENT','NEW_PAYEE_LARGE_PAYMENT')",p.id())==2,"large new payee alerts");
+            expect(processor.process(A,admit(a,"pacs.008",p.at(),digital)),"PDNG");
+            check(count("SELECT count(*) FROM customer_payment_observations WHERE transfer=?",p.id())==1,"idempotent observation");
+            expect(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"RJCT");
+            var repeated=payment();
+            String repeat=credit(repeated,"1.00").replace("TEST2","REVIEW-NEW").replace("TEST1","OTHER-PAYER");
+            expect(processor.process(A,admit(a,"pacs.008",repeated.at(),repeat)),"PDNG");
+            check(count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND reason='PAYEE_FLOOD_COUNT'",repeated.id())==2,"same payee across different payer accounts");
+            expect(processor.process(B,admit(b,"pacs.002",repeated.at(),status(repeated,B,"RJCT","AC01"))),"RJCT");
+            var api=new NativeParticipantApi(runtime);
+            check(nativeRead(api,A,"ipn.customer.alerts","0").json().contains("NEW_PAYEE_LARGE_PAYMENT"),"sender alert feed");
+            check(!nativeRead(api,C,"ipn.customer.alerts","0").json().contains(p.id().toString()),"unrelated bank no alert");
+            var invalid=payment();
+            String noProof=credit(invalid,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",null,null));
+            error(processor.process(A,admit(a,"pacs.008",invalid.at(),noProof)),"customer_security_invalid");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",invalid.id())==0,"missing branch identity no reservation");
+            var stale=payment();UUID staleRef=UUID.randomUUID();
+            String staleXml=credit(stale,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",staleRef,stale.at().minusSeconds(301)));
+            error(processor.process(A,admit(a,"pacs.008",stale.at(),staleXml)),"customer_security_invalid");
+            var branch=payment();UUID proof=UUID.randomUUID();
+            String branchXml=credit(branch,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",proof,branch.at()));
+            expect(processor.process(A,admit(a,"pacs.008",branch.at(),branchXml)),"PDNG");
+            check(count("SELECT count(*) FROM customer_payment_observations WHERE transfer=? AND channel='BRANCH' AND verification_ref IS NOT NULL",branch.id())==1,"branch evidence bound");
+            expect(processor.process(B,admit(b,"pacs.002",branch.at(),status(branch,B,"RJCT","AC01"))),"RJCT");
+            var reused=payment();
+            String reusedXml=credit(reused,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",proof,reused.at()));
+            error(processor.process(A,admit(a,"pacs.008",reused.at(),reusedXml)),"branch_identity_verification_required");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",reused.id())==0,"verification replay no reserve");
+            check(ledger.reconcile(),"customer controls zero drift");
+        }finally{execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");}
+        System.out.println("PASS: large and new payee alerts, account-level flood, idempotency, mandatory fresh branch attestation, replay rejection, scoped alerts and zero drift");
     }
     private void queuedSecurity(Keys a,Keys b)throws Exception{
         var p=payment();
