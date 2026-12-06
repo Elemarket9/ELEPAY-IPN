@@ -138,7 +138,7 @@ Goal: the database owner can no longer create liquidity unnoticed (assessment fi
 | Delete a verified funding instruction | Witness: `HISTORY_REWRITTEN` |
 | Edit the witness's own log | Witness refuses to start |
 
-**Residual.** Owner plus settlement agent key can still create money (two independent breaches). Between the owner's edit and the pause (one poll, 0.5–1 s), a colluding bank could send payments; the witness flags them and the pause stops more. Returns (`pacs.004`) are not yet verifiable by the witness and would be flagged as `UNSIGNED_SETTLEMENT`. Receivers cannot yet check that their credit is inside a witness-verified chain; that is the next step.
+**Residual.** Owner plus settlement agent key can still create money (two independent breaches). Between the owner's edit and the pause (one poll, 0.5–1 s), a colluding bank could send payments; the witness flags them and the pause stops more. Receivers cannot yet check that their credit is inside a witness-verified chain; that is the next step.
 
 ## V045 Ghana Card branch payments
 Goal: a branch payment's Ghana Card check cannot be faked by the bank, by anyone holding the bank's signing key, or by IPN.
@@ -155,3 +155,8 @@ Goal: a branch payment's Ghana Card check cannot be faked by the bank, by anyone
 The provider's pseudonym is per sending bank, so banks cannot link a person across institutions; it is erased after `branch_identity_retention_seconds`. The receiving bank sees the signed supplement in the original envelope, including that pseudonym and the document type, but no identity data.
 
 **Residual.** IPN trusts the provider's match result; a compromised or dishonest provider key, together with the bank's key, could still pass a false match (two independent breaches). Joint accounts with two legitimate card holders raise one holder-change review the first time the second holder pays at a branch. A bank that changes provider will see one review per customer until new holders settle. The NIA integration itself, provider onboarding and live biometric testing are outside this repository.
+
+## V046 deep debug fixes
+- **Poison messages (D1).** A message that kept failing was claimed every dispatch lease forever and the bank never got an answer. After `dispatch_max_attempts` (20) it now gets a final `processing_failed` receipt; every attempt rolled back, so nothing stays reserved.
+- **Returns (D2).** A return's acceptance names the return's message and return IDs, not IPN's transfer ID, so returns had no settlement proof and the witness flagged and paused the receiving bank on every legitimate return. `settlement_acceptance()` now finds acceptances for credits and returns; `SettlementVerifier` checks pacs.004 semantics (parties, amount, message and return IDs; the transfer ID is IPN's and unsigned); the witness refuses any signed instruction that backs two ledger entries.
+- **Identity namespaces (D3).** The scheme authority attests bank, identity provider and settlement agent keys alike, separated only by identity. Participants named `IVSP-*` or `SETTLEMENT-AGENT` are now refused, so a bank key can never double as a provider or funding key.

@@ -425,6 +425,20 @@ public final class IsoChecks {
         check(!dispatch.runOnce(A)&&!dispatch.runOnce(B),"completed requests not reclaimed");
         check(ledger.reconcile(),"native interoperability reconciliation");
         System.out.println("PASS: native dispatch crash recovery, directory, scoped pull delivery, finality and zero drift");
+        // A message that keeps failing gets a final answer instead of being retried forever.
+        Payment stuck=payment();
+        UUID stuckReq=admit(a,"pacs.008",stuck.at(),credit(stuck,"1.00"));
+        execute("UPDATE ipn_settings SET value=1 WHERE key='dispatch_max_attempts'");
+        try(var holder=admin.getConnection()){
+            holder.setAutoCommit(false);
+            try(var lock=holder.createStatement()){lock.execute("SELECT 1 FROM positions WHERE participant='BANK-A' FOR UPDATE");}
+            check(dispatch.runOnce(A),"stuck message claimed");
+            holder.rollback();
+        }finally{execute("UPDATE ipn_settings SET value=20 WHERE key='dispatch_max_attempts'");}
+        check(nativeRead(api,A,"ipn.status",stuckReq.toString()).json().contains("processing_failed"),"bank gets a final processing_failed answer");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",stuck.id())==0,"nothing reserved for the failed message");
+        check(!dispatch.runOnce(A),"failed message is not claimed again");
+        System.out.println("PASS: a message that keeps failing gets a final processing_failed answer after dispatch_max_attempts, with nothing reserved");
     }
     private static NativeParticipantApi.Reply nativeRead(NativeParticipantApi api,String actor,String op,String value)throws Exception{
         // Internal test seam; real mTLS and signed HTTP exercised in IngressChecks.
@@ -713,6 +727,23 @@ public final class IsoChecks {
         var partial=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,partialMsg,partialId,"4.25","10.25",B,A).replace("<Cd>AC04</Cd>","<Cd>FOCR</Cd>")));
         expect(partial,"PDNG");
         expect(processor.process(A,admit(a,"pacs.002",p.at(),returnStatus(partialMsg,partialId,A,"ACSP",null))),"ACSC");
+        // A settled return carries a settlement proof both banks can verify (the receiver's ACSP names the return).
+        for(var k:java.util.List.of(a,b)){
+            String att=com.elepay.ipn.proof.KeyAttestation.issue(k.actor(),"iso-test",k.pq().getPublic(),k.ec().getPublic(),Instant.now().minusSeconds(3600),
+                Instant.now().plusSeconds(86400),"scheme-2026",scheme[0].getPrivate(),scheme[1].getPrivate()).encode();
+            try(var db=admin.getConnection();var st=db.prepareStatement("INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES(?,?,?) ON CONFLICT DO NOTHING")){
+                st.setString(1,k.actor());st.setString(2,"iso-test");st.setString(3,att);st.executeUpdate();
+            }
+        }
+        var returnVerifier=new com.elepay.ipn.proof.SettlementVerifier(new com.elepay.ipn.proof.TrustAnchor("scheme-2026",scheme[0].getPublic(),scheme[1].getPublic()),profile);
+        try(var db=runtime.getConnection()){
+            var asReceiver=com.elepay.ipn.proof.SettlementProofs.load(db,A,partial.uetr());
+            var asSender=com.elepay.ipn.proof.SettlementProofs.load(db,B,partial.uetr());
+            check(asReceiver!=null&&asSender!=null,"return proof available to both banks");
+            var r=returnVerifier.verify(asReceiver.encode(),A,com.elepay.ipn.proof.SettlementVerifier.Role.RECEIVER);
+            var sd=returnVerifier.verify(asSender.encode(),B,com.elepay.ipn.proof.SettlementVerifier.Role.SENDER);
+            check(r.valid()&&sd.valid(),"return proof verifies: receiver "+r.reason()+", sender "+sd.reason());
+        }
         error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,new IsoRecallCases(runtime).find(A,p.id()).cancellationId(),"10.25",B,A,"CNCL"))),"recall_financial_evidence_missing");
         String restId=shortId(),restMsg=shortId();
         var rest=processor.process(B,admit(b,"pacs.004",p.at(),returnXml(p,restMsg,restId,"6.00","10.25",B,A).replace("<Cd>AC04</Cd>","<Cd>FOCR</Cd>")));
@@ -723,7 +754,7 @@ public final class IsoChecks {
         check(count("SELECT count(*) FROM journal WHERE transfer=?",rest.uetr())==1,"remaining posts once");
         check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"original remains final");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"original posting immutable");
-        System.out.println("PASS: full/partial returns, concurrent cap, rejection recovery, authorization and immutable original");
+        System.out.println("PASS: full/partial returns, concurrent cap, rejection recovery, authorization, immutable original and verifiable return proofs");
     }
 
     private static String returnXml(Payment p,String msg,String returnId,String amount,String originalAmount,String from,String to){

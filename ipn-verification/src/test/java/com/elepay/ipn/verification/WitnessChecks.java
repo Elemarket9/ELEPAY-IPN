@@ -45,6 +45,10 @@ public final class WitnessChecks {
         agentAttestation=KeyAttestation.issue(FundingInstruction.AGENT,"agent-1",agentPq.getPublic(),agentEc.getPublic(),
             Instant.now().minus(Duration.ofHours(1)),Instant.now().plus(Duration.ofDays(1)),"scheme-2026",authorityPq.getPrivate(),authorityEc.getPrivate()).encode();
         exec("INSERT INTO participants(id) VALUES ('"+A+"'),('"+B+"'),('"+C+"')");
+        for(String reserved:new String[]{"IVSP-FAKE","SETTLEMENT-AGENT"}){   // role names the scheme authority attests to
+            try{exec("INSERT INTO participants(id) VALUES ('"+reserved+"')");throw new AssertionError("participant "+reserved+" registered");}
+            catch(SQLException refused){check("23514".equals(refused.getSQLState()),refused.toString());}
+        }
         exec("CREATE ROLE test_witness LOGIN IN ROLE ipn_witness NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD 'disposable-witness-password'");
         var login=new PGSimpleDataSource();login.setURL(System.getenv("IPN_OWNER_URL"));login.setUser("test_witness");login.setPassword("disposable-witness-password");
         for(String bank:new String[]{A,B}){
