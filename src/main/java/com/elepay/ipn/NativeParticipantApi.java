@@ -34,6 +34,7 @@ public final class NativeParticipantApi {
             case "/v1/cop/status" -> "ipn.cop.status".equals(op);
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
             case "/v1/finality" -> "ipn.finality".equals(op);
+            case "/v1/risk/customer-alerts" -> "ipn.customer.alerts".equals(op);
             default -> false;
         };
     }
@@ -46,7 +47,7 @@ public final class NativeParticipantApi {
             case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
-            case "ipn.events" -> {
+            case "ipn.events","ipn.customer.alerts" -> {
                 if(!value.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(value)<0)
                     throw new IllegalArgumentException("cursor");
             }
@@ -89,6 +90,7 @@ public final class NativeParticipantApi {
             case "ipn.cop.status" -> copStatus(actor,UUID.fromString(value));
             case "ipn.liquidity" -> liquidity(actor);
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
+            case "ipn.customer.alerts" -> customerAlerts(actor,Long.parseLong(value));
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
     }
@@ -164,6 +166,22 @@ public final class NativeParticipantApi {
                 return new Reply(200,out.append("]}").toString());
             }
         }
+    }
+    private Reply customerAlerts(String actor,long cursor)throws SQLException{
+        var out=new StringBuilder("{\"alerts\":[");long next=cursor;boolean first=true;
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_customer_alerts(?,?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);p.setLong(2,cursor);
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    if(!first)out.append(',');first=false;next=r.getLong("sequence");
+                    out.append("{\"sequence\":").append(next).append(",\"transferId\":").append(quote(r.getString("transfer")))
+                        .append(",\"reason\":").append(quote(r.getString("reason")))
+                        .append(",\"amount\":").append(quote(r.getBigDecimal("amount").toPlainString()))
+                        .append(",\"currency\":\"GHS\",\"action\":\"BANK_REVIEW\"}");
+                }
+            }
+        }
+        return new Reply(200,out.append("],\"nextCursor\":").append(next).append('}').toString());
     }
     private Reply finality(String actor,UUID transfer)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_finality(?,?)")){

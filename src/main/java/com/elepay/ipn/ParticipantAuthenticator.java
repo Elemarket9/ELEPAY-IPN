@@ -22,7 +22,7 @@ import javax.sql.DataSource;
  */
 public final class ParticipantAuthenticator {
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
-    private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014","ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status","ipn.liquidity","ipn.finality");
+    private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014","ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status","ipn.liquidity","ipn.finality","ipn.customer.alerts");
     private final DataSource source;
 
     public ParticipantAuthenticator(DataSource source) { this.source=Objects.requireNonNull(source); }

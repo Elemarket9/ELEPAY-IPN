@@ -542,7 +542,13 @@ public final class IsoChecks {
     private static String credit(Payment p,String amount){
         String g="<GrpHdr><MsgId>"+p.msg()+"</MsgId><CreDtTm>"+p.at()+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+"</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day(p)+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>";
         String t="<CdtTrfTxInf><PmtId><EndToEndId>"+p.end()+"</EndToEndId><TxId>"+p.tx()+"</TxId><UETR>"+p.id()+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Test Sender</Nm></Dbtr><DbtrAcct><Id><Othr><Id>TEST1</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Test Receiver</Nm></Cdtr><CdtrAcct><Id><Othr><Id>TEST2</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>";
-        return doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf",g+t);
+        return doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf",g+t+customerContext("DIGITAL","UNKNOWN",null,null));
+    }
+    private static String customerContext(String channel,String added,UUID ref,Instant verified){
+        return "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>"+channel+
+            "</Channel><PayeeAddedAt>"+added+"</PayeeAddedAt>"+
+            (ref==null?"":"<VerificationMethod>NIA_IVSP_BIOMETRIC</VerificationMethod><DocumentType>GHANA_CARD</DocumentType><VerificationRef>"+ref+
+             "</VerificationRef><VerifiedAt>"+verified+"</VerifiedAt>")+"</CustomerSecurity></Envlp></SplmtryData>";
     }
     private static String original(Payment p){return "<OrgnlGrpInf><OrgnlMsgId>"+p.msg()+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.CREDIT+"</OrgnlMsgNmId></OrgnlGrpInf><OrgnlEndToEndId>"+p.end()+"</OrgnlEndToEndId><OrgnlTxId>"+p.tx()+"</OrgnlTxId><OrgnlUETR>"+p.id()+"</OrgnlUETR>";}
     private static String status(Payment p,String actor,String code,String reason){return doc(IsoProfile.STATUS,"FIToFIPmtStsRpt","<GrpHdr>"+header(shortId(),p.at(),actor,"IPN")+"</GrpHdr><TxInfAndSts>"+original(p)+"<TxSts>"+code+"</TxSts>"+(reason==null?"":"<StsRsnInf><Rsn><Cd>"+reason+"</Cd></Rsn></StsRsnInf>")+"</TxInfAndSts>");}
