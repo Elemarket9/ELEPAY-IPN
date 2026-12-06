@@ -15,7 +15,7 @@ public final class FinancialRiskService {
     private FinancialRiskService(){}
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
-        var db=Database.dataSource("IPN_RISK_DB");
+        var db=Database.pooled("IPN_RISK_DB","risk",2);
         checkReady(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));

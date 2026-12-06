@@ -65,6 +65,8 @@ java -jar ipn-app/target/ipn-app.jar                      # lists roles
 IPN_ENV=development IPN_DB_URL=... IPN_DB_USER=ipn_app java -jar ipn-app/target/ipn-app.jar operator audit
 ```
 
+Long-running roles use a bounded HikariCP pool (`Database.pooled`), sized at or below each login's connection limit; one-shot commands use a plain connection. Load test: `scripts/run-load-test.sh` (see [Verification](VERIFICATION.md)).
+
 Roles: `gateway`, `clearing`, `authority`, `finality`, `security-monitor`, `audit-export`, `risk`, `operator`, `recovery-checkpoint`. Every role is development-only and refuses to start otherwise.
 
 ## Adding a module

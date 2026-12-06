@@ -99,7 +99,7 @@ public final class IndependentAuthority {
     }
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
-        var db=Database.dataSource("IPN_AUTHORITY_DB");var service=new IndependentAuthority(db,new IsoProfile());service.checkReady();
+        var db=Database.pooled("IPN_AUTHORITY_DB","authority",4);var service=new IndependentAuthority(db,new IsoProfile());service.checkReady();
         while(!Thread.currentThread().isInterrupted()){
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){

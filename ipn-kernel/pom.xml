@@ -7,5 +7,6 @@
   <description>Shared kernel: money, errors, hybrid signatures, hardened XML, verified inbox, protocol rules, response signing.</description>
   <dependencies>
     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></dependency>
   </dependencies>
 </project>

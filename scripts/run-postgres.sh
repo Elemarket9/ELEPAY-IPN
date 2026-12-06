@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${PGJDBC_JAR:?Set PGJDBC_JAR to a PostgreSQL JDBC 42.7.15 JAR}"
+: "${IPN_LIBS:=ipn-app/target/lib}"
+# Third-party runtime jars only (PostgreSQL JDBC, HikariCP, SLF4J API); run "mvn -B clean package" first.
+PGJDBC_JAR=$(ls "$IPN_LIBS"/postgresql-*.jar "$IPN_LIBS"/HikariCP-*.jar "$IPN_LIBS"/slf4j-api-*.jar | paste -sd: -)
 workspace=$(mktemp -d)
 port=${IPN_TEST_PORT:-55471}
 cleanup() { pg_ctl -D "$workspace/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$workspace"; }

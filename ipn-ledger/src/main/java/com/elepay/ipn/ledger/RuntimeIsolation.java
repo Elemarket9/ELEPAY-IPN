@@ -1,13 +1,13 @@
 package com.elepay.ipn.ledger;
 
 import java.sql.SQLException;
-import org.postgresql.ds.PGSimpleDataSource;
+import javax.sql.DataSource;
 
 /** Refuses to run the clearing runtime on anything but the isolated IPN database and the restricted app role. */
 public final class RuntimeIsolation {
     private RuntimeIsolation() {}
 
-    public static void check(PGSimpleDataSource db) throws SQLException {
+    public static void check(DataSource db) throws SQLException {
         try (var c=db.getConnection(); var statement=c.createStatement();
              var r=statement.executeQuery("""
                 SELECT current_database() ~ '^elepay_ipn_[a-z0-9_]+$'

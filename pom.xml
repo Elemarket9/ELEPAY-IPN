@@ -26,6 +26,7 @@
     <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <postgresql.version>42.7.15</postgresql.version>
+    <hikaricp.version>7.1.0</hikaricp.version>
   </properties>
   <dependencyManagement>
     <dependencies>
@@ -42,6 +43,7 @@
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-app</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-verification</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>${postgresql.version}</version></dependency>
+      <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><version>${hikaricp.version}</version></dependency>
     </dependencies>
   </dependencyManagement>
   <build>
