@@ -11,6 +11,10 @@
 
 ELEPAY IPN is designed as an independent instant payment switch for Ghana, supporting 24/7/365 real-time clearing and irrevocable prefunded settlement for banks, electronic money issuers (EMIs), and payment service providers (PSPs). Ingress may operate active-active across sites. The settlement ledger maintains one authoritative, fenced writer with synchronous replication; active-active ingress does not imply multi-writer settlement.
 
+### Financial messaging policy
+
+IPN accepts only the approved native ISO 20022 scheme profiles for financial messages. Versioned administrative and account-resolution APIs are supporting operations. Participants own any conversion from internal legacy systems; no legacy parser or translator is shipped in IPN.
+
 ### Non-Negotiable Engineering Invariants (Read First)
 Any human or AI engineer contributing to this repository **MUST** enforce these six invariants. Pull requests violating any of them must be rejected automatically:
 

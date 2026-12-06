@@ -1,6 +1,6 @@
 # ELEPAY IPN — Java 25 Phase 1 clearing foundation
 
-Java 25 is the sole canonical application runtime. This is the first Java increment of the [Phase 1 production-grade switch specification](docs/BUILD-SPEC.md). See the [Phase 1 implementation roadmap](docs/ROADMAP.md). Phase 1 is not complete. ELEPAY-Core remains an independent merchant system and will be a client of the future, versioned IPN API. IPN does not have access to Core's database, secrets, or wallet.
+Java 25 is the sole canonical application runtime. ISO 20022 is the sole supported financial messaging standard. This is the first Java increment of the [Phase 1 production-grade switch specification](docs/BUILD-SPEC.md). See the [Phase 1 implementation roadmap](docs/ROADMAP.md). Phase 1 is not complete. ELEPAY-Core remains an independent merchant system and will be a client of the future, versioned IPN API. IPN does not have access to Core's database, secrets, or wallet.
 
 ## What ships in this increment
 
@@ -26,12 +26,15 @@ PGJDBC_JAR="$PWD/target/dependency/postgresql-42.7.11.jar" bash scripts/run-post
 
 The script starts a temporary loopback-only PostgreSQL cluster with synthetic prefunds, runs settlement and failure-path tests as the restricted app role, independently reconciles the resulting journal and event streams, and destroys the test cluster. Do not use its test authentication, fixtures, or database configuration outside this test. The JDBC driver and JDK versions used for the baseline are in [Verification](docs/VERIFICATION.md).
 
-Development ISO 8583 <-> ISO 20022 interoperability: owner-provisioned bilateral contracts (no compiled bank layout), lossless-or-reject translation with stored evidence, and a durable cross-protocol identity registry. See [interoperability](docs/INTEROPERABILITY.md).
 
 Development camt.052/053 reporting: participant-scoped booked/available balances and bounded event-cursor statements, independently reconciled and XSD-validated. No external bank transport.
 
 ## Native interoperability increment
 
-A development-only shared HTTPS participant gateway, native ISO 20022 inbox dispatcher and receiver pull delivery are available without invoking ISO 8583 translation. See [native API](docs/NATIVE_PARTICIPANT_API.md). This is not a live or certified bank API. Translation remains optional and unchanged.
+A development-only shared HTTPS participant gateway, native ISO 20022 inbox dispatcher and receiver pull delivery are available using native ISO 20022 only. See [native API](docs/NATIVE_PARTICIPANT_API.md). This is not a live or certified bank API. The retired legacy stack is not shipped.
 
 V017 adds signed outbound development replies, routed confirmation of payee (destination participant resolves its own account), per-participant request quotas, configurable velocity controls and read-only liquidity indicators. See [native API contract](docs/NATIVE_PARTICIPANT_API.md). Live mode remains disabled.
+
+## Development schema reset
+
+The legacy protocol source, tests and schema are archived at branch `archive/iso8583-pre-removal` (879248a028787d5899a2fa11d00c58f143ac446b). The active migration baseline intentionally omits V011–V013 and replaces V014–V015 for new disposable databases. Do not apply it in place to a database initialized under the retired baseline. No deployed database was changed. Existing non-disposable data requires a reviewed migration/export and reconciliation before use; never reset it implicitly.
