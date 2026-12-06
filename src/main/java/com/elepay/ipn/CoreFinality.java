@@ -60,46 +60,7 @@ public final class CoreFinality {
     void checkReady()throws SQLException,GeneralSecurityException{
         try(var c=source.getConnection();var p=c.prepareStatement("""
             SELECT k.ml_dsa,k.ecdsa FROM finality_bound_key(?) k
-            WHERE current_database() ~ '^elepay_ipn_[a-z0-9_]+ SQLException,GeneralSecurityException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
-        try(var c=source.getConnection()){
-            c.setAutoCommit(false);
-            try{
-                try(var s=c.createStatement()){
-                    s.execute("SET LOCAL lock_timeout='3s'");s.execute("SET LOCAL statement_timeout='5s'");
-                    s.execute("SET LOCAL idle_in_transaction_session_timeout='10s'");
-                }
-                PublicKey pq,ec;
-                try(var p=c.prepareStatement("SELECT * FROM finality_bound_key(?)")){
-                    p.setString(1,keyId);try(var r=p.executeQuery()){
-                        if(!r.next())throw new GeneralSecurityException("finality key unavailable");
-                        pq=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(r.getBytes("ml_dsa")));
-                        ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(r.getBytes("ecdsa")));
-                    }
-                }
-                UUID id;byte[] body;
-                try(var p=c.prepareStatement("SELECT * FROM finality_candidate(?)")){
-                    p.setString(1,keyId);try(var r=p.executeQuery()){
-                        if(!r.next()){c.commit();return false;}
-                        id=r.getObject("transfer",UUID.class);body=r.getBytes("evidence");
-                    }
-                }
-                Evidence e=parse(body);
-                if(!id.equals(e.transfer())||!keyId.equals(e.keyId()))throw new GeneralSecurityException("evidence context");
-                byte[] ps=backend.signPq(body),es=backend.signEc(body);
-                if(!NativeResponseSigner.verify(pq,ec,body,new NativeResponseSigner.Proof(keyId,e.decidedAt(),ps,es)))
-                    throw new GeneralSecurityException("finality proof mismatch");
-                try(var p=c.prepareStatement("SELECT finality_publish(?,?,?,?,?)")){
-                    p.setString(1,keyId);p.setObject(2,id);p.setBytes(3,body);p.setBytes(4,ps);p.setBytes(5,es);p.executeQuery().close();
-                }
-                c.commit();return true;
-            }catch(SQLException|GeneralSecurityException|RuntimeException|Error failure){
-                try{c.rollback();}catch(SQLException rollback){failure.addSuppressed(rollback);}throw failure;
-            }
-        }
-    }
-}
-
+            WHERE current_database() ~ '^elepay_ipn_[a-z0-9_]+$'
               AND NOT has_schema_privilege(session_user,'public','CREATE')
               AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
                 WHERE n.nspname='public' AND t.relkind IN ('r','p','v','m','f')
