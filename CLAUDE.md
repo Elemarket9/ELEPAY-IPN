@@ -12,5 +12,6 @@ Humans must be able to maintain and tune this system without editing code. Do no
 ## Other rules
 - Module boundaries are in `docs/ARCHITECTURE.md` and enforced by the build and `ArchitectureChecks`. The gateway, authority, finality and monitoring modules must never depend on the ledger.
 - Money moves only through the V034+ database functions. Never grant the runtime role direct writes to money tables.
+- Payment binding (V039): the bank-side verifier (`ipn-proof`) must trust only the pinned scheme authority and the banks' own signatures. Never add an IPN-held key, IPN database lookup or operator override to its trust path; `PaymentBindingChecks` attacks it as the database owner.
 - Keep the build status table at the top of `docs/BUILD-SPEC.md` true in the same pull request that changes what is built.
 - Run `mvn -B clean package && bash scripts/run-postgres.sh` before opening a pull request.

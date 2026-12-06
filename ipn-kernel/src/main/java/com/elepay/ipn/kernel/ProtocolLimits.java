@@ -20,4 +20,8 @@ public final class ProtocolLimits {
     public static final int ML_DSA_65_SIGNATURE_BYTES = 3309;
     /** DER ECDSA P-256 signature length bounds in bytes. */
     public static final int ECDSA_MIN_SIGNATURE_BYTES = 8, ECDSA_MAX_SIGNATURE_BYTES = 72;
+    /** Largest encoded settlement proof a bank-side verifier accepts, in bytes. */
+    public static final int MAX_SETTLEMENT_PROOF_BYTES = 1_048_576;
+    /** Largest encoded scheme-authority key attestation, in characters (also enforced by the database, V039). */
+    public static final int MAX_ATTESTATION_CHARS = 16384;
 }

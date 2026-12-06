@@ -24,7 +24,7 @@ public final class ParticipantProtocol {
         for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
         String value=new String(body,StandardCharsets.US_ASCII);
         switch(op){
-            case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality","ipn.customer.review.status" -> {
+            case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality","ipn.customer.review.status","ipn.settlement.proof" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
             case "ipn.events","ipn.customer.alerts" -> {

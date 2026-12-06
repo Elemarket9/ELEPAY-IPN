@@ -32,6 +32,7 @@ public final class NativeParticipantApi {
             case "/v1/cop/status" -> "ipn.cop.status".equals(op);
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
             case "/v1/finality" -> "ipn.finality".equals(op);
+            case "/v1/settlement-proof" -> "ipn.settlement.proof".equals(op);
             case "/v1/risk/customer-alerts" -> "ipn.customer.alerts".equals(op);
             case "/v1/risk/customer-review" -> "ipn.customer.review".equals(op);
             case "/v1/risk/customer-review/status" -> "ipn.customer.review.status".equals(op);
@@ -54,11 +55,20 @@ public final class NativeParticipantApi {
             case "ipn.cop.status" -> copStatus(actor,UUID.fromString(value));
             case "ipn.liquidity" -> liquidity(actor);
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
+            case "ipn.settlement.proof" -> settlementProof(actor,UUID.fromString(value));
             case "ipn.customer.alerts" -> customerAlerts(actor,Long.parseLong(value));
             case "ipn.customer.review" -> new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(message.requestId().toString())+"}");
             case "ipn.customer.review.status" -> reviewStatus(actor,UUID.fromString(value));
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
+    }
+    /** The bank's settlement proof for a settled credit it sent or received. The bank verifies it itself (ipn-proof). */
+    private Reply settlementProof(String actor,UUID transfer)throws SQLException{
+        try(var c=source.getConnection()){
+            var proof=com.elepay.ipn.proof.SettlementProofs.load(c,actor,transfer);
+            if(proof==null)return new Reply(404,"{\"error\":\"proof_unavailable\"}");
+            return new Reply(200,"{\"transferId\":"+quote(transfer.toString())+",\"proofBase64\":"+quote(java.util.Base64.getEncoder().encodeToString(proof.encode()))+"}");
+        }
     }
     private Reply status(String actor,UUID id)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_status(?,?)")){

@@ -27,6 +27,7 @@
 | GhIPSS bridge | **Not started** | — |
 | HSM | **Partial** | PKCS#11 adapter for response signing only; not validated on hardware. Participant and authority keys are software keys. |
 | Funds authority (not in the original spec) | **Built** | No single compromised component (clearing runtime, a bank gateway) can move funds without the debited bank's signature; independent authorizer (V034–V036). |
+| Cryptographic payment binding (not in the original spec) | **Built (testnet scope)** | Settlement proofs binding the sender's signed instruction (naming the receiver) to the receiver's signed acceptance, with scheme-authority key attestations; bank-side verifier (`ipn-proof`). The IPN administrator cannot make a redirected payment verify (V039). Not yet covered: returns, key revocation lists. |
 | Act 987, BoG directives, PFMI compliance | **Not assessed** | No regulatory engagement or certification. |
 | §10 Phase 1 definition of done | **Not met** | — |
 
