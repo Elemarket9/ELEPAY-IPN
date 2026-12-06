@@ -29,10 +29,10 @@ public final class FinalityChecks {
         UUID settled=UUID.randomUUID(),pending=UUID.randomUUID(),rejected=UUID.randomUUID();
         String digest="a".repeat(64);
         mandates.reserve(ledger,"BANK-A","BANK-B",settled,"2.25",digest);
-        ledger.decide("BANK-B",settled,JdbcClearingStore.Decision.ACCEPT);
+        mandates.decide(ledger,"BANK-B",settled,JdbcClearingStore.Decision.ACCEPT);
         mandates.reserve(ledger,"BANK-A","BANK-B",pending,"1.00");
         mandates.reserve(ledger,"BANK-A","BANK-B",rejected,"1.00");
-        ledger.decide("BANK-B",rejected,JdbcClearingStore.Decision.REJECT);
+        mandates.decide(ledger,"BANK-B",rejected,JdbcClearingStore.Decision.REJECT);
         var signer=new CoreFinality(signerDb,"core-test",ResponseSigningBackend.software(keys.pq().getPrivate(),keys.ec().getPrivate()));
         signer.checkReady();
         try{new CoreFinality(signerDb,"core-test",ResponseSigningBackend.software(foreign.pq().getPrivate(),foreign.ec().getPrivate())).checkReady();throw new AssertionError("wrong startup key");}
@@ -81,7 +81,7 @@ public final class FinalityChecks {
         check(read(a,"BANK-A",settled)==null,"revoked proof no longer delivered");
         try{signer.runOnce();throw new AssertionError("revoked signer active");}
         catch(java.security.GeneralSecurityException expected){/* closed */}
-        ledger.decide("BANK-B",pending,JdbcClearingStore.Decision.REJECT);
+        mandates.decide(ledger,"BANK-B",pending,JdbcClearingStore.Decision.REJECT);
         check(ledger.reconcile(),"finality does not change ledger");
         System.out.println("PASS: independent core finality, role denial, committed evidence, tamper/amount/context rejection and key revocation");
     }

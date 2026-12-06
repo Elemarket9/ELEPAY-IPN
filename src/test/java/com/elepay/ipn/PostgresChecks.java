@@ -57,15 +57,15 @@ public final class PostgresChecks {
         verify(mandates.reserve(store,"BANK-A","BANK-B",id,"3.1234").state()==AWAITING,"safe retry");
         expected("idempotency_conflict",() -> mandates.reserve(store,"BANK-A","BANK-B",id,"3.1235"));
         expected("transfer_not_found",() -> store.inquiry("BANK-C",id));
-        expected("transfer_not_found",() -> store.decide("BANK-A",id,ACCEPT));
-        store.decide("BANK-B",id,REJECT);
+        expected("transfer_not_found",() -> mandates.decide(store,"BANK-A",id,ACCEPT));
+        mandates.decide(store,"BANK-B",id,REJECT);
     }
 
     private void finality() throws Exception {
         UUID id = reserve("BANK-A","BANK-B","2.0010");
-        verify(store.decide("BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"settled");
-        verify(store.decide("BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"safe retry");
-        expected("decision_conflict",() -> store.decide("BANK-B",id,REJECT));
+        verify(mandates.decide(store,"BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"settled");
+        verify(mandates.decide(store,"BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"safe retry");
+        expected("decision_conflict",() -> mandates.decide(store,"BANK-B",id,REJECT));
         verify(queryCount("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"journal uniqueness");
     }
 
@@ -75,7 +75,7 @@ public final class PostgresChecks {
         verify(store.markOverdue(100)>=1,"sweep");
         verify(store.inquiry("BANK-A",id).state()==PENDING_INQUIRY,"inquiry");
         verify(reserved("BANK-A").equals(new BigDecimal("10.1234")),"funds still held");
-        verify(store.decide("BANK-B",id,REJECT).state()==REJECTED,"release on rejection");
+        verify(mandates.decide(store,"BANK-B",id,REJECT).state()==REJECTED,"release on rejection");
         verify(reserved("BANK-A").signum()==0,"funds released");
     }
 
@@ -83,7 +83,7 @@ public final class PostgresChecks {
         UUID id = reserve("BANK-A","BANK-B","4.1234");
         overdue(id);
         store.markOverdue(100);
-        verify(store.decide("BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"late acceptance settled");
+        verify(mandates.decide(store,"BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"late acceptance settled");
     }
 
     private void duplicate() throws Exception {
@@ -94,7 +94,7 @@ public final class PostgresChecks {
             for(var f:pool.invokeAll(calls)) verify(f.get().id().equals(id),"dedupe");
         }
         verify(reserved("BANK-A").equals(new BigDecimal("5.0000")),"only one hold");
-        store.decide("BANK-B",id,REJECT);
+        mandates.decide(store,"BANK-B",id,REJECT);
     }
 
     private void prefund() throws Exception {
@@ -109,7 +109,7 @@ public final class PostgresChecks {
             int count=0;
             for(var job:pool.invokeAll(jobs)) {
                 UUID id=job.get();
-                if(id!=null) { count++; store.decide("BANK-B",id,REJECT); }
+                if(id!=null) { count++; mandates.decide(store,"BANK-B",id,REJECT); }
             }
             verify(count==1,"one funded transfer");
         }
@@ -126,7 +126,7 @@ public final class PostgresChecks {
     }
 
     private boolean decision(UUID id,JdbcClearingStore.Decision decision) throws SQLException {
-        try { store.decide("BANK-B",id,decision); return true; }
+        try { mandates.decide(store,"BANK-B",id,decision); return true; }
         catch(ClearingException x) {
             verify("decision_conflict".equals(x.code()),"wrong conflict");
             return false;
@@ -138,7 +138,7 @@ public final class PostgresChecks {
         var b=reserve("BANK-B","BANK-A","2");
         try(var pool=Executors.newFixedThreadPool(2)){
             for(var f:pool.invokeAll(List.<Callable<JdbcClearingStore.Transfer>>of(
-                    ()->store.decide("BANK-B",a,ACCEPT),()->store.decide("BANK-A",b,ACCEPT)))) {
+                    ()->mandates.decide(store,"BANK-B",a,ACCEPT),()->mandates.decide(store,"BANK-A",b,ACCEPT)))) {
                 verify(f.get().state()==SETTLED_FINAL,"reciprocal settlement");
             }
         }
@@ -148,7 +148,7 @@ public final class PostgresChecks {
         long before=store.events("BANK-A",0,100).stream().mapToLong(JdbcClearingStore.Event::sequence).max().orElse(0);
         long foreign=store.events("BANK-C",0,100).stream().mapToLong(JdbcClearingStore.Event::sequence).max().orElse(0);
         UUID id=reserve("BANK-A","BANK-B","4");
-        store.decide("BANK-B",id,ACCEPT);
+        mandates.decide(store,"BANK-B",id,ACCEPT);
         var first=store.events("BANK-A",before,1).getFirst();
         var next=store.events("BANK-A",first.sequence(),1).getFirst();
         verify(first.kind().equals("TRANSFER_RESERVED") && first.sequence()==before+1,"first");
@@ -166,7 +166,7 @@ public final class PostgresChecks {
             FOR EACH ROW EXECUTE FUNCTION fail_final_event();
             """);
         try {
-            databaseError("P0001",() -> store.decide("BANK-B",id,ACCEPT));
+            databaseError("P0001",() -> mandates.decide(store,"BANK-B",id,ACCEPT));
             verify(store.inquiry("BANK-A",id).state()==AWAITING,"no false finality");
             verify(queryCount("SELECT count(*) FROM journal WHERE transfer=?",id)==0,"journal rolled back");
             verify(reserved("BANK-A").equals(new BigDecimal("1.1200")),"reservation retained");
@@ -174,7 +174,7 @@ public final class PostgresChecks {
         } finally {
             execute(admin,"DROP TRIGGER fixture_final_event ON participant_event; DROP FUNCTION fail_final_event()");
         }
-        verify(store.decide("BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"retry");
+        verify(mandates.decide(store,"BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"retry");
     }
 
     private void enforceJournal() throws Exception {
@@ -190,7 +190,7 @@ public final class PostgresChecks {
             }
         });
         verify(store.inquiry("BANK-B",id).state()==AWAITING,"DB prevented finality");
-        store.decide("BANK-B",id,REJECT);
+        mandates.decide(store,"BANK-B",id,REJECT);
     }
 
     private void failedReserve() throws Exception {
@@ -217,7 +217,7 @@ public final class PostgresChecks {
         expected("idempotency_conflict",() -> mandates.reserve(store,"BANK-A","BANK-B",id,"1","b".repeat(64)));
         expected("invalid_payload_hash",() -> mandates.reserve(store,"BANK-A","BANK-B",id,"1","bad"));
         expected("transfer_not_found",() -> mandates.reserve(store,"BANK-C","BANK-B",id,"1",digest));
-        store.decide("BANK-B",id,REJECT);
+        mandates.decide(store,"BANK-B",id,REJECT);
         verify(mandates.reserve(store,"BANK-A","BANK-B",id,"1",digest).state()==REJECTED,"durable replay");
     }
 
@@ -234,7 +234,7 @@ public final class PostgresChecks {
                 for(var f:pool.invokeAll(jobs)) { UUID id=f.get(); if(id!=null) accepted.add(id); }
                 verify(accepted.size()==2,"cap admits exactly two");
                 for(UUID id:accepted) {
-                    store.decide("BANK-B",id,REJECT);
+                    mandates.decide(store,"BANK-B",id,REJECT);
                     verify(mandates.reserve(store,"BANK-C","BANK-B",id,"10").state()==REJECTED,"replay at cap");
                 }
             }
@@ -269,7 +269,7 @@ public final class PostgresChecks {
     private void immutableTransfer() throws Exception {
         UUID id=reserve("BANK-A","BANK-B","1");
         databaseError("23514",() -> execute(admin,"UPDATE transfers SET payload_hash=repeat('b',64) WHERE id='"+id+"'"));
-        store.decide("BANK-B",id,REJECT);
+        mandates.decide(store,"BANK-B",id,REJECT);
     }
 
     private UUID reserve(String sender,String receiver,String amount) throws SQLException {

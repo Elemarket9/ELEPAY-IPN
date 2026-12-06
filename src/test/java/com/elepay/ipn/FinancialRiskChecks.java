@@ -86,14 +86,14 @@ public final class FinancialRiskChecks {
             expectDenied(()->s.execute("SELECT risk_liquidity_observe('RISK-A')"));
         }
         // High score is advisory only. Both approvals and rejection continue normally.
-        ledger.decide("RISK-B",first,JdbcClearingStore.Decision.ACCEPT);
-        ledger.decide("RISK-B",second,JdbcClearingStore.Decision.REJECT);
-        ledger.decide("RISK-C",third,JdbcClearingStore.Decision.ACCEPT);
+        mandates.decide(ledger,"RISK-B",first,JdbcClearingStore.Decision.ACCEPT);
+        mandates.decide(ledger,"RISK-B",second,JdbcClearingStore.Decision.REJECT);
+        mandates.decide(ledger,"RISK-C",third,JdbcClearingStore.Decision.ACCEPT);
         check(ledger.reconcile(),"risk analysis never mutates money");
         System.out.println("PASS: isolated risk role, bounded graph patterns, explainable risk reasons, concurrent exactly-once assessment and zero ledger drift");
     }
     private void settle(String a,String b,String amount)throws SQLException{
-        UUID id=UUID.randomUUID();mandates.reserve(ledger,a,b,id,amount);ledger.decide(b,id,JdbcClearingStore.Decision.ACCEPT);
+        UUID id=UUID.randomUUID();mandates.reserve(ledger,a,b,id,amount);mandates.decide(ledger,b,id,JdbcClearingStore.Decision.ACCEPT);
     }
     private PGSimpleDataSource login(String user,String password){
         var db=new PGSimpleDataSource();db.setURL(owner.getURL());db.setUser(user);db.setPassword(password);

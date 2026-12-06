@@ -44,7 +44,7 @@ public final class RecoveryChecks {
         check(ledger.reconcile(),"terminated transaction rolled back");
         var retried=mandates.reserve(ledger,"RISK-B","RISK-C",interrupted,"1.00");
         check(retried.state()==JdbcClearingStore.State.AWAITING,"retry after crash");
-        ledger.decide("RISK-C",interrupted,JdbcClearingStore.Decision.ACCEPT);
+        mandates.decide(ledger,"RISK-C",interrupted,JdbcClearingStore.Decision.ACCEPT);
         check(mandates.reserve(ledger,"RISK-B","RISK-C",interrupted,"1.00").state()==JdbcClearingStore.State.SETTLED_FINAL,"lost acknowledgement replay");
         check(ledger.reconcile(),"one settlement after retry");
         UUID held=UUID.randomUUID();
@@ -54,8 +54,8 @@ public final class RecoveryChecks {
             expect("42501",()->call(app,"SELECT recovery_begin('forbidden')"));
             long epoch=begin(emergency);
             var frozen=RecoveryCheckpoint.capture(reader);
-            expect("P3001",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
-            expect("P3001",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.REJECT));
+            expect("P3001",()->mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
+            expect("P3001",()->mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.REJECT));
             expect("P3001",()->mandates.reserve(ledger,"RISK-C","RISK-B",UUID.randomUUID(),"1.00"));
             check(ledger.inquiry("RISK-B",held).state()==JdbcClearingStore.State.AWAITING,"reservation preserved");
             var premature=Governance.resume(maker,UUID.randomUUID(),"*","premature resume");
@@ -66,10 +66,10 @@ public final class RecoveryChecks {
             expect("P3001",()->approve(checker,epoch,"a".repeat(64)));
             approve(checker,epoch,frozen.digest());
             expect("P1403",()->Governance.approve(checker,premature.id(),premature.digest()));
-            expect("P1401",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
+            expect("P1401",()->mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
             var proper=Governance.resume(maker,UUID.randomUUID(),"*","independent recovery verified");
             Governance.approve(checker,proper.id(),proper.digest());
-            ledger.decide("RISK-C",held,JdbcClearingStore.Decision.ACCEPT);
+            mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.ACCEPT);
             expect("P3001",()->approve(checker,epoch,frozen.digest()));
         }
         check(ledger.reconcile(),"recovery preserves money");
