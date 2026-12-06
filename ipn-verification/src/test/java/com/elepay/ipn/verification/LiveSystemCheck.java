@@ -60,7 +60,8 @@ public final class LiveSystemCheck {
         exec(owner,"INSERT INTO participants(id,display_name,institution_type) VALUES ('"+A+"','Live Test Bank A','BANK'),('"+B+"','Live Test Wallet B','MOBILE_MONEY')");
         // Production setting: every credit must follow a name enquiry for that exact account.
         exec(owner,"UPDATE ipn_settings SET value=1 WHERE key='name_confirmation_required'");
-        exec(owner,"INSERT INTO positions(participant,opening,available) SELECT id,1000,1000 FROM participants WHERE id LIKE 'E2E-%'");
+        // No liquidity here: it arrives only as settlement-agent-signed funding instructions (run-live-system.sh).
+        exec(owner,"CREATE ROLE e2e_witness LOGIN IN ROLE ipn_witness NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD 'x'");
         exec(owner,"CREATE ROLE e2e_authority LOGIN IN ROLE ipn_authority NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 8 PASSWORD 'x'");
         generate(dir,"server","SAN=DNS:localhost,IP:127.0.0.1","EKU=serverAuth");
         trust(dir,"client-trust","server");

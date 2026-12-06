@@ -32,8 +32,18 @@ for b in a b; do
   psql -qX -v ON_ERROR_STOP=1 -d elepay_ipn_e2e -c "INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES ('$BANK','e2e','$att')" || exit 1
 done
 echo "--- scheme authority attested both banks' keys; IPN imported the attestations"
+# Settlement agent (holder of the scheme settlement account, outside IPN): attested keys, then signed funding.
+java -jar $JAR settlement-agent keygen $d/agent 2>&1 | grep -v "Picked up"
+java -jar $JAR scheme-authority attest $d/sa scheme-testnet SETTLEMENT-AGENT agent-1 $d/agent/agent-pq.spki $d/agent/agent-ec.spki 30 2>/dev/null | grep -v "Picked up" > $d/agent/attestation
+for BANK in E2E-A E2E-B; do
+  line=$(java -jar $JAR settlement-agent fund $d/agent agent-1 $d/agent/attestation $BANK FUND 1000.00 2>/dev/null | grep -v "Picked up")
+  psql -qX -v ON_ERROR_STOP=1 -d elepay_ipn_e2e -c "SELECT ipn_apply_funding('$line')" >/dev/null || exit 1
+done
+echo "--- settlement agent funded E2E-A and E2E-B with 1000.00 GHS each (signed instructions; the only source of liquidity)"
 start(){ local name=$1; shift; ( env "$@" ) > $ws/$name.log 2>&1 & pids+=($!); }
 start authority  IPN_AUTHORITY_DB_URL=$URL IPN_AUTHORITY_DB_USER=e2e_authority IPN_AUTHORITY_DB_PASSWORD=x java -jar $JAR authority
+start witness IPN_WITNESS_DB_URL=$URL IPN_WITNESS_DB_USER=e2e_witness IPN_WITNESS_DB_PASSWORD=x IPN_WITNESS_ANCHOR_KEY_ID=scheme-testnet \
+  IPN_WITNESS_ANCHOR_PQ=$d/sa/authority-pq.spki IPN_WITNESS_ANCHOR_EC=$d/sa/authority-ec.spki IPN_WITNESS_LOG=$ws/witness-trail.log IPN_WITNESS_POLL_MS=500 java -jar $JAR witness
 start clearing-a IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR clearing E2E-A
 start clearing-b IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR clearing E2E-B
 for b in a b; do
@@ -48,5 +58,18 @@ echo "--- roles running as separate processes from one jar:"; ps -eo args | grep
 java -cp "$CP" com.elepay.ipn.verification.LiveSystemCheck run $d $IPN_LIVE_PORT_A $IPN_LIVE_PORT_B $IPN_LIVE_PAYMENTS 2>&1 | grep -v "Picked up"; rc=${PIPESTATUS[0]}
 echo "--- operator audit (separate process, restricted role):"
 IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR operator audit 2>&1 | grep -v "Picked up"
+sleep 2
+q(){ psql -qXtA -d elepay_ipn_e2e -c "$1"; }
+echo "--- outside witness after the payments (it trusts only the scheme authority's keys):"
+echo "  alarms for E2E banks: $(q "SELECT count(*) FROM witness_alarms WHERE participant LIKE 'E2E-%'")  (bootstrap test banks with unsigned liquidity: $(q "SELECT count(DISTINCT participant) FROM witness_alarms WHERE participant LIKE 'BANK-%' AND kind='UNBACKED_OPENING'") flagged)"
+[ "$(q "SELECT count(*) FROM witness_alarms WHERE participant LIKE 'E2E-%'")" = 0 ] || rc=1
+echo "--- attack: the database owner disables the guard and adds 500.00 GHS to E2E-A's opening balance"
+q "ALTER TABLE positions DISABLE TRIGGER positions_opening_signed; UPDATE positions SET opening=opening+500,available=available+500 WHERE participant='E2E-A'; ALTER TABLE positions ENABLE TRIGGER positions_opening_signed"
+t0=$(date +%s%N)
+for i in $(seq 1 40); do [ "$(q "SELECT count(*) FROM witness_alarms WHERE participant='E2E-A' AND kind='UNBACKED_OPENING'")" != 0 ] && break; sleep 0.25; done
+echo "  witness: $(q "SELECT kind||' -> '||action||': '||detail FROM witness_alarms WHERE participant='E2E-A' ORDER BY sequence LIMIT 1") (after $(( ($(date +%s%N)-t0)/1000000 )) ms)"
+echo "  E2E-A paused: $(q "SELECT coalesce(bool_or(paused),false) FROM governance_controls WHERE scope='E2E-A'")"
+[ "$(q "SELECT count(*) FROM governance_controls WHERE scope='E2E-A' AND paused")" = 1 ] || rc=1
+echo "  witness trail outside the database: $(wc -l < $ws/witness-trail.log) hash-chained lines"
 echo "--- process logs (errors only):"; grep -hiE "exception|error|deferred" $ws/*.log | grep -v "Picked up" | sort | uniq -c | head -10
 exit $rc

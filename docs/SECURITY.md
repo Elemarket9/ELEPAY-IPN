@@ -119,3 +119,23 @@ The live system check (`scripts/run-live-system.sh`) runs the operational flow o
 - Every bank pins the scheme authority's public keys and its key ID through a channel IPN does not control.
 - Banks attest new keys before use; revoked bank keys need a published revocation list. This is not built yet.
 - Proofs currently cover settled credit transfers. Payment returns (`pacs.004`) and rejections are not yet covered.
+
+## V043 personal data retention
+Name enquiries keep the account name and number only as long as they are useful: `name_enquiry_retention_seconds` (30 days by default, never under two days so binding and harvest checks still work). `ipn-app.jar operator erase-personal-data`, run on a schedule, clears the name, the account number and both signed bodies of every older enquiry, including denied or conflicting answers. Who asked whom, when, the outcome, the signature digest and security events stay for audit. The tables stay append-only for everyone else: a row trigger allows an update only inside the erase function, and only to the erased form (proved by `IngressChecks`). Payment instructions are financial records and are not erased here; their retention period must be set with compliance (AML record keeping).
+
+## V044 signed funding and the outside witness
+Goal: the database owner can no longer create liquidity unnoticed (assessment finding F2), and someone outside IPN watches continuously (F6).
+
+- **Signed funding.** A participant's opening balance changes only through `ipn_apply_funding(line)`, which stores the settlement agent's `FundingInstruction` with the change. The settlement agent signs with ML-DSA-65 and ECDSA keys that the scheme authority attests to the identity `SETTLEMENT-AGENT` (`ipn-app.jar settlement-agent keygen | fund`). A trigger refuses any other change to `opening`.
+- **The witness** (`ipn-witness`, `ipn-app.jar witness`) runs under its own login (`IN ROLE ipn_witness`, no table access) on infrastructure the IPN operator does not control. It trusts only the pinned scheme authority. Every pass it verifies each funding instruction and each new ledger entry's settlement proof, checks the hash chain, and compares every participant's books with what the signatures explain. Unexplained money raises an alarm (`witness_alarms`) and, with `witness_auto_pause=1`, pauses that participant; resume needs maker and checker. It remembers what it verified and keeps a hash-chained log on its own host, so a later rewrite of that history is caught.
+
+| Owner attack | Result (`WitnessChecks`, live run) |
+| --- | --- |
+| Raise an opening balance directly | Refused by the trigger |
+| Disable the trigger, then raise it | Witness: `UNBACKED_OPENING`, participant paused (live: 554 ms) |
+| Fund with a self-made authority's attestation | Witness: `INVALID_FUNDING` and `UNBACKED_OPENING` |
+| Raise `available` | Witness: `BALANCE_MISMATCH`, paused |
+| Delete a verified funding instruction | Witness: `HISTORY_REWRITTEN` |
+| Edit the witness's own log | Witness refuses to start |
+
+**Residual.** Owner plus settlement agent key can still create money (two independent breaches). Between the owner's edit and the pause (one poll, 0.5–1 s), a colluding bank could send payments; the witness flags them and the pause stops more. Returns (`pacs.004`) are not yet verifiable by the witness and would be flagged as `UNSIGNED_SETTLEMENT`. Receivers cannot yet check that their credit is inside a witness-verified chain; that is the next step.

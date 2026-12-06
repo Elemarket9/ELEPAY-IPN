@@ -18,6 +18,8 @@ public final class ConfigurationChecks {
         Pattern.compile("pooled\\([^)]*,\\s*\\d+\\s*\\)"),Pattern.compile("Thread\\.sleep\\(\\s*\\d"),
         Pattern.compile("setSoTimeout\\(\\s*\\d"),Pattern.compile("set(Connect|Socket)Timeout\\(\\s*\\d"),
         Pattern.compile("markOverdue\\(\\s*\\d"),Pattern.compile("setQueryTimeout\\(\\s*\\d"),
+        Pattern.compile("set(Connection|Validation|Idle)Timeout\\(\\s*\\d"),Pattern.compile("set(MaxLifetime|MinimumIdle)\\((\\s*Math\\.min\\()?\\s*\\d"),
+        Pattern.compile("sun\\.net\\.httpserver\\.[A-Za-z]+\"\\s*,\\s*\"\\d"),
         Pattern.compile("},\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*TimeUnit"),       // scheduleWithFixedDelay(..., 0, 250, unit)
         Pattern.compile("[a-z]\\s*<\\s*\\d+\\s*&&\\s*\\w+\\.runOnce")}; // for(i<16&&worker.runOnce(...))
 
@@ -43,6 +45,41 @@ public final class ConfigurationChecks {
         }
         check(found.isEmpty(),"hard-coded operational values; add them to Settings instead:"+found);
         System.out.println("PASS: settings documented, validated and overridable; no hard-coded timeouts, pool sizes, sleeps, poll intervals or batch sizes in main sources");
+        databaseTls();
+        cryptoAllowlist(root);
     }
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
+    /** Database traffic off the host must use verified TLS; loopback is exempt. */
+    private static void databaseTls(){
+        for(String ok:new String[]{"jdbc:postgresql://127.0.0.1:5432/ipn","jdbc:postgresql://localhost/ipn","jdbc:postgresql://[::1]:5432/ipn",
+                "jdbc:postgresql://db.internal:5432/ipn?sslmode=verify-full&sslrootcert=/run/secrets/ca.pem"})
+            com.elepay.ipn.kernel.Database.requireTlsOffLoopback("TEST",url(ok));
+        for(String bad:new String[]{"jdbc:postgresql://db.internal:5432/ipn","jdbc:postgresql://10.0.0.5/ipn?sslmode=require",
+                "jdbc:postgresql://127.0.0.1,db.internal/ipn"}){
+            try{com.elepay.ipn.kernel.Database.requireTlsOffLoopback("TEST",url(bad));throw new AssertionError("accepted "+bad);}
+            catch(IllegalStateException expected){/* refused */}
+        }
+        System.out.println("PASS: database connections off this host require sslmode=verify-full");
+    }
+    private static org.postgresql.ds.PGSimpleDataSource url(String u){var d=new org.postgresql.ds.PGSimpleDataSource();d.setURL(u);return d;}
+    /** Every algorithm named in a getInstance call must be one IPN chose on purpose; known-weak names are banned outright. */
+    private static final java.util.Set<String> ALGORITHMS=java.util.Set.of("ML-DSA-65","SHA256withECDSA","EC","secp256r1","SHA-256","TLSv1.3","PKCS11","PKCS12");
+    private static final Pattern NAMED=Pattern.compile("getInstance\\(\\s*\"([^\"]+)\"");
+    private static final Pattern WEAK=Pattern.compile("\"(?i:(MD2|MD4|MD5|SHA-?1|SHA1with[A-Za-z]+|MD5with[A-Za-z]+|DES|DESede|3DES|RC2|RC4|ARCFOUR|Blowfish|TLSv1|TLSv1\\.1|SSLv3|SSL|RSA|DSA|AES/ECB[^\"]*|[A-Za-z]+/ECB/[^\"]*|NONEwith[A-Za-z]+))\"");
+    private static void cryptoAllowlist(java.nio.file.Path root)throws java.io.IOException{
+        var problems=new java.util.ArrayList<String>();
+        try(var files=java.nio.file.Files.walk(root)){
+            for(var f:files.filter(x->x.toString().endsWith(".java")&&x.toString().contains("/src/main/")&&!x.toString().contains("/target/")).toList()){
+                String text=java.nio.file.Files.readString(f);
+                var m=NAMED.matcher(text);
+                while(m.find())if(!ALGORITHMS.contains(m.group(1)))problems.add(root.relativize(f)+": getInstance(\""+m.group(1)+"\") is not on the algorithm allowlist");
+                var w=WEAK.matcher(text);
+                while(w.find())problems.add(root.relativize(f)+": weak or unapproved algorithm "+w.group());
+            }
+        }
+        if(!problems.isEmpty())throw new AssertionError(String.join("\n",problems));
+        if(!WEAK.matcher("\"SHA1withRSA\"").find()||!WEAK.matcher("\"AES/ECB/PKCS5Padding\"").find()||WEAK.matcher("\"ML-DSA-65\"").find())
+            throw new AssertionError("weak-algorithm pattern self-test failed");
+        System.out.println("PASS: only approved cryptography (ML-DSA-65, ECDSA P-256/SHA-256, SHA-256, TLS 1.3); no weak algorithm names in main sources");
+    }
 }

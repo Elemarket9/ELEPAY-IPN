@@ -1,0 +1,49 @@
+package com.elepay.ipn.proof;
+
+import com.elepay.ipn.kernel.ResponseSigningBackend;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+import java.util.UUID;
+
+/**
+ * Settlement agent tooling, run by the holder of the scheme's settlement account, never by IPN operators.
+ * Development key files only; a live settlement agent signs from an HSM.
+ *
+ *   keygen DIR                                  agent-pq.pk8, agent-ec.pk8 (owner-only), agent-pq.spki, agent-ec.spki
+ *   fund DIR KEY_ID ATTESTATION_FILE PARTICIPANT FUND|DEFUND AMOUNT
+ *                                               prints one signed funding instruction; the IPN owner applies it with
+ *                                               SELECT ipn_apply_funding('<line>')
+ */
+public final class SettlementAgentTool {
+    private SettlementAgentTool() {}
+
+    public static void main(String[] args)throws Exception{
+        if(args.length==2&&args[0].equals("keygen")){
+            Path dir=Path.of(args[1]);Files.createDirectories(dir);
+            KeyPair pq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
+            var g=KeyPairGenerator.getInstance("EC");g.initialize(new ECGenParameterSpec("secp256r1"));KeyPair ec=g.generateKeyPair();
+            secret(dir.resolve("agent-pq.pk8"),pq.getPrivate().getEncoded());secret(dir.resolve("agent-ec.pk8"),ec.getPrivate().getEncoded());
+            Files.write(dir.resolve("agent-pq.spki"),pq.getPublic().getEncoded());Files.write(dir.resolve("agent-ec.spki"),ec.getPublic().getEncoded());
+            System.out.println("Settlement agent keys written to "+dir+". Have the scheme authority attest the .spki files to "+FundingInstruction.AGENT+".");
+        }else if(args.length==7&&args[0].equals("fund")){
+            Path dir=Path.of(args[1]);
+            var instruction=FundingInstruction.issue(UUID.randomUUID(),args[4],args[5],new BigDecimal(args[6]),args[2],
+                SchemeAuthorityTool.publicKey(dir.resolve("agent-pq.spki"),"ML-DSA-65"),SchemeAuthorityTool.publicKey(dir.resolve("agent-ec.spki"),"EC"),
+                Files.readString(Path.of(args[3])).strip(),
+                ResponseSigningBackend.developmentFile(dir.resolve("agent-pq.pk8"),"ML-DSA-65"),
+                ResponseSigningBackend.developmentFile(dir.resolve("agent-ec.pk8"),"EC"));
+            System.out.println(instruction.encode());
+        }else{
+            System.err.println("Usage: keygen DIR | fund DIR KEY_ID ATTESTATION_FILE PARTICIPANT FUND|DEFUND AMOUNT");
+            System.exit(2);
+        }
+    }
+    private static void secret(Path file,byte[] bytes)throws Exception{
+        Files.write(file,bytes);Files.setPosixFilePermissions(file,PosixFilePermissions.fromString("rw-------"));
+    }
+}

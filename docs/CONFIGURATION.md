@@ -20,6 +20,11 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_DB_STATEMENT_TIMEOUT_MS` | 5000 | 100–60000 | Milliseconds a single statement may run (SET LOCAL statement_timeout). |
 | `IPN_MONITOR_LOCK_TIMEOUT_MS` | 2000 | 100–60000 | Lock timeout for the security monitor and risk worker, kept shorter so telemetry never queues behind payments. |
 | `IPN_RECOVERY_STATEMENT_TIMEOUT_MS` | 120000 | 1000–3600000 | Statement timeout for the recovery checkpoint, which reads whole tables. |
+| `IPN_DB_POOL_CONNECTION_TIMEOUT_MS` | 5000 | 250–60000 | Milliseconds a worker waits for a free pooled database connection before failing. |
+| `IPN_DB_POOL_VALIDATION_TIMEOUT_MS` | 2000 | 250–30000 | Milliseconds the pool allows for checking a connection is alive. Must be below DB_POOL_CONNECTION_TIMEOUT_MS. |
+| `IPN_DB_POOL_IDLE_TIMEOUT_MS` | 120000 | 10000–3600000 | Milliseconds an unused pooled connection is kept before it is closed. Must be below DB_POOL_MAX_LIFETIME_MS. |
+| `IPN_DB_POOL_MAX_LIFETIME_MS` | 600000 | 30000–7200000 | Milliseconds after which a pooled connection is replaced, so credential rotation and failover take effect. |
+| `IPN_DB_POOL_MIN_IDLE` | 2 | 0–64 | Idle connections each pool keeps ready (capped at the pool size). |
 | `IPN_POOL_CLEARING` | 16 | 1–64 | Connection pool size of the clearing runtime. |
 | `IPN_POOL_AUTHORITY` | 4 | 1–8 | Connection pool size of the independent authority. Must not exceed its login connection limit (1 to 8). |
 | `IPN_POOL_FINALITY` | 2 | 1–8 | Connection pool size of the finality service. Must not exceed its login connection limit. |
@@ -28,6 +33,10 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_GATEWAY_WORKERS` | 4 | 1–32 | Worker threads per participant gateway; also its connection pool size. The bank's gateway login limit must be at least this. |
 | `IPN_GATEWAY_QUEUE` | 32 | 1–256 | Requests a participant gateway queues while all workers are busy; beyond this it refuses. |
 | `IPN_GATEWAY_REQUESTS_PER_SECOND` | 200 | 1–10000 | Requests per second a participant gateway accepts before answering 429. |
+| `IPN_GATEWAY_REQUEST_DEADLINE_SECONDS` | 10 | 1–120 | Seconds a bank may take to send one whole request (headers and body). Slower connections are closed, so slow senders cannot hold the gateway. |
+| `IPN_GATEWAY_RESPONSE_DEADLINE_SECONDS` | 30 | 2–300 | Seconds from a request's arrival to its response being sent. Must exceed GATEWAY_WAIT_MAX_SECONDS so long polls are not cut off. |
+| `IPN_GATEWAY_IDLE_SECONDS` | 30 | 1–600 | Seconds an idle keep-alive connection to a participant gateway stays open. |
+| `IPN_GATEWAY_MAX_HEADERS` | 64 | 16–200 | Most request headers a participant gateway accepts in one request. |
 | `IPN_GATEWAY_WAIT_MAX_SECONDS` | 20 | 0–25 | Longest a gateway holds a /v1/cop/pending or /v1/cop/status call open waiting for news (the caller asks for up to this). 0 turns waiting off. |
 | `IPN_GATEWAY_WAITERS` | 2 | 0–31 | Calls one participant gateway may hold open waiting at once. Must be below GATEWAY_WORKERS so waiting never starves other requests; beyond it, calls answer at once. |
 | `IPN_NOTIFY_RECHECK_MS` | 1000 | 50–5000 | Milliseconds a waiting call or idle worker re-checks the database if no notification arrives. Must stay below DB_SOCKET_TIMEOUT_SECONDS. |
@@ -45,6 +54,8 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_FINALITY_BATCH` | 16 | 1–1000 | Finality evidence items signed per pass. |
 | `IPN_SECURITY_MONITOR_POLL_MS` | 1000 | 100–60000 | Milliseconds between security monitor evaluations. |
 | `IPN_RISK_POLL_MS` | 1000 | 100–60000 | Milliseconds between financial risk worker passes. |
+| `IPN_WITNESS_POLL_MS` | 1000 | 100–60000 | Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance. |
+| `IPN_WITNESS_JOURNAL_BATCH` | 500 | 1–10000 | Ledger entries the witness reads per query while catching up. |
 | `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per run of the operator overdue sweep. |
 
 Pool sizes must not exceed the connection limit of the role's database login. `GatewayIsolation` refuses to start a gateway whose login allows fewer connections than `IPN_GATEWAY_WORKERS`.
@@ -67,6 +78,9 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `name_enquiry_harvest_not_found` | 15 | 3–100000 | NOT_FOUND answers in the window at which a sending institution is suspected of guessing account numbers. |
 | `name_enquiry_harvest_ratio_percent` | 40 | 1–100 | Share of NOT_FOUND among its answers in the window that must also be reached. |
 | `name_enquiry_block_seconds` | 900 | 60–86400 | How long a suspected harvester may not send name enquiries. Lift early: `UPDATE name_enquiry_suspensions SET lifted_at=now(), lifted_by=session_user WHERE participant='X' AND lifted_at IS NULL`. |
+| `name_enquiry_retention_seconds` | 2592000 | 172800–315360000 | How long a looked-up account name and number are kept (30 days by default) before `operator erase-personal-data` removes them (V043). |
+| `personal_data_erase_batch` | 500 | 1–100000 | Name enquiries erased per call of the erase job. |
+| `witness_auto_pause` | 1 | 0–1 | 1: a participant whose balance the witness cannot explain from signed evidence is paused at once (V044). |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
 
 To change one, as the database owner:

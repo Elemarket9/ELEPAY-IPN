@@ -18,11 +18,15 @@ public final class Database {
         config.setDataSource(dataSource(prefix));
         config.setPoolName("ipn-" + name);
         config.setMaximumPoolSize(maxSize);
-        config.setMinimumIdle(Math.min(2, maxSize));
-        config.setConnectionTimeout(5_000);
-        config.setValidationTimeout(2_000);
-        config.setIdleTimeout(120_000);
-        config.setMaxLifetime(600_000);
+        long connect = Settings.get(Settings.Key.DB_POOL_CONNECTION_TIMEOUT_MS), validate = Settings.get(Settings.Key.DB_POOL_VALIDATION_TIMEOUT_MS);
+        long idle = Settings.get(Settings.Key.DB_POOL_IDLE_TIMEOUT_MS), lifetime = Settings.get(Settings.Key.DB_POOL_MAX_LIFETIME_MS);
+        if (validate >= connect) throw new IllegalStateException("IPN_DB_POOL_VALIDATION_TIMEOUT_MS must be below IPN_DB_POOL_CONNECTION_TIMEOUT_MS");
+        if (idle >= lifetime) throw new IllegalStateException("IPN_DB_POOL_IDLE_TIMEOUT_MS must be below IPN_DB_POOL_MAX_LIFETIME_MS");
+        config.setMinimumIdle(Math.min(Settings.getInt(Settings.Key.DB_POOL_MIN_IDLE), maxSize));
+        config.setConnectionTimeout(connect);
+        config.setValidationTimeout(validate);
+        config.setIdleTimeout(idle);
+        config.setMaxLifetime(lifetime);
         config.setRegisterMbeans(false);
         return new HikariDataSource(config);
     }
@@ -33,9 +37,21 @@ public final class Database {
         db.setUser(required(prefix+"_USER"));
         var password = System.getenv(prefix+"_PASSWORD");
         if (password != null) db.setPassword(password);
+        requireTlsOffLoopback(prefix, db);
         db.setConnectTimeout(Settings.getInt(Settings.Key.DB_CONNECT_TIMEOUT_SECONDS));
         db.setSocketTimeout(Settings.getInt(Settings.Key.DB_SOCKET_TIMEOUT_SECONDS));
         return db;
+    }
+
+    /** Database traffic that leaves the host must be encrypted and the server authenticated: any non-loopback
+     * host requires sslmode=verify-full in PREFIX_URL. Loopback (127.0.0.0/8, ::1, localhost) is exempt. */
+    public static void requireTlsOffLoopback(String prefix, PGSimpleDataSource db) {
+        for (String host : db.getServerNames()) {
+            String h = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
+            boolean loopback = h.equals("localhost") || h.equals("::1") || h.matches("127(\\.\\d{1,3}){3}");
+            if (!loopback && !"verify-full".equals(db.getSslMode()))
+                throw new IllegalStateException(prefix + "_URL points at " + host + ": add sslmode=verify-full (and sslrootcert) for database traffic off this host");
+        }
     }
 
     private static String required(String name) {

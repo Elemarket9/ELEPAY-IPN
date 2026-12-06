@@ -44,6 +44,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
         if(concurrency<1||concurrency>32||queue<1||queue>256)throw new IllegalArgumentException("bounds");
         this.actor=actor;this.auth=Objects.requireNonNull(auth);this.api=Objects.requireNonNull(api);this.signer=Objects.requireNonNull(signer);
         Objects.requireNonNull(context);
+        applyDeadlines();
         server=HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(),port),queue);
         workers=new ThreadPoolExecutor(concurrency,concurrency,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),
             Thread.ofPlatform().name("ipn-https-"+actor+"-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
@@ -56,6 +57,17 @@ public final class NativeParticipantGateway implements AutoCloseable {
         server.setExecutor(workers);server.createContext("/",x->handle((HttpsExchange)x));server.start();
     }
     public int port(){return server.getAddress().getPort();}
+    /** The JDK HTTPS server reads these once, when its first server is created, and by default sets no request
+     * deadline: a half-sent request stays open indefinitely. Applied from settings before any server exists. */
+    static synchronized void applyDeadlines(){
+        long request=Settings.get(Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS),response=Settings.get(Settings.Key.GATEWAY_RESPONSE_DEADLINE_SECONDS);
+        if(response<=Settings.get(Settings.Key.GATEWAY_WAIT_MAX_SECONDS))
+            throw new IllegalStateException("IPN_GATEWAY_RESPONSE_DEADLINE_SECONDS must exceed IPN_GATEWAY_WAIT_MAX_SECONDS");
+        System.setProperty("sun.net.httpserver.maxReqTime",Long.toString(request));
+        System.setProperty("sun.net.httpserver.maxRspTime",Long.toString(response));
+        System.setProperty("sun.net.httpserver.idleInterval",Long.toString(Settings.get(Settings.Key.GATEWAY_IDLE_SECONDS)));
+        System.setProperty("sun.net.httpserver.maxReqHeaders",Long.toString(Settings.get(Settings.Key.GATEWAY_MAX_HEADERS)));
+    }
     private void handle(HttpsExchange x)throws IOException{
         try(x){
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null){

@@ -1,0 +1,127 @@
+package com.elepay.ipn.verification;
+
+import com.elepay.ipn.iso.IsoProfile;
+import com.elepay.ipn.kernel.Database;
+import com.elepay.ipn.ledger.JdbcClearingStore;
+import com.elepay.ipn.proof.FundingInstruction;
+import com.elepay.ipn.proof.KeyAttestation;
+import com.elepay.ipn.proof.SettlementVerifier;
+import com.elepay.ipn.proof.TrustAnchor;
+import com.elepay.ipn.witness.Witness;
+import com.elepay.ipn.witness.WitnessLog;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import org.postgresql.ds.PGSimpleDataSource;
+
+/**
+ * Signed funding and the outside witness, attacked by the database owner (who can disable triggers and rewrite
+ * rows). Every way of creating money outside a settlement-agent-signed funding instruction or a bank-signed
+ * settlement must be caught by the witness, which trusts only the pinned scheme authority.
+ * Run last in the suite: the witness also flags (and pauses) the older fixtures' unfunded test banks.
+ */
+public final class WitnessChecks {
+    private static final String A="WIT-A",B="WIT-B",C="WIT-C";
+    private final PGSimpleDataSource owner=Database.dataSource("IPN_OWNER");
+    private final PGSimpleDataSource runtime=Database.dataSource("IPN_DB");
+    private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
+    private final TestMandates banks=new TestMandates(owner);
+    private KeyPair authorityPq,authorityEc,agentPq,agentEc;
+    private TrustAnchor anchor;private String agentAttestation;
+
+    public static void main(String[] args)throws Exception{new WitnessChecks().run();}
+
+    private void run()throws Exception{
+        authorityPq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();authorityEc=ec();
+        anchor=new TrustAnchor("scheme-2026",authorityPq.getPublic(),authorityEc.getPublic());
+        agentPq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();agentEc=ec();
+        agentAttestation=KeyAttestation.issue(FundingInstruction.AGENT,"agent-1",agentPq.getPublic(),agentEc.getPublic(),
+            Instant.now().minus(Duration.ofHours(1)),Instant.now().plus(Duration.ofDays(1)),"scheme-2026",authorityPq.getPrivate(),authorityEc.getPrivate()).encode();
+        exec("INSERT INTO participants(id) VALUES ('"+A+"'),('"+B+"'),('"+C+"')");
+        exec("CREATE ROLE test_witness LOGIN IN ROLE ipn_witness NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD 'disposable-witness-password'");
+        var login=new PGSimpleDataSource();login.setURL(System.getenv("IPN_OWNER_URL"));login.setUser("test_witness");login.setPassword("disposable-witness-password");
+        for(String bank:new String[]{A,B}){
+            var s=banks.signer(bank);
+            var a=KeyAttestation.issue(bank,s.keyId(),s.pq().getPublic(),s.ec().getPublic(),Instant.now().minus(Duration.ofHours(1)),
+                Instant.now().plus(Duration.ofDays(1)),"scheme-2026",authorityPq.getPrivate(),authorityEc.getPrivate());
+            exec("INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES('"+bank+"','"+s.keyId()+"','"+a.encode()+"')");
+        }
+
+        // Liquidity comes only from the settlement agent's signed instructions.
+        fund(A,"FUND","500.00",agentPq,agentEc,agentAttestation);
+        fund(B,"FUND","300.00",agentPq,agentEc,agentAttestation);
+        fund(C,"FUND","100.00",agentPq,agentEc,agentAttestation);
+        UUID paid=UUID.randomUUID();
+        check(banks.authorize(A,B,paid,"25.00"),"A signs 25.00 to B");
+        ledger.reserve(A,B,paid,"25.00");
+        check(banks.decide(ledger,B,paid,JdbcClearingStore.Decision.ACCEPT).state()==JdbcClearingStore.State.SETTLED_FINAL,"B accepts; settled");
+        var witness=new Witness(login,anchor,new SettlementVerifier(anchor,new IsoProfile()),null);
+        var clean=mine(witness.pass());
+        check(clean.isEmpty(),"funded banks and a signed settlement are fully explained: "+clean);
+        System.out.println("PASS: witness explains every balance from signed funding and a bank-signed settlement");
+
+        // The owner cannot simply raise an opening balance.
+        try{exec("UPDATE positions SET opening=opening+100,available=available+100 WHERE participant='"+A+"'");throw new AssertionError("opening raised");}
+        catch(SQLException refused){check("55000".equals(refused.getSQLState()),refused.toString());}
+        // An owner who disables that guard is caught by the witness, and A is paused.
+        exec("ALTER TABLE positions DISABLE TRIGGER positions_opening_signed");
+        try{exec("UPDATE positions SET opening=opening+100,available=available+100 WHERE participant='"+A+"'");}
+        finally{exec("ALTER TABLE positions ENABLE TRIGGER positions_opening_signed");}
+        var minted=mine(witness.pass());
+        check(has(minted,A,"UNBACKED_OPENING"),"minted opening caught: "+minted);
+        check(count("SELECT count(*) FROM governance_controls WHERE scope='"+A+"' AND paused")==1,"minting bank paused");
+        check(count("SELECT count(*) FROM witness_alarms WHERE participant='"+A+"' AND kind='UNBACKED_OPENING' AND action='SCOPED_PAUSE'")==1,"alarm recorded with the pause");
+        System.out.println("PASS: liquidity added by editing the database is caught and the participant paused");
+
+        // A funding instruction the owner signs with a self-made authority does not count.
+        KeyPair fakePq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),fakeEc=ec(),rogueAuthPq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),rogueAuthEc=ec();
+        String rogue=KeyAttestation.issue(FundingInstruction.AGENT,"agent-1",fakePq.getPublic(),fakeEc.getPublic(),Instant.now().minus(Duration.ofHours(1)),
+            Instant.now().plus(Duration.ofDays(1)),"scheme-2026",rogueAuthPq.getPrivate(),rogueAuthEc.getPrivate()).encode();
+        fund(C,"FUND","1000.00",fakePq,fakeEc,rogue);
+        var forged=mine(witness.pass());
+        check(has(forged,C,"INVALID_FUNDING")&&has(forged,C,"UNBACKED_OPENING"),"forged funding caught: "+forged);
+        System.out.println("PASS: a funding instruction not signed under the scheme authority's attestation is refused by the witness");
+
+        // Changing available (not opening) breaks the signed balance.
+        exec("UPDATE positions SET available=available+50 WHERE participant='"+B+"'");
+        check(has(mine(witness.pass()),B,"BALANCE_MISMATCH"),"inflated available caught");
+        // Rewriting verified history: delete a funding the witness already verified.
+        exec("ALTER TABLE funding_instructions DISABLE TRIGGER funding_instructions_immutable");
+        try{exec("DELETE FROM funding_instructions WHERE participant='"+A+"' AND amount=500");}
+        finally{exec("ALTER TABLE funding_instructions ENABLE TRIGGER funding_instructions_immutable");}
+        check(witness.pass().stream().anyMatch(a->a.kind().equals("HISTORY_REWRITTEN")),"removed verified funding caught");
+        System.out.println("PASS: inflated balances and rewritten funding history are caught");
+
+        // The witness's own log refuses to start once edited.
+        var dir=Files.createTempDirectory("witness");var file=dir.resolve("witness.log");
+        var log=new WitnessLog(file);log.record(witness.checkpoint(),1);
+        log.record(new Witness.Checkpoint(witness.checkpoint().sequence(),witness.checkpoint().head(),0,"0".repeat(64)),2);
+        check(new WitnessLog(file).lastCheckpoint()!=null,"intact log reopens");
+        Files.writeString(file,Files.readString(file).replaceFirst("\"alarms\":1","\"alarms\":0"));
+        try{new WitnessLog(file);throw new AssertionError("edited log accepted");}catch(java.io.IOException expected){/* refused */}
+        // The witness login reads only through its functions.
+        try(var c=login.getConnection();var s=c.createStatement()){s.execute("SELECT * FROM positions");throw new AssertionError("witness read a table");}
+        catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+        try(var c=runtime.getConnection();var s=c.createStatement()){s.execute("SELECT * FROM witness_positions()");throw new AssertionError("runtime used the witness feed");}
+        catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+        System.out.println("PASS: the witness log is tamper-evident and the witness login has no table access; the runtime cannot impersonate it");
+    }
+
+    private void fund(String who,String direction,String amount,KeyPair pq,KeyPair ec,String attestation)throws Exception{
+        var f=FundingInstruction.issue(UUID.randomUUID(),who,direction,new BigDecimal(amount),"agent-1",pq.getPublic(),ec.getPublic(),attestation,pq.getPrivate(),ec.getPrivate());
+        try(var c=owner.getConnection();var p=c.prepareStatement("SELECT ipn_apply_funding(?)")){p.setString(1,f.encode());p.execute();}
+    }
+    private static List<Witness.Alarm> mine(List<Witness.Alarm> all){return all.stream().filter(a->a.participant().startsWith("WIT-")).toList();}
+    private static boolean has(List<Witness.Alarm> alarms,String who,String kind){return alarms.stream().anyMatch(a->a.participant().equals(who)&&a.kind().equals(kind));}
+    private void exec(String sql)throws SQLException{try(var c=owner.getConnection();var s=c.createStatement()){s.execute(sql);}}
+    private long count(String sql)throws SQLException{try(var c=owner.getConnection();var s=c.createStatement();var r=s.executeQuery(sql)){r.next();return r.getLong(1);}}
+    private static KeyPair ec()throws Exception{var g=KeyPairGenerator.getInstance("EC");g.initialize(new ECGenParameterSpec("secp256r1"));return g.generateKeyPair();}
+    private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
+}

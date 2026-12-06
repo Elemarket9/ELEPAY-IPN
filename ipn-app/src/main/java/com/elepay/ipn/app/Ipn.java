@@ -36,7 +36,9 @@ public final class Ipn {
         ROLES.put("risk", FinancialRiskService::main);
         ROLES.put("operator", Main::main);                             // audit | sweep-overdue
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
-        ROLES.put("scheme-authority", SchemeAuthorityTool::main);       // key custodian only: keygen | attest
+        ROLES.put("scheme-authority", SchemeAuthorityTool::main);
+        ROLES.put("settlement-agent", com.elepay.ipn.proof.SettlementAgentTool::main);   // settlement account holder only: keygen | fund
+        ROLES.put("witness", com.elepay.ipn.witness.WitnessService::main);             // outside witness, not run by the IPN operator       // key custodian only: keygen | attest
     }
 
     public static void main(String[] args) throws Exception {

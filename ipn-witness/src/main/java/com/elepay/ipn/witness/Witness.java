@@ -1,0 +1,215 @@
+package com.elepay.ipn.witness;
+
+import com.elepay.ipn.kernel.JournalDigest;
+import com.elepay.ipn.kernel.Settings;
+import com.elepay.ipn.proof.FundingInstruction;
+import com.elepay.ipn.proof.SettlementProof;
+import com.elepay.ipn.proof.SettlementVerifier;
+import com.elepay.ipn.proof.TrustAnchor;
+import java.math.BigDecimal;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import javax.sql.DataSource;
+
+/**
+ * Recomputes every participant's balance from evidence IPN cannot forge, and compares it with IPN's books.
+ *
+ * Trusted inputs: the pinned scheme authority's public keys, nothing else. A funding instruction counts only if
+ * the settlement agent signed it under an attested key; a ledger entry counts only if its settlement proof
+ * verifies (the sender's signed instruction naming this receiver and amount, and the receiver's signed
+ * acceptance). Anything else in IPN's books is unexplained money: the witness raises an alarm and, by default,
+ * the database pauses that participant. It also remembers what it has verified (in memory and in its own
+ * {@link WitnessLog}), so a later rewrite of that history is caught too.
+ */
+public final class Witness {
+    public record Alarm(String participant,String kind,String detail){
+        public String key(){return participant+"|"+kind;}
+    }
+    /** What the witness had verified when it last wrote its log: ledger position and funding history. */
+    public record Checkpoint(long sequence,String head,int fundings,String fundingsDigest){}
+
+    private static final byte[] GENESIS=new byte[32];
+    private final DataSource db;
+    private final TrustAnchor anchor;
+    private final SettlementVerifier verifier;
+    private final Checkpoint remembered;
+    private long sequence;
+    private byte[] head=GENESIS.clone();
+    private final Map<String,BigDecimal> booked=new HashMap<>();
+    private final Map<String,Alarm> standing=new HashMap<>();   // ledger-entry alarms persist once found
+    private final Map<UUID,String> seenFundings=new LinkedHashMap<>();
+    private Map<String,Alarm> active=new LinkedHashMap<>();
+    private List<UUID> fundingOrder=List.of();
+
+    public Witness(DataSource db,TrustAnchor anchor,SettlementVerifier verifier,Checkpoint remembered){
+        this.db=Objects.requireNonNull(db);this.anchor=Objects.requireNonNull(anchor);this.verifier=Objects.requireNonNull(verifier);
+        this.remembered=remembered;
+    }
+
+    /** One pass: read a consistent snapshot, verify, compare; then record alarms that started or cleared. */
+    public List<Alarm> pass()throws SQLException{
+        var found=new LinkedHashMap<String,Alarm>();
+        try(Connection c=db.getConnection()){
+            c.setAutoCommit(false);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setReadOnly(true);
+            Map<String,BigDecimal> funded=fundings(c,found);
+            journal(c,found);
+            positions(c,funded,found);
+            c.commit();
+        }
+        found.putAll(standing);
+        record(found);
+        return List.copyOf(found.values());
+    }
+
+    private Map<String,BigDecimal> fundings(Connection c,Map<String,Alarm> found)throws SQLException{
+        var funded=new HashMap<String,BigDecimal>();var order=new ArrayList<UUID>();var present=new LinkedHashSet<UUID>();
+        try(var p=c.prepareStatement("SELECT * FROM witness_fundings()")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    UUID id=r.getObject("instruction_id",UUID.class);String who=r.getString("participant"),encoded=r.getString("encoded");
+                    present.add(id);order.add(id);
+                    String before=seenFundings.get(id);
+                    if(before!=null&&!before.equals(encoded))add(found,who,"HISTORY_REWRITTEN","funding instruction "+id+" changed after it was verified");
+                    String why;
+                    try{
+                        var f=FundingInstruction.decode(encoded);
+                        if(!f.id().equals(id)||!f.participant().equals(who)||!f.direction().equals(r.getString("direction"))
+                                ||f.amount().compareTo(r.getBigDecimal("amount"))!=0)why="stored terms differ from the signed instruction";
+                        else why=f.verify(anchor);
+                        if(why==null){
+                            funded.merge(who,"FUND".equals(f.direction())?f.amount():f.amount().negate(),BigDecimal::add);
+                            seenFundings.putIfAbsent(id,encoded);
+                        }
+                    }catch(RuntimeException e){why="unreadable funding instruction";}
+                    if(why!=null)add(found,who,"INVALID_FUNDING","funding instruction "+id+": "+why);
+                }
+            }
+        }
+        for(UUID id:seenFundings.keySet())if(!present.contains(id))add(found,"*","HISTORY_REWRITTEN","verified funding instruction "+id+" was removed");
+        if(remembered!=null&&fundingOrder.isEmpty()){
+            if(order.size()<remembered.fundings()||!digest(order.subList(0,remembered.fundings())).equals(remembered.fundingsDigest()))
+                add(found,"*","HISTORY_REWRITTEN","funding history differs from the witness log");
+        }
+        fundingOrder=List.copyOf(order);
+        return funded;
+    }
+
+    private void journal(Connection c,Map<String,Alarm> found)throws SQLException{
+        int batch=Settings.getInt(Settings.Key.WITNESS_JOURNAL_BATCH);
+        if(sequence>0){         // what was verified must still be there, unchanged
+            try(var p=c.prepareStatement("SELECT seq,entry_hash FROM witness_journal(?,1)")){
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setLong(1,sequence-1);
+                try(var r=p.executeQuery()){
+                    if(!r.next()||r.getLong(1)!=sequence||!MessageDigest.isEqual(r.getBytes(2),head))
+                        standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+sequence+" changed or vanished after it was verified"));
+                }
+            }
+        }
+        while(true){
+            int rows=0;
+            try(var p=c.prepareStatement("SELECT * FROM witness_journal(?,?)")){
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setLong(1,sequence);p.setInt(2,batch);
+                try(var r=p.executeQuery()){while(r.next()){rows++;entry(r);}}
+            }
+            if(rows<batch)break;
+        }
+        try(var p=c.prepareStatement("SELECT seq,hash FROM witness_chain_head()");var r=p.executeQuery()){
+            if(!r.next()||r.getLong(1)!=sequence||!MessageDigest.isEqual(r.getBytes(2),head))
+                add(found,"*","BROKEN_CHAIN","ledger head does not match the verified chain");
+        }
+    }
+
+    private void entry(ResultSet r)throws SQLException{
+        long seq=r.getLong("seq");UUID transfer=r.getObject("transfer",UUID.class);
+        String debit=r.getString("debit"),credit=r.getString("credit");BigDecimal amount=r.getBigDecimal("amount");
+        byte[] prev=r.getBytes("prev_hash"),hash=r.getBytes("entry_hash");
+        if(seq!=sequence+1||!MessageDigest.isEqual(prev,head)||!MessageDigest.isEqual(hash,JournalDigest.hash(prev,seq,transfer,debit,credit,amount)))
+            standing.putIfAbsent("*|BROKEN_CHAIN",new Alarm("*","BROKEN_CHAIN","ledger entry "+seq+" does not continue the verified chain"));
+        if(remembered!=null&&seq==remembered.sequence()&&!HexFormat.of().formatHex(hash).equals(remembered.head()))
+            standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+seq+" differs from the witness log"));
+        String why=proofProblem(r,transfer,debit,credit,amount,seq,prev,hash);
+        if(why==null){
+            booked.merge(debit,amount.negate(),BigDecimal::add);booked.merge(credit,amount,BigDecimal::add);
+        }else{
+            standing.putIfAbsent(credit+"|UNSIGNED_SETTLEMENT",new Alarm(credit,"UNSIGNED_SETTLEMENT","ledger entry "+seq+" ("+transfer+"): "+why));
+        }
+        sequence=seq;head=hash;
+    }
+
+    /** Null when the entry carries a settlement proof that verifies against the pinned scheme authority. */
+    private String proofProblem(ResultSet r,UUID transfer,String debit,String credit,BigDecimal amount,long seq,byte[] prev,byte[] hash)throws SQLException{
+        if(r.getString("i_operation")==null||r.getString("a_operation")==null)return "no signed instruction and acceptance behind it";
+        if(r.getString("i_attestation")==null||r.getString("a_attestation")==null)return "a signing key has no scheme-authority attestation";
+        try{
+            var hex=HexFormat.of();
+            var instruction=new SettlementProof.Signed(debit,r.getString("i_key_id"),r.getString("i_operation"),r.getObject("i_request",UUID.class),
+                r.getString("i_signed"),r.getBytes("i_body"),r.getBytes("i_pq"),r.getBytes("i_ec"),r.getBytes("i_ml_dsa"),r.getBytes("i_ecdsa"),r.getString("i_attestation"));
+            var acceptance=new SettlementProof.Signed(credit,r.getString("a_key_id"),r.getString("a_operation"),r.getObject("a_request",UUID.class),
+                r.getString("a_signed"),r.getBytes("a_body"),r.getBytes("a_pq"),r.getBytes("a_ec"),r.getBytes("a_ml_dsa"),r.getBytes("a_ecdsa"),r.getString("a_attestation"));
+            var proof=new SettlementProof(transfer,debit,credit,amount,seq,hex.formatHex(prev),hex.formatHex(hash),instruction,acceptance);
+            var verdict=verifier.verify(proof.encode(),debit,SettlementVerifier.Role.SENDER);
+            return verdict.valid()?null:verdict.reason();
+        }catch(RuntimeException e){return "unreadable settlement evidence";}
+    }
+
+    private void positions(Connection c,Map<String,BigDecimal> funded,Map<String,Alarm> found)throws SQLException{
+        try(var p=c.prepareStatement("SELECT * FROM witness_positions()")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    String who=r.getString("participant");
+                    BigDecimal opening=r.getBigDecimal("opening"),available=r.getBigDecimal("available"),reserved=r.getBigDecimal("reserved"),holds=r.getBigDecimal("holds");
+                    BigDecimal signed=funded.getOrDefault(who,BigDecimal.ZERO),net=booked.getOrDefault(who,BigDecimal.ZERO);
+                    if(opening.compareTo(signed)!=0)
+                        add(found,who,"UNBACKED_OPENING","opening balance "+opening.toPlainString()+" but signed funding totals "+signed.toPlainString());
+                    if(available.add(reserved).compareTo(signed.add(net))!=0)
+                        add(found,who,"BALANCE_MISMATCH","books hold "+available.add(reserved).toPlainString()+" but signed funding and verified settlements give "+signed.add(net).toPlainString());
+                    if(reserved.compareTo(holds)!=0)
+                        add(found,who,"HOLDS_MISMATCH","reserved "+reserved.toPlainString()+" but pending payments total "+holds.toPlainString());
+                }
+            }
+        }
+    }
+
+    /** Alarms that started are raised (and, by default, pause the participant); alarms that ended are marked cleared. */
+    private void record(Map<String,Alarm> found)throws SQLException{
+        try(Connection c=db.getConnection()){
+            c.setAutoCommit(true);
+            for(var a:found.values())if(!active.containsKey(a.key()))raise(c,a.participant(),a.kind(),a.detail());
+            for(var a:active.values())if(!found.containsKey(a.key()))raise(c,a.participant(),"CLEARED",a.kind()+" no longer observed");
+        }
+        active=new LinkedHashMap<>(found);
+    }
+    private static void raise(Connection c,String who,String kind,String detail)throws SQLException{
+        try(var p=c.prepareStatement("SELECT witness_raise(?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,who);p.setString(2,kind);p.setString(3,detail);
+            try(var r=p.executeQuery()){r.next();System.err.println("WITNESS "+kind+" "+who+": "+detail+" -> "+r.getString(1));}
+        }
+    }
+
+    public Checkpoint checkpoint(){return new Checkpoint(sequence,HexFormat.of().formatHex(head),fundingOrder.size(),digest(fundingOrder));}
+    public List<Alarm> active(){return List.copyOf(active.values());}
+
+    private static void add(Map<String,Alarm> found,String who,String kind,String detail){found.putIfAbsent(who+"|"+kind,new Alarm(who,kind,detail));}
+    static String digest(List<UUID> ids){
+        try{
+            var d=MessageDigest.getInstance("SHA-256");
+            for(UUID id:ids)d.update((id+"\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            return HexFormat.of().formatHex(d.digest());
+        }catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+    }
+}

@@ -109,3 +109,14 @@ jobs:
             exit 1
           fi
           echo 'PASS: real backup restore reconciles and matches external checkpoint; modified data rejected'
+      - name: Verify the outside witness against database-owner tampering
+        # Last: it tampers with balances as the database owner would, so the audit and backup checks run first.
+        env:
+          IPN_ENV: development
+          IPN_DB_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
+          IPN_DB_USER: ipn_app
+          IPN_DB_PASSWORD: disposable-ci-app-password
+          IPN_OWNER_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
+          IPN_OWNER_USER: ipn_owner
+          IPN_OWNER_PASSWORD: disposable-ci-owner-password
+        run: java -cp "$IPN_CP" com.elepay.ipn.verification.WitnessChecks

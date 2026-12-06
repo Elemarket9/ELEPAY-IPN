@@ -334,9 +334,9 @@ public final class IsoChecks {
         // A malicious database writer cannot manufacture a valid signed payment.
         var forged=payment();UUID forgedReq=admit(a,"pacs.008",forged.at(),credit(forged,"1.00"));
         // Disposable owner simulates stored evidence corruption, not a runtime operation.
-        execute("ALTER TABLE ingress_inbox DISABLE TRIGGER no_ingress_mutation");
+        execute("ALTER TABLE ingress_inbox DISABLE TRIGGER no_ingress_mutation");execute("ALTER TABLE ingress_inbox DISABLE TRIGGER ingress_erase_only");
         try{execute("UPDATE ingress_inbox SET pq_signature=decode(repeat('00',3309),'hex') WHERE request_id='"+forgedReq+"'");}
-        finally{execute("ALTER TABLE ingress_inbox ENABLE TRIGGER no_ingress_mutation");}
+        finally{execute("ALTER TABLE ingress_inbox ENABLE TRIGGER no_ingress_mutation");execute("ALTER TABLE ingress_inbox ENABLE TRIGGER ingress_erase_only");}
         error(processor.process(A,forgedReq),"admission_credential_invalid");
         check(count("SELECT count(*) FROM transfers WHERE id=?",forged.id())==0,"invalid signature no reserve");
         var rev=payment();UUID revReq=admit(a,"pacs.008",rev.at(),credit(rev,"1.00"));
