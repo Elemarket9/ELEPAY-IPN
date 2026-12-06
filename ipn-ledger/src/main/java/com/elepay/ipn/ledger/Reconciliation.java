@@ -11,7 +11,7 @@ import static com.elepay.ipn.ledger.LedgerSql.one;
 
 /**
  * Independent consistency audit over one snapshot: recomputes the journal hash chain from genesis, checks the
- * chain head, then checks in one query that positions, holds, transfers, references, returns, mandates,
+ * chain head, then checks in one query that positions (and each stripe), holds, transfers, references, returns, mandates,
  * event streams and daily usage all agree. Returns false on the first inconsistency.
  */
 final class Reconciliation {
@@ -47,11 +47,19 @@ final class Reconciliation {
                    holds AS (SELECT sender,sum(amount) AS amount FROM transfers WHERE state IN ('AWAITING','PENDING_INQUIRY')
                              GROUP BY sender),
                    streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient),
-                   admissions AS (SELECT sender AS participant,admission_day AS business_day,sum(amount) AS admitted FROM transfers GROUP BY sender,admission_day)
+                   admissions AS (SELECT sender AS participant,admission_day AS business_day,stripe,sum(amount) AS admitted FROM transfers GROUP BY sender,admission_day,stripe)
                 SELECT EXISTS (
                    SELECT 1 FROM positions p LEFT JOIN booked b USING(participant)
                    LEFT JOIN holds h ON h.sender=p.participant
                    WHERE p.available+p.reserved<>p.opening+coalesce(b.delta,0) OR p.reserved<>coalesce(h.amount,0)
+                ) OR EXISTS (
+                   -- Striped positions (V047): each stripe's reservation equals the pending payments reserved on it.
+                   SELECT 1 FROM position_stripes s LEFT JOIN (SELECT sender,stripe,sum(amount) AS amount FROM transfers
+                     WHERE state IN ('AWAITING','PENDING_INQUIRY') GROUP BY sender,stripe) h ON h.sender=s.participant AND h.stripe=s.stripe
+                   WHERE s.reserved<>coalesce(h.amount,0)
+                ) OR EXISTS (
+                   SELECT 1 FROM transfers t WHERE t.state IN ('AWAITING','PENDING_INQUIRY')
+                   AND NOT EXISTS(SELECT 1 FROM position_stripes s WHERE s.participant=t.sender AND s.stripe=t.stripe)
                 ) OR EXISTS (
                    SELECT 1 FROM transfers t LEFT JOIN journal j ON j.transfer=t.id
                    WHERE (t.state='SETTLED_FINAL')<>(j.transfer IS NOT NULL)
@@ -110,8 +118,8 @@ final class Reconciliation {
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
                 ) OR EXISTS (
-                   SELECT 1 FROM participant_daily_usage u FULL JOIN admissions a USING(participant,business_day)
-                   WHERE u.admitted IS DISTINCT FROM a.admitted
+                   SELECT 1 FROM participant_daily_usage u FULL JOIN admissions a USING(participant,business_day,stripe)
+                   WHERE coalesce(u.admitted,0)<>coalesce(a.admitted,0)
                 ) OR EXISTS (
                    SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
                    WHERE NOT EXISTS (

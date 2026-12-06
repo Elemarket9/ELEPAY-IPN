@@ -431,7 +431,7 @@ public final class IsoChecks {
         execute("UPDATE ipn_settings SET value=1 WHERE key='dispatch_max_attempts'");
         try(var holder=admin.getConnection()){
             holder.setAutoCommit(false);
-            try(var lock=holder.createStatement()){lock.execute("SELECT 1 FROM positions WHERE participant='BANK-A' FOR UPDATE");}
+            try(var lock=holder.createStatement()){lock.execute("SELECT 1 FROM position_stripes WHERE participant='BANK-A' FOR UPDATE");}
             check(dispatch.runOnce(A),"stuck message claimed");
             holder.rollback();
         }finally{execute("UPDATE ipn_settings SET value=20 WHERE key='dispatch_max_attempts'");}

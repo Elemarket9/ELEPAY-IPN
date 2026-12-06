@@ -68,7 +68,7 @@ echo "--- outside witness after the payments (it trusts only the scheme authorit
 echo "  alarms for E2E banks: $(q "SELECT count(*) FROM witness_alarms WHERE participant LIKE 'E2E-%'")  (bootstrap test banks with unsigned liquidity: $(q "SELECT count(DISTINCT participant) FROM witness_alarms WHERE participant LIKE 'BANK-%' AND kind='UNBACKED_OPENING'") flagged)"
 [ "$(q "SELECT count(*) FROM witness_alarms WHERE participant LIKE 'E2E-%'")" = 0 ] || rc=1
 echo "--- attack: the database owner disables the guard and adds 500.00 GHS to E2E-A's opening balance"
-q "ALTER TABLE positions DISABLE TRIGGER positions_opening_signed; UPDATE positions SET opening=opening+500,available=available+500 WHERE participant='E2E-A'; ALTER TABLE positions ENABLE TRIGGER positions_opening_signed"
+q "ALTER TABLE position_accounts DISABLE TRIGGER positions_opening_signed; UPDATE positions SET opening=opening+500,available=available+500 WHERE participant='E2E-A'; ALTER TABLE position_accounts ENABLE TRIGGER positions_opening_signed"
 t0=$(date +%s%N)
 for i in $(seq 1 40); do [ "$(q "SELECT count(*) FROM witness_alarms WHERE participant='E2E-A' AND kind='UNBACKED_OPENING'")" != 0 ] && break; sleep 0.25; done
 echo "  witness: $(q "SELECT kind||' -> '||action||': '||detail FROM witness_alarms WHERE participant='E2E-A' ORDER BY sequence LIMIT 1") (after $(( ($(date +%s%N)-t0)/1000000 )) ms)"

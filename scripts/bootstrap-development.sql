@@ -5,7 +5,7 @@ INSERT INTO positions(participant,opening,available) SELECT id,1000,1000 FROM pa
 GRANT USAGE ON SCHEMA public TO ipn_app;
 GRANT EXECUTE ON FUNCTION lock_ipn_participants(text,text), lock_participant_event_cursors(text[]) TO ipn_app;
 -- Read-only: every money movement goes through ipn_reserve / ipn_decide / ipn_mark_overdue (V034).
-GRANT SELECT ON participants,positions,transfers,journal,chain_head,participant_event,participant_event_cursor TO ipn_app;
+GRANT SELECT ON participants,positions,position_stripes,transfers,journal,chain_head,participant_event,participant_event_cursor TO ipn_app;
 COMMIT;
 -- Directory names for the disposable banks. Name confirmation is switched off here only because the older
 -- fixtures pay accounts they never looked up; IngressChecks and the live system check switch it back on.

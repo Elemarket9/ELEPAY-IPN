@@ -70,14 +70,15 @@ public final class WitnessChecks {
         var clean=mine(witness.pass());
         check(clean.isEmpty(),"funded banks and a signed settlement are fully explained: "+clean);
         System.out.println("PASS: witness explains every balance from signed funding and a bank-signed settlement");
+        stripedUnderLoad(login);
 
         // The owner cannot simply raise an opening balance.
         try{exec("UPDATE positions SET opening=opening+100,available=available+100 WHERE participant='"+A+"'");throw new AssertionError("opening raised");}
         catch(SQLException refused){check("55000".equals(refused.getSQLState()),refused.toString());}
         // An owner who disables that guard is caught by the witness, and A is paused.
-        exec("ALTER TABLE positions DISABLE TRIGGER positions_opening_signed");
+        exec("ALTER TABLE position_accounts DISABLE TRIGGER positions_opening_signed");
         try{exec("UPDATE positions SET opening=opening+100,available=available+100 WHERE participant='"+A+"'");}
-        finally{exec("ALTER TABLE positions ENABLE TRIGGER positions_opening_signed");}
+        finally{exec("ALTER TABLE position_accounts ENABLE TRIGGER positions_opening_signed");}
         var minted=mine(witness.pass());
         check(has(minted,A,"UNBACKED_OPENING"),"minted opening caught: "+minted);
         check(count("SELECT count(*) FROM governance_controls WHERE scope='"+A+"' AND paused")==1,"minting bank paused");
@@ -118,6 +119,56 @@ public final class WitnessChecks {
         System.out.println("PASS: the witness log is tamper-evident and the witness login has no table access; the runtime cannot impersonate it");
     }
 
+    /** V047: 50 threads pay through a 16-stripe hot participant while the witness keeps passing; it must find nothing. */
+    private void stripedUnderLoad(PGSimpleDataSource login)throws Exception{
+        String h1="WIT-H1",h2="WIT-H2";
+        exec("INSERT INTO participants(id) VALUES ('"+h1+"'),('"+h2+"')");
+        for(String bank:new String[]{h1,h2}){
+            var k=banks.signer(bank);
+            var a=KeyAttestation.issue(bank,k.keyId(),k.pq().getPublic(),k.ec().getPublic(),Instant.now().minus(Duration.ofHours(1)),
+                Instant.now().plus(Duration.ofDays(1)),"scheme-2026",authorityPq.getPrivate(),authorityEc.getPrivate());
+            exec("INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES('"+bank+"','"+k.keyId()+"','"+a.encode()+"')");
+            fund(bank,"FUND","5000.00",agentPq,agentEc,agentAttestation);
+        }
+        exec("SELECT ipn_set_position_stripes('"+h1+"',16)");
+        record Pay(String sender,String receiver,UUID id,String amount,boolean accept){}
+        var queue=new java.util.concurrent.ConcurrentLinkedQueue<Pay>();var r=new java.util.Random(11);
+        for(int i=0;i<200;i++){
+            boolean out=r.nextBoolean();var p=new Pay(out?h1:h2,out?h2:h1,UUID.randomUUID(),(1+r.nextInt(30))+".00",r.nextInt(5)!=0);
+            if(banks.authorize(p.sender(),p.receiver(),p.id(),p.amount())
+                    &&banks.authorizeDecision(p.receiver(),p.id(),p.accept()?JdbcClearingStore.Decision.ACCEPT:JdbcClearingStore.Decision.REJECT))queue.add(p);
+        }
+        var witness=new Witness(login,anchor,new SettlementVerifier(anchor,new IsoProfile()),null);
+        var running=new java.util.concurrent.atomic.AtomicBoolean(true);
+        var seen=new java.util.concurrent.ConcurrentLinkedQueue<Witness.Alarm>();var passes=new java.util.concurrent.atomic.AtomicInteger();
+        var watcher=Thread.ofPlatform().start(()->{
+            while(running.get())try{for(var a:witness.pass())if(a.participant().startsWith("WIT-H"))seen.add(a);passes.incrementAndGet();}
+            catch(SQLException e){seen.add(new Witness.Alarm("WIT-H?","PASS_FAILED",e.getSQLState()));}
+        });
+        var failures=new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(50)){
+            var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for(int t=0;t<50;t++)jobs.add(pool.submit(()->{
+                Pay p;
+                while((p=queue.poll())!=null)for(int attempt=0;;attempt++){
+                    try{ledger.reserve(p.sender(),p.receiver(),p.id(),p.amount());
+                        ledger.decide(p.receiver(),p.id(),p.accept()?JdbcClearingStore.Decision.ACCEPT:JdbcClearingStore.Decision.REJECT);break;}
+                    catch(com.elepay.ipn.kernel.ClearingException e){if(!"insufficient_prefund".equals(e.code()))failures.add(e.code());break;}
+                    catch(SQLException e){
+                        if(("55P03".equals(e.getSQLState())||"57014".equals(e.getSQLState()))&&attempt<20)continue;   // overload: retry same id
+                        failures.add(e.getSQLState());break;}
+                }
+                return null;
+            }));
+            for(var j:jobs)j.get();
+        }
+        running.set(false);watcher.join();
+        for(var a:witness.pass())if(a.participant().startsWith("WIT-H"))seen.add(a);
+        check(failures.isEmpty(),"no deadlocks or failures under load: "+failures.stream().distinct().limit(3).toList());
+        check(passes.get()>0&&seen.isEmpty(),"witness found nothing across "+passes.get()+" concurrent passes and a final one: "+seen.stream().limit(3).toList());
+        check(count("SELECT count(*) FROM position_stripes WHERE participant='"+h1+"' AND reserved<>0")==0,"no reservation left on any stripe");
+        System.out.println("PASS: 50 threads through a 16-stripe participant; the witness found every balance explained in "+passes.get()+" concurrent passes");
+    }
     private void fund(String who,String direction,String amount,KeyPair pq,KeyPair ec,String attestation)throws Exception{
         var f=FundingInstruction.issue(UUID.randomUUID(),who,direction,new BigDecimal(amount),"agent-1",pq.getPublic(),ec.getPublic(),attestation,pq.getPrivate(),ec.getPrivate());
         try(var c=owner.getConnection();var p=c.prepareStatement("SELECT ipn_apply_funding(?)")){p.setString(1,f.encode());p.execute();}

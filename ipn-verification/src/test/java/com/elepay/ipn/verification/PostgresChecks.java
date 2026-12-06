@@ -46,6 +46,7 @@ public final class PostgresChecks {
         run("concurrent daily cap and replay accounting",this::dailyCap);
         run("quota rollback and independent reconciliation",this::quotaAudit);
         run("transfer identity is immutable",this::immutableTransfer);
+        run("striped hot participant: 64 threads, no deadlock, exact conservation, rebalance and resize",this::stripedHotParticipant);
         run("journal, funds and outbox reconcile",() -> verify(store.reconcile(),"reconciliation"));
         System.out.println("PASS: "+passed+" Java/PostgreSQL checks");
     }
@@ -315,6 +316,80 @@ public final class PostgresChecks {
         System.out.println("PASS: "+label);
     }
 
+    /**
+     * V047: one hot participant with 16 stripes and little liquidity, hammered by 64 threads that reserve, then
+     * settle or reject, in both directions at once. Liquidity runs out (rebalance and refusal paths), stripes are
+     * contended (SKIP LOCKED, waiting and all-stripe paths), and every decision locks two participants' stripes.
+     */
+    private void stripedHotParticipant() throws Exception {
+        String hot="HOT-A";List<String> others=List.of("HOT-B","HOT-C","HOT-D");
+        execute(admin,"INSERT INTO participants(id,daily_limit,per_transfer) VALUES ('HOT-A',100000000,10000),('HOT-B',100000000,10000),('HOT-C',100000000,10000),('HOT-D',100000000,10000)");
+        execute(admin,"INSERT INTO positions(participant,opening,available) VALUES ('HOT-A',600,600),('HOT-B',50000,50000),('HOT-C',50000,50000),('HOT-D',50000,50000)");
+        execute(admin,"SELECT ipn_set_position_stripes('HOT-A',16)");execute(admin,"SELECT ipn_set_position_stripes('HOT-B',8)");
+        verify(stripeCount("HOT-A")==16&&total("HOT-A").compareTo(new BigDecimal("600"))==0,"resize to 16 conserves funds");
+        BigDecimal before=total("HOT-%");
+        record Pay(String sender,String receiver,UUID id,String amount,boolean accept){}
+        var prepared=new java.util.ArrayList<Pay>();var r=new java.util.Random(47);
+        for(int i=0;i<480;i++){
+            String other=others.get(r.nextInt(others.size()));boolean out=r.nextInt(100)<80;
+            var p=new Pay(out?hot:other,out?other:hot,UUID.randomUUID(),(1+r.nextInt(40))+"."+String.format("%02d",r.nextInt(100)),r.nextInt(4)!=0);
+            if(mandates.authorize(p.sender(),p.receiver(),p.id(),p.amount())
+                    &&mandates.authorizeDecision(p.receiver(),p.id(),p.accept()?ACCEPT:REJECT))prepared.add(p);
+        }
+        var refused=new java.util.concurrent.atomic.AtomicInteger();var settled=new java.util.concurrent.atomic.AtomicInteger();
+        var retried=new java.util.concurrent.atomic.AtomicInteger();long started=System.nanoTime();
+        var failures=new java.util.concurrent.ConcurrentLinkedQueue<String>();var queue=new java.util.concurrent.ConcurrentLinkedQueue<>(prepared);
+        try(var pool=Executors.newFixedThreadPool(64)){
+            var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for(int t=0;t<64;t++)jobs.add(pool.submit(()->{
+                Pay p;
+                while((p=queue.poll())!=null){
+                    // A lock or statement timeout is the overload answer (the gateway returns 503 and the bank
+                    // retries the same id); a deadlock, or any other error, fails the check.
+                    for(int attempt=0;;attempt++){
+                        try{
+                            store.reserve(p.sender(),p.receiver(),p.id(),p.amount());
+                            var done=store.decide(p.receiver(),p.id(),p.accept()?ACCEPT:REJECT);
+                            if(done.state()==SETTLED_FINAL)settled.incrementAndGet();
+                            break;
+                        }catch(ClearingException e){
+                            if("insufficient_prefund".equals(e.code()))refused.incrementAndGet();else failures.add(e.code());
+                            break;
+                        }catch(java.sql.SQLException e){
+                            if(("55P03".equals(e.getSQLState())||"57014".equals(e.getSQLState()))&&attempt<20){retried.incrementAndGet();continue;}
+                            failures.add(e.getSQLState()+" "+e.getMessage());break;
+                        }
+                    }
+                }
+                return null;
+            }));
+            for(var j:jobs)j.get();
+        }
+        System.out.printf("  striped hot participant: %d payments on 64 threads in %d ms, %d settled, %d refused for liquidity, %d timeouts retried%n",
+            prepared.size(),(System.nanoTime()-started)/1_000_000,settled.get(),refused.get(),retried.get());
+        verify(failures.isEmpty(),"no deadlocks or other failures: "+failures.stream().distinct().limit(3).toList());
+        verify(settled.get()>100&&refused.get()>0,"traffic settled ("+settled.get()+") and liquidity ran out on the hot participant ("+refused.get()+" refused)");
+        verify(total("HOT-%").compareTo(before)==0,"exact conservation across the four participants");
+        verify(count("SELECT count(*) FROM position_stripes WHERE participant LIKE 'HOT-%' AND reserved<>0")==0,"nothing left reserved on any stripe");
+        verify(count("SELECT count(*) FROM position_stripes WHERE participant='HOT-A' AND available>0")>1,"funds spread across the hot participant's stripes");
+        verify(store.reconcile(),"per-participant and per-stripe reconciliation");
+        // Resizing with a live reservation on a stripe being removed is refused; with none it conserves funds.
+        UUID pending=UUID.randomUUID();
+        verify(mandates.reserve(store,"HOT-B","HOT-C",pending,"1.00").state()==AWAITING,"pending reservation");
+        long stripe=count("SELECT stripe FROM transfers WHERE id='"+pending+"'");
+        if(stripe>0)databaseError("55000",()->execute(admin,"SELECT ipn_set_position_stripes('HOT-B',1)"));
+        mandates.decide(store,"HOT-C",pending,REJECT);
+        execute(admin,"SELECT ipn_set_position_stripes('HOT-A',4)");
+        verify(stripeCount("HOT-A")==4&&total("HOT-%").compareTo(before)==0,"shrink to 4 stripes conserves funds");
+        verify(store.reconcile(),"reconciles after resize");
+    }
+    private long count(String sql)throws Exception{try(var c=admin.getConnection();var st=c.createStatement();var rs=st.executeQuery(sql)){rs.next();return rs.getLong(1);}}
+    private long stripeCount(String p)throws Exception{return count("SELECT count(*) FROM position_stripes WHERE participant='"+p+"'");}
+    private BigDecimal total(String like)throws Exception{
+        try(var c=admin.getConnection();var st=c.prepareStatement("SELECT coalesce(sum(available+reserved),0) FROM position_stripes WHERE participant LIKE ?")){
+            st.setString(1,like);try(var rs=st.executeQuery()){rs.next();return rs.getBigDecimal(1);}
+        }
+    }
     private static void verify(boolean ok,String message) {
         if(!ok) throw new AssertionError(message);
     }

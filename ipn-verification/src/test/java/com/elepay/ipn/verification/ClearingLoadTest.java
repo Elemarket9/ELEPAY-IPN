@@ -26,9 +26,15 @@ import javax.sql.DataSource;
  */
 public final class ClearingLoadTest {
     record Payment(String sender,String receiver,UUID id,String amount){}
+    private static final int SAMPLE_MS=10;
+    private static final List<Integer> lockSamples=Collections.synchronizedList(new ArrayList<>());
+    private static final java.util.concurrent.ConcurrentHashMap<String,Integer> lockKinds=new java.util.concurrent.ConcurrentHashMap<>();
 
     public static void main(String[] args)throws Exception{
         int banks=arg(args,0,8),rounds=arg(args,1,5),perRound=arg(args,2,600),workers=arg(args,3,16),preparers=arg(args,4,8);
+        // Hot-participant profile: this percentage of payments involve LOAD-A or LOAD-B (as sender or receiver).
+        int hotPercent=arg(args,5,0);
+        System.out.println("profile: "+banks+" banks, "+workers+" workers, hot share "+hotPercent+"%, stripes "+arg(args,6,1));
         var owner=Database.dataSource("IPN_OWNER");
         javax.sql.DataSource runtime=System.getenv("IPN_LOAD_UNPOOLED")!=null?Database.dataSource("IPN_DB"):Database.pooled("IPN_DB","load",workers+2);
         List<String> ids=new ArrayList<>();
@@ -36,6 +42,9 @@ public final class ClearingLoadTest {
         try(var c=owner.getConnection();var s=c.createStatement()){
             s.execute("INSERT INTO participants(id,daily_limit,per_transfer) SELECT x,1000000000,10000 FROM unnest(ARRAY['"+String.join("','",ids)+"']) x");
             s.execute("INSERT INTO positions(participant,opening,available) SELECT id,100000000,100000000 FROM participants WHERE id LIKE 'LOAD-%'");
+            // Striped positions (V047): stripes per load participant, default 1.
+            int stripes=arg(args,6,1);
+            if(stripes>1)for(String id:ids)s.execute("SELECT ipn_set_position_stripes('"+id+"',"+stripes+")");
         }
         var ledger=new JdbcClearingStore(runtime);
         BigDecimal total0=sum(owner);
@@ -52,6 +61,10 @@ public final class ClearingLoadTest {
                 var r=ThreadLocalRandom.current();
                 while(next.getAndIncrement()<perRound){
                     String s=ids.get(r.nextInt(banks)),d;do{d=ids.get(r.nextInt(banks));}while(d.equals(s));
+                    if(r.nextInt(100)<hotPercent){       // one side is a hot participant
+                        String hot=ids.get(r.nextInt(2)),other;do{other=ids.get(r.nextInt(banks));}while(other.equals(hot));
+                        if(r.nextBoolean()){s=hot;d=other;}else{s=other;d=hot;}
+                    }
                     var p=new Payment(s,d,UUID.randomUUID(),r.nextInt(1,900)+"."+String.format("%02d",r.nextInt(100)));
                     try{if(fx.authorize(p.sender(),p.receiver(),p.id(),p.amount())
                             &&fx.authorizeDecision(p.receiver(),p.id(),JdbcClearingStore.Decision.ACCEPT))batch.add(p);}
@@ -64,6 +77,17 @@ public final class ClearingLoadTest {
             // Timed clearing: reserve then settle each payment.
             var work=Executors.newFixedThreadPool(workers);AtomicInteger done=new AtomicInteger();
             int size=batch.size();
+            var sampling=new java.util.concurrent.atomic.AtomicBoolean(true);
+            var sampler=Thread.ofPlatform().daemon().start(()->{   // backends waiting on a row or advisory lock
+                try(var c=owner.getConnection();var q=c.prepareStatement("""
+                        SELECT l.locktype||' '||coalesce(l.relation::regclass::text,'')||' '||l.mode||' | '||left(regexp_replace(a.query,'\\s+',' ','g'),48)
+                        FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE NOT l.granted""")){
+                    while(sampling.get()){
+                        int n=0;try(var r=q.executeQuery()){while(r.next()){n++;lockKinds.merge(r.getString(1),1,Integer::sum);}}
+                        lockSamples.add(n);Thread.sleep(SAMPLE_MS);
+                    }
+                }catch(Exception e){/* sampling is best effort */}
+            });
             long c0=System.nanoTime();
             for(int t=0;t<workers;t++)work.submit(()->{
                 Payment p;
@@ -78,6 +102,7 @@ public final class ClearingLoadTest {
                 return null;
             });
             work.shutdown();work.awaitTermination(10,TimeUnit.MINUTES);
+            sampling.set(false);sampler.join();
             long clearRound=System.nanoTime()-c0;clearingNanos+=clearRound;settled+=done.get();
             System.out.printf("round %d: prepared %d in %.1fs; settled %d in %.2fs (%.0f payments/s)%n",
                 round,size,prepRound/1e9,done.get(),clearRound/1e9,done.get()/(clearRound/1e9));
@@ -88,6 +113,10 @@ public final class ClearingLoadTest {
         System.out.printf("clearing latency per payment: p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, max %.1f ms%n",
             pct(sorted,50),pct(sorted,95),pct(sorted,99),sorted.isEmpty()?0:sorted.getLast()/1e6);
         System.out.printf("preparation (signing, admission, independent authority; test harness): %.0f payments/s%n",settled/(prepNanos/1e9));
+        System.out.printf("lock waits: on average %.2f backends waiting on locks, peak %d (sampled every %d ms); hot share %d%%%n",
+            lockSamples.stream().mapToInt(Integer::intValue).average().orElse(0),lockSamples.stream().mapToInt(Integer::intValue).max().orElse(0),SAMPLE_MS,hotPercent);
+        lockKinds.entrySet().stream().sorted((x,y)->y.getValue()-x.getValue()).limit(6)
+            .forEach(e->System.out.printf("  waiting %6d samples: %s%n",e.getValue(),e.getKey()));
         System.out.println("failures: "+failures.get()+" "+failureKinds.stream().distinct().limit(5).toList());
         BigDecimal total1=sum(owner);
         System.out.println("conservation: "+(total0.compareTo(total1)==0?"OK":"BROKEN "+total0+" -> "+total1)+"; reconcile: "+ledger.reconcile());
