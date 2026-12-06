@@ -11,17 +11,18 @@ import javax.net.ssl.TrustManagerFactory;
 
 /** One isolated development participant listener. No clearing credentials or worker in this process. */
 public final class NativeParticipantService {
+    private static final int WORKERS=4;
     private NativeParticipantService(){}
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];NativeParticipantApi.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
-        var db=Main.dataSource("IPN_GATEWAY_DB");GatewayIsolation.check(db,actor);
+        var db=Main.dataSource("IPN_GATEWAY_DB");GatewayIsolation.check(db,actor,WORKERS);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db),signer(db,actor),port,4,32)){
+                new NativeParticipantApi(db),signer(db,actor),port,WORKERS,32)){
             System.out.println("Native isolated gateway "+actor+" listening on loopback port "+gate.port());
             stop.await();
         }

@@ -66,7 +66,11 @@ public final class IndependentAuthority {
                             f.put("originalVersion",o.version());f.put("transfer",str(o.uetr()));f.put("message",o.messageId());f.put("end",o.endToEnd());f.put("transaction",o.transactionId());
                         }
                     }
-                }catch(ClearingException|IllegalArgumentException|java.io.IOException|javax.xml.parsers.ParserConfigurationException bad){kind="IGNORED";}
+                }catch(RuntimeException|java.io.IOException|javax.xml.parsers.ParserConfigurationException bad){
+                    // Anything the verifier cannot fully parse is evidence of nothing: record IGNORED (fail closed)
+                    // instead of leaving it pending, where it would be retried forever at the head of the queue.
+                    kind="IGNORED";f.clear();f.put("operation",m.operation());
+                }
                 try(var p=c.prepareStatement("SELECT authority_record(?,?,?,?::jsonb)")){
                     p.setString(1,actor);p.setObject(2,request);p.setString(3,kind);p.setString(4,json(f));p.execute();
                 }
@@ -94,7 +98,9 @@ public final class IndependentAuthority {
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){
                 p.setQueryTimeout(5);try(var r=p.executeQuery()){while(r.next())pending.add(Map.entry(r.getString(1),r.getObject(2,UUID.class)));}
             }
-            for(var next:pending)try{service.verify(next.getKey(),next.getValue());}catch(SQLException e){System.err.println("Authority deferred: "+e.getSQLState());}
+            for(var next:pending)try{service.verify(next.getKey(),next.getValue());}
+                catch(SQLException e){System.err.println("Authority deferred: "+e.getSQLState());}
+                catch(RuntimeException e){System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
             Thread.sleep(250);
         }
     }

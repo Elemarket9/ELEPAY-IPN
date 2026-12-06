@@ -291,6 +291,7 @@ public final class JdbcClearingStore {
             case "P1001" -> "daily_limit";
             case "P1703" -> "velocity_limit";
             case "P3402" -> "debit_not_authorized";
+            case "P3409" -> "instruction_expired";
             case "P3101" -> "branch_identity_verification_required";
             case "P3403" -> "insufficient_prefund";
             case "P3404" -> "participant_unavailable";
