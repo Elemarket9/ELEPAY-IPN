@@ -59,6 +59,7 @@ jobs:
           set -euo pipefail
           pg=(docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U ipn_owner -d elepay_ipn_ci)
           "${pg[@]}" -c "CREATE ROLE ipn_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'disposable-ci-app-password'"
+          "${pg[@]}" -c "CREATE ROLE ipn_maker NOLOGIN; CREATE ROLE ipn_checker NOLOGIN; CREATE ROLE ipn_emergency NOLOGIN"
           for migration in src/main/resources/db/migration/V*.sql; do
             "${pg[@]}" --single-transaction -f - < "$migration"
           done
@@ -67,6 +68,7 @@ jobs:
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.ParticipantAuthChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.IngressChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.IsoChecks
+          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.GovernanceChecks
           java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit
           if IPN_ENV=production java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit; then
             echo 'Unexpected acceptance of production mode' >&2
