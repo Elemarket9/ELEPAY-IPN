@@ -227,3 +227,16 @@ EXCEPTION WHEN no_data_found OR invalid_text_representation OR invalid_datetime_
 END $$;
 
 
+
+-- Internal canonical test lookup must never choose an unverified newer gateway claim.
+CREATE FUNCTION financial_pick_debit(actor text,target text,tid uuid,value numeric) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT m.request_id FROM public.debit_mandates m JOIN public.financial_authorizations f USING(participant,request_id)
+ WHERE m.participant=actor AND m.transfer_id=tid AND m.receiver=target AND m.amount=value AND f.kind='DEBIT'
+ AND f.terms->>'receiver'=target AND (f.terms->>'amount')::numeric=value
+ AND f.terms->>'transfer'=tid::text
+ AND NOT EXISTS(SELECT 1 FROM public.transfers t WHERE t.sender=m.participant AND t.source_request=m.request_id)
+ ORDER BY m.created_at DESC LIMIT 1
+$$;
+REVOKE ALL ON FUNCTION financial_pick_debit(text,text,uuid,numeric) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION financial_pick_debit(text,text,uuid,numeric) TO ipn_app;

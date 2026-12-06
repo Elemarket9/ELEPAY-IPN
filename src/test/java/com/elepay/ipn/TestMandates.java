@@ -31,7 +31,7 @@ final class TestMandates {
     TestMandates(PGSimpleDataSource admin){this.admin=admin;}
 
     /** Signs and admits a canonical instruction to debit sender. False when the gateway refuses it. */
-    boolean authorize(String sender,String receiver,UUID id,String amount)throws Exception{
+    synchronized boolean authorize(String sender,String receiver,UUID id,String amount)throws Exception{
         BigDecimal exact;
         try{exact=Money.parse(amount);}catch(ClearingException e){return false;}
         if(sender.equals(receiver))return false;

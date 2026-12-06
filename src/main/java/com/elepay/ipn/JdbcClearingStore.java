@@ -94,11 +94,8 @@ public final class JdbcClearingStore {
             // The participant's authority: the gateway's mandate, independently re-verified here against
             // the participant's own signature on the stored message before the database will debit.
             UUID source = sourceRequest != null ? sourceRequest : one(c, """
-                    SELECT m.request_id FROM debit_mandates m
-                    WHERE m.participant=? AND m.transfer_id=? AND m.receiver=? AND m.amount=?
-                      AND NOT EXISTS (SELECT 1 FROM transfers t WHERE t.sender=m.participant AND t.source_request=m.request_id)
-                    ORDER BY m.created_at DESC LIMIT 1
-                    """, rs -> rs.getObject(1,UUID.class), sender, id, receiver, amount);
+                    SELECT financial_pick_debit(?,?,?,?)
+                    """, rs -> rs.getObject(1,UUID.class), sender, receiver, id, amount);
             if (source == null) throw new ClearingException("debit_not_authorized");
             SignedSource.verify(c,sender,source,receiver,id,amount);
 
