@@ -24,7 +24,7 @@ Requires Java 25, Maven and PostgreSQL server/client tools. Run:
 
 ```sh
 mvn -B clean package
-PGJDBC_JAR="$PWD/ipn-app/target/lib/postgresql-42.7.11.jar" bash scripts/run-postgres.sh
+PGJDBC_JAR="$PWD/ipn-app/target/lib/postgresql-42.7.15.jar" bash scripts/run-postgres.sh
 ```
 
 The build produces one deployable, `ipn-app/target/ipn-app.jar`; run it without arguments to list its process roles. Module layout and boundary rules: [Architecture](docs/ARCHITECTURE.md).
