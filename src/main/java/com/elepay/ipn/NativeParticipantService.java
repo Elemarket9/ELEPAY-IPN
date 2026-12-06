@@ -25,7 +25,7 @@ public final class NativeParticipantService {
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db),port,4,32);
+                new NativeParticipantApi(db),signer(),port,4,32);
             var worker=Executors.newSingleThreadScheduledExecutor()){
             worker.scheduleWithFixedDelay(()->{
                 try{
@@ -38,6 +38,13 @@ public final class NativeParticipantService {
             System.out.println("Native development participant "+actor+" listening on loopback port "+gate.port());
             try{stop.await();}finally{worker.shutdownNow();}
         }
+    }
+    private static NativeResponseSigner signer()throws Exception{
+        var pq=java.security.KeyFactory.getInstance("ML-DSA-65").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(
+            Files.readAllBytes(Path.of(required("IPN_RESPONSE_PQ_PKCS8")))));
+        var ec=java.security.KeyFactory.getInstance("EC").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(
+            Files.readAllBytes(Path.of(required("IPN_RESPONSE_EC_PKCS8")))));
+        return new NativeResponseSigner(required("IPN_RESPONSE_KEY_ID"),pq,ec);
     }
     private static SSLContext context()throws Exception{
         char[] password=required("IPN_TLS_KEY_PASSWORD").toCharArray();

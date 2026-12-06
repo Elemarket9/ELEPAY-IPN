@@ -27,13 +27,16 @@ public final class NativeParticipantGateway implements AutoCloseable {
     private final String actor;
     private final ParticipantAuthenticator auth;
     private final NativeParticipantApi api;
+    private final NativeResponseSigner signer;
+    private long window=System.nanoTime(), circuitUntil;
+    private int used,failures;
 
     public NativeParticipantGateway(SSLContext context,String actor,ParticipantAuthenticator auth,
-                                    NativeParticipantApi api,int port,int concurrency,int queue)throws IOException{
+                                    NativeParticipantApi api,NativeResponseSigner signer,int port,int concurrency,int queue)throws IOException{
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         NativeParticipantApi.validateActor(actor);
         if(concurrency<1||concurrency>32||queue<1||queue>256)throw new IllegalArgumentException("bounds");
-        this.actor=actor;this.auth=Objects.requireNonNull(auth);this.api=Objects.requireNonNull(api);
+        this.actor=actor;this.auth=Objects.requireNonNull(auth);this.api=Objects.requireNonNull(api);this.signer=Objects.requireNonNull(signer);
         Objects.requireNonNull(context);
         server=HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(),port),queue);
         workers=new ThreadPoolExecutor(concurrency,concurrency,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),
@@ -52,6 +55,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null){
                 reply(x,405,"{\"error\":\"invalid_method\"}");return;
             }
+            if(!allow()){reply(x,429,"{\"error\":\"temporarily_limited\"}");return;}
             try{
                 var peer=(X509Certificate)x.getSSLSession().getPeerCertificates()[0];
                 peer.checkValidity();
@@ -76,11 +80,36 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 var message=new HybridVerifier.Message(actor,key,op,id,signed,body);
                 if(!auth.authenticate(actor,peer,message,pq,ec)){denied(x);return;}
                 var result=api.respond(message);
-                reply(x,result.status(),result.json());
+                succeeded();
+                signedReply(x,message,result);
             }catch(java.security.cert.CertificateException|javax.net.ssl.SSLPeerUnverifiedException e){denied(x);}
              catch(IllegalArgumentException|DateTimeParseException e){reply(x,400,"{\"error\":\"invalid_request\"}");}
-             catch(SQLException e){reply(x,503,"{\"error\":\"temporarily_unavailable\"}");}
+             catch(SQLException e){
+                if("P1701".equals(e.getSQLState()))reply(x,429,"{\"error\":\"rate_limit\"}");
+                else if("P1702".equals(e.getSQLState()))reply(x,400,"{\"error\":\"lookup_unavailable\"}");
+                else{failed();reply(x,503,"{\"error\":\"temporarily_unavailable\"}");}
+             }catch(java.security.GeneralSecurityException e){reply(x,503,"{\"error\":\"signature_unavailable\"}");}
         }
+    }
+    private synchronized boolean allow(){
+        long now=System.nanoTime();
+        if(circuitUntil!=0&&now-circuitUntil<0)return false;
+        if(now-window>=TimeUnit.SECONDS.toNanos(1)){window=now;used=0;}
+        if(used>=200)return false;used++;return true;
+    }
+    private synchronized void failed(){
+        if(++failures>=3){circuitUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);failures=0;}
+    }
+    private synchronized void succeeded(){failures=0;}
+    private void signedReply(HttpsExchange x,HybridVerifier.Message request,NativeParticipantApi.Reply result)
+            throws IOException,java.security.GeneralSecurityException{
+        var proof=signer.sign(request,result.status(),result.json().getBytes(StandardCharsets.UTF_8));
+        var b64=Base64.getEncoder();
+        x.getResponseHeaders().set("X-IPN-Response-Key",proof.keyId());
+        x.getResponseHeaders().set("X-IPN-Response-Time",proof.time().toString());
+        x.getResponseHeaders().set("X-IPN-Response-PQ",b64.encodeToString(proof.pq()));
+        x.getResponseHeaders().set("X-IPN-Response-EC",b64.encodeToString(proof.ec()));
+        reply(x,result.status(),result.json());
     }
     private static String header(HttpsExchange x,String name,int max){
         var values=x.getRequestHeaders().get(name);

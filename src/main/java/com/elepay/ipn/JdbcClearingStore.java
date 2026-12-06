@@ -96,6 +96,7 @@ public final class JdbcClearingStore {
                     """, JdbcClearingStore::readTransfer, id,sender,receiver,amount,digest);
             } catch (SQLException e) {
                 if ("P1001".equals(e.getSQLState())) throw new ClearingException("daily_limit");
+                if ("P1703".equals(e.getSQLState())) throw new ClearingException("velocity_limit");
                 throw e;
             }
             if (created == null) {

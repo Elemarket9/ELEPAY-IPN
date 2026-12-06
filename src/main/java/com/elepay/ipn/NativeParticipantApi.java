@@ -29,16 +29,21 @@ public final class NativeParticipantApi {
             case "/v1/events" -> "ipn.events".equals(op);
             case "/v1/delivery" -> "ipn.delivery".equals(op);
             case "/v1/participants/resolve" -> "ipn.directory".equals(op);
+            case "/v1/cop/request" -> "ipn.cop.request".equals(op);
+            case "/v1/cop/pending" -> "ipn.cop.pending".equals(op);
+            case "/v1/cop/answer" -> "ipn.cop.answer".equals(op);
+            case "/v1/cop/status" -> "ipn.cop.status".equals(op);
+            case "/v1/liquidity" -> "ipn.liquidity".equals(op);
             default -> false;
         };
     }
     static void validateBody(String op,byte[] body){
         if(NATIVE.contains(op))return;
-        if(body.length>64)throw new IllegalArgumentException("body");
+        if(body.length>1024)throw new IllegalArgumentException("body");
         for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
         String value=new String(body,StandardCharsets.US_ASCII);
         switch(op){
-            case "ipn.status","ipn.delivery" -> {
+            case "ipn.status","ipn.delivery","ipn.cop.status" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
             case "ipn.events" -> {
@@ -46,6 +51,25 @@ public final class NativeParticipantApi {
                     throw new IllegalArgumentException("cursor");
             }
             case "ipn.directory" -> validateActor(value);
+            case "ipn.cop.pending","ipn.liquidity" -> {
+                if(!"0".equals(value))throw new IllegalArgumentException("body");
+            }
+            case "ipn.cop.request" -> {
+                String[] parts=value.split("\\|",-1);
+                if(parts.length!=2||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}"))throw new IllegalArgumentException("account");
+                validateActor(parts[0]);
+            }
+            case "ipn.cop.answer" -> {
+                String[] parts=value.split("\\|",-1);
+                if(parts.length!=3||!UUID.fromString(parts[0]).toString().equals(parts[0]))throw new IllegalArgumentException("lookup");
+                if("FOUND".equals(parts[1])){
+                    byte[] bytes=Base64.getDecoder().decode(parts[2]);
+                    String name=new String(bytes,StandardCharsets.UTF_8);
+                    if(!java.util.Arrays.equals(bytes,name.getBytes(StandardCharsets.UTF_8))||name.isBlank()||
+                        name.codePointCount(0,name.length())>140||name.codePoints().anyMatch(Character::isISOControl))
+                        throw new IllegalArgumentException("name");
+                }else if(!"NOT_FOUND".equals(parts[1])||!"-".equals(parts[2]))throw new IllegalArgumentException("outcome");
+            }
             default -> throw new IllegalArgumentException("operation");
         }
     }
@@ -59,6 +83,11 @@ public final class NativeParticipantApi {
             case "ipn.events" -> events(actor,Long.parseLong(value));
             case "ipn.delivery" -> delivery(actor,UUID.fromString(value));
             case "ipn.directory" -> directory(actor,value);
+            case "ipn.cop.request" -> copStatus(actor,message.requestId());
+            case "ipn.cop.pending" -> copPending(actor);
+            case "ipn.cop.answer" -> new Reply(200,"{\"admission\":\"ACCEPTED\"}");
+            case "ipn.cop.status" -> copStatus(actor,UUID.fromString(value));
+            case "ipn.liquidity" -> liquidity(actor);
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
     }
@@ -107,6 +136,43 @@ public final class NativeParticipantApi {
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT native_participant_available(?,?)")){
             p.setQueryTimeout(5);p.setString(1,actor);p.setString(2,target);
             try(var r=p.executeQuery()){r.next();return new Reply(200,"{\"participant\":"+quote(target)+",\"available\":"+r.getBoolean(1)+"}");}
+        }
+    }
+    private Reply copStatus(String actor,UUID request)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM native_cop_status(?,?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,request);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                String outcome=r.getString("outcome");
+                return new Reply("PENDING".equals(outcome)?202:200,"{\"outcome\":"+quote(outcome)+",\"name\":"+quote(r.getString("name"))
+                    +",\"recipient\":"+quote(r.getString("recipient"))+"}");
+            }
+        }
+    }
+    private Reply copPending(String actor)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM native_cop_pending(?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);
+            try(var r=p.executeQuery()){
+                var out=new StringBuilder("{\"lookups\":[");boolean first=true;
+                while(r.next()){
+                    if(!first)out.append(',');first=false;
+                    out.append("{\"lookupId\":").append(quote(r.getObject("lookup_id",UUID.class).toString()))
+                        .append(",\"requester\":").append(quote(r.getString("requester")))
+                        .append(",\"account\":").append(quote(r.getString("account"))).append('}');
+                }
+                return new Reply(200,out.append("]}").toString());
+            }
+        }
+    }
+    private Reply liquidity(String actor)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM native_liquidity(?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                return new Reply(200,"{\"currency\":\"GHS\",\"available\":"+quote(r.getBigDecimal("available").toPlainString())
+                    +",\"reserved\":"+quote(r.getBigDecimal("reserved").toPlainString())+",\"lowLiquidity\":"+r.getBoolean("low")
+                    +",\"openTransfers\":"+r.getLong("open_transfers")+",\"oldestPending\":"+quote(r.getString("oldest_pending"))+"}");
+            }
         }
     }
     private static Reply missing(){return new Reply(404,"{\"error\":\"not_found\"}");}
