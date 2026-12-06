@@ -502,6 +502,7 @@ public final class IsoChecks {
             IsoEnvelope.pack(IsoEnvelope.header(A,C,IsoProfile.CREDIT,p.msg(),p.at()),bytes(doc)));
         check(!gatewayFor(A).authenticateTrustedFingerprint(A,a.cert(),mutated,pq,ec),"header tamper invalidates both-body signature binding");
         check(gatewayFor(A).authenticateTrustedFingerprint(A,a.cert(),signed,pq,ec),"original signed pair admitted");
+        mandates.verify(A,signed.requestId());
         expect(processor.process(A,signed.requestId()),"PDNG");
         expect(processor.process(A,admitRaw(a,"pacs.008",raw)),"PDNG");
         error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,p.msg(),p.at().plusSeconds(1)),bytes(doc)))),"iso_message_id_conflict");
