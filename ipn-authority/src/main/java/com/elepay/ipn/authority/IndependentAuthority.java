@@ -104,7 +104,7 @@ public final class IndependentAuthority {
         while(!Thread.currentThread().isInterrupted()){
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){
-                p.setQueryTimeout(5);try(var r=p.executeQuery()){while(r.next())pending.add(Map.entry(r.getString(1),r.getObject(2,UUID.class)));}
+                p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){while(r.next())pending.add(Map.entry(r.getString(1),r.getObject(2,UUID.class)));}
             }
             for(var next:pending)try{service.verify(next.getKey(),next.getValue());}
                 catch(SQLException e){System.err.println("Authority deferred: "+e.getSQLState());}

@@ -19,7 +19,8 @@
 | §4 `pacs.008` clearing state machine | **Built (development)** | Reserve, receiver accept/reject, pending inquiry, late finality. |
 | §5 Hash-chained double-entry ledger | **Built** | Append-only journal, hash chain, independent reconciliation. |
 | §6 Participant gateway | **Partial** | Per-participant HTTPS gateway: client certificates, rate limit, circuit breaker, signed responses. Loopback-only, development-only. Internal hybrid ML-DSA-65 + ECDSA header encoding, not JWS. Paths differ from the table in §6 (`/v1/messages`, …). |
-| §6 Alias directory (`/v1/alias/*`) | **Not started** | Only a participant directory lookup (`ipn.directory`). |
+| §6 Alias directory (`/v1/alias/*`) | **Not started** | Participant directory lookup and list (`ipn.directory`, `ipn.directory.list`). No phone-number or alias resolution. |
+| Account name enquiry / confirmation of payee (not in the original spec) | **Built (development)** | Receiving institution answers with registered name and account status only (Act 843 minimisation); signed, independently verified, rate-limited. A credit is refused unless that exact account was confirmed at that institution within a configurable window (V040). Measured 0.45–1.1 s request to name on the live check. Not yet: long-poll or push delivery to the receiving bank, anti-enumeration alerting beyond rate limits. |
 | §6 Fraud marks (`/v1/fraud/marks`) | **Not started** | Rule-based customer alerts and a mandatory sender-review gate exist (V031–V033). |
 | §7 Automated quarantine / fraud hub | **Partial** | Trusted security monitor with scoped automatic pause; bounded graph risk rules; dual-control recovery. No 30-day velocity baseline, no measured 120 ms scoring. |
 | Request to Pay (`pain.013` / `pain.014`) | **Partial** | Clearing-side linkage of RTP to credits; no merchant KYB. |

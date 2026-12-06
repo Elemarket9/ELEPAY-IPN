@@ -74,7 +74,7 @@ public final class CoreFinality {
                 AND (has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
                   OR has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
             """)){
-            p.setQueryTimeout(5);p.setString(1,keyId);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,keyId);
             try(var r=p.executeQuery()){
                 if(!r.next())throw new GeneralSecurityException("restricted finality identity required");
                 byte[] challenge=("ELEPAY-IPN-CORE-FINALITY-KEY-CHECK-V1:"+UUID.randomUUID()).getBytes(StandardCharsets.US_ASCII);

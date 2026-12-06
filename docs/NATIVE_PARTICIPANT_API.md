@@ -11,6 +11,7 @@ Loopback-only HTTPS with TLS 1.3, mandatory client certificate and exact partici
 | /v1/events | ipn.events | last event sequence (ASCII decimal, start 0) | ordered own events, nextCursor |
 | /v1/delivery | ipn.delivery | transfer UUID (ASCII) | 200 original accepted envelope (base64) for receiver only, 404 absent/final/frozen |
 | /v1/participants/resolve | ipn.directory | participant ID (ASCII) | routability boolean, no customer account lookup |
+| /v1/participants | ipn.directory.list | 0 | banks and wallets this participant's customers can pay: `{"participants":[{"id","name","type"}]}`, type BANK, MOBILE_MONEY, SAVINGS_AND_LOANS, RURAL_BANK or MICROFINANCE |
 
 403 denies invalid auth/replay; 400 invalid input; 503 transient database failure. All replies JSON, no-store. Receipt history is not current state. To confirm a payment submit an authorized native pacs.028 inquiry with the original references. For delivery, use participant events as a durable cursor, pull by transfer ID, deduplicate persistently at the receiving institution by transfer ID, and submit an authoritative pacs.002 decision. Never credit twice on repeated delivery. A timeout is not a rejection. A freeze stops new delivery snapshots but cannot recall already delivered bytes; resolve in-flight transactions operationally.
 
@@ -31,7 +32,7 @@ The destination participant resolves its own accounts. IPN does not maintain a c
 |---|---|---|
 | /v1/cop/request | ipn.cop.request | destination participant ID, pipe, account identifier |
 | /v1/cop/pending | ipn.cop.pending | 0 |
-| /v1/cop/answer | ipn.cop.answer | lookup UUID, pipe, FOUND, pipe, base64 UTF-8 name; or UUID, pipe, NOT_FOUND, pipe, hyphen |
+| /v1/cop/answer | ipn.cop.answer | lookup UUID, pipe, FOUND, pipe, base64 UTF-8 name, pipe, ACTIVE / DORMANT / NO_CREDIT; or UUID, pipe, NOT_FOUND, pipe, hyphen. A FOUND answer without the status field is recorded as ACTIVE. |
 | /v1/cop/status | ipn.cop.status | original request UUID |
 | /v1/liquidity | ipn.liquidity | 0 |
 
@@ -61,3 +62,16 @@ Every pacs.008 must include one document-level SplmtryData/Envlp containing Cust
 V032 supersedes the V031 alert-only limitation: owner may explicitly enable require_review per institution in customer_risk_policy (default false). A flagged transfer is reserved but cannot settle until every required participant independently approves it. Alert feed includes reviewState ADVISORY/PENDING/APPROVE/DENY. For mandatory reviews provision a fresh participant signing key and register its key ID in customer_review_authorities before any use; the dedicated key may only sign ipn.customer.review, and ordinary keys cannot sign it. Signed POST /v1/risk/customer-review, body UETR|APPROVE-or-DENY|opaque-review-UUID. Returns 202; poll signed POST /v1/risk/customer-review/status (ipn.customer.review.status) with the request UUID using the normal key. ACCEPTED means the decision was recorded (including DENY), not settlement. A denied or missing approval blocks settlement; pending funds require normal authorized rejection/cancellation or reviewed recovery, not automatic release. After bank approval queued receiver ACSP is retried. Review signer proves bank authority but bank must enforce independent internal reviewer authentication and separation of duties. No shared approval keys, no raw customer identity data.
 
 V033 supersedes optional multi-bank review: every fraud alert triggers mandatory sending-bank authorization. The receiving bank only sees ADVISORY and cannot approve. APPROVE body is UETR|APPROVE|unique-review-UUID|REGISTERED_CONTACT_CALLBACK (or IN_PERSON_NIA_BIOMETRIC or TRUSTED_DEVICE_CONFIRMATION)|canonical-UTC-Instant|original-payment-digest. Sender alert feed supplies paymentDigest. Confirmation must occur after the alert, within five minutes of core processing; callback uses independently maintained registered contact, trusted device confirmation uses previously enrolled device and explicit transaction details, in-person biometric uses authorized NIA verification. Bank must actually verify identity and exact amount/beneficiary independently of the compromised session. DENY retains three-field format. IPN verifies the bank's attestation, not the phone call or biometric operation itself. Existing pending legacy review decisions must be resolved before migration. No default opt-out.
+
+## Account name enquiry for customers (V040)
+
+The flow behind "enter the receiver's account number, choose the receiving bank or wallet, see the name":
+
+1. The sending bank's app shows the list from `/v1/participants`.
+2. The customer enters the account number and picks the institution. The sending bank calls `/v1/cop/request` with `INSTITUTION|ACCOUNT`.
+3. The receiving institution's core banking polls `/v1/cop/pending`, looks the account up in its own records and answers `/v1/cop/answer`. IPN keeps no copy of account records.
+4. The sending bank polls `/v1/cop/status` and shows the customer the result: `{"outcome","name","accountStatus","recipient","institution","institutionType","answeredAt"}`. Measured on the live multi-process check: about 0.45–1.1 s from request to name, warm.
+
+Only the registered account name and its status are returned. Phone numbers, addresses, ID numbers and balances are never returned (Data Protection Act 2012, Act 843: data minimisation). The receiving institution vouches for the name; the answer is immutable.
+
+**Payment binding.** With `name_confirmation_required=1` (the migration default), a `pacs.008` is refused with `payee_name_not_confirmed` before any funds are reserved unless the newest answer the receiving institution gave this sending bank for that exact creditor account, within `name_confirmation_window_seconds`, is FOUND. `NO_CREDIT` accounts are refused with `payee_account_cannot_receive`. The check runs inside the database on the independently verified creditor account, so neither the clearing runtime nor a gateway can skip it. A confirmation at one institution never covers the same account number at another.

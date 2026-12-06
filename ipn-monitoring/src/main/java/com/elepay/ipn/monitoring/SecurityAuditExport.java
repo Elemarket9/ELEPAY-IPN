@@ -29,12 +29,12 @@ public final class SecurityAuditExport {
             c.setReadOnly(true);c.setTransactionIsolation(java.sql.Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             long head;String hash;
             try(var p=c.prepareStatement("SELECT * FROM security_audit_head(?)")){
-                p.setQueryTimeout(5);p.setString(1,actor);
+                p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
                 try(var r=p.executeQuery()){if(!r.next())throw new GeneralSecurityException("missing audit head");head=r.getLong(1);hash=HEX.formatHex(r.getBytes(2));}
             }
             if(head<cursor||(head==cursor&&!hash.equals(anchor)))throw new GeneralSecurityException("audit head rollback or mismatch");
             try(var p=c.prepareStatement("SELECT * FROM security_audit_events(?,?)")){
-                p.setQueryTimeout(5);p.setString(1,actor);p.setLong(2,cursor);
+                p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setLong(2,cursor);
                 try(var r=p.executeQuery()){
                     while(r.next()){
                         long n=r.getLong("sequence");UUID id=r.getObject("request_id",UUID.class);

@@ -53,19 +53,19 @@ public final class FinancialRiskService {
     }
     static List<String> members(DataSource db)throws SQLException{
         try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM risk_members()")){
-            p.setQueryTimeout(5);try(var r=p.executeQuery()){
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){
                 var list=new ArrayList<String>();while(r.next())list.add(r.getString(1));return List.copyOf(list);
             }
         }
     }
     public static int observeLiquidity(DataSource db,String actor)throws SQLException{
         try(var c=db.getConnection();var p=c.prepareStatement("SELECT risk_liquidity_observe(?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);try(var r=p.executeQuery()){r.next();return r.getInt(1);}
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);try(var r=p.executeQuery()){r.next();return r.getInt(1);}
         }
     }
     public static boolean observeNetwork(DataSource db)throws SQLException{
         try(var c=db.getConnection();var p=c.prepareStatement("SELECT risk_network_observe()")){
-            p.setQueryTimeout(5);try(var r=p.executeQuery()){r.next();return r.getBoolean(1);}
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){r.next();return r.getBoolean(1);}
         }
     }
     public static int evaluate(DataSource db,String actor)throws SQLException{

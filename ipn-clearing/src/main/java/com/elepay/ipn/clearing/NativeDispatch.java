@@ -24,7 +24,7 @@ public final class NativeDispatch {
         ParticipantProtocol.validateActor(actor);
         UUID request;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT claim_native_dispatch(?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
             try(var r=p.executeQuery()){r.next();request=r.getObject(1,UUID.class);}
         }
         if(request==null)return false;
