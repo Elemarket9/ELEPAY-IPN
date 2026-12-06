@@ -22,6 +22,8 @@ public final class FinancialRiskService {
                 try{
                     for(String actor:members(db)){
                         try{
+                            int liquidity=observeLiquidity(db,actor);
+                            if(liquidity>0)System.err.println("IPN liquidity review: "+actor+" signals="+liquidity);
                             for(int i=0;i<16;i++){
                                 int score=evaluate(db,actor);
                                 if(score<0)break;
@@ -29,6 +31,7 @@ public final class FinancialRiskService {
                             }
                         }catch(SQLException failure){System.err.println("Risk evaluation deferred: "+actor+" "+failure.getSQLState());}
                     }
+                    if(observeNetwork(db))System.err.println("IPN cross-member cryptographic correlation review");
                 }catch(SQLException failure){System.err.println("Risk service unavailable: "+failure.getSQLState());}
             },0,1,TimeUnit.SECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
@@ -50,6 +53,16 @@ public final class FinancialRiskService {
             p.setQueryTimeout(5);try(var r=p.executeQuery()){
                 var list=new ArrayList<String>();while(r.next())list.add(r.getString(1));return List.copyOf(list);
             }
+        }
+    }
+    static int observeLiquidity(DataSource db,String actor)throws SQLException{
+        try(var c=db.getConnection();var p=c.prepareStatement("SELECT risk_liquidity_observe(?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);try(var r=p.executeQuery()){r.next();return r.getInt(1);}
+        }
+    }
+    static boolean observeNetwork(DataSource db)throws SQLException{
+        try(var c=db.getConnection();var p=c.prepareStatement("SELECT risk_network_observe()")){
+            p.setQueryTimeout(5);try(var r=p.executeQuery()){r.next();return r.getBoolean(1);}
         }
     }
     static int evaluate(DataSource db,String actor)throws SQLException{

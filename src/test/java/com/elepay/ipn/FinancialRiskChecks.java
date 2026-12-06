@@ -70,6 +70,20 @@ public final class FinancialRiskChecks {
             }
         }
         check(ids.equals(Set.of(first,second,third)),"exact committed outbound coverage");
+        // Synthetic prior observation of a healthy balance; actual reservations create the change.
+        execute("INSERT INTO risk_liquidity_samples VALUES('RISK-A',floor(extract(epoch FROM clock_timestamp())/60)::bigint-1,clock_timestamp()-interval '1 minute',1000,0,NULL,NULL,ARRAY[]::text[])");
+        check(FinancialRiskService.observeLiquidity(worker,"RISK-A")>=2,"current liquidity pressure");
+        try(var c=reader.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT * FROM risk_liquidity_feed('RISK-A',0) ORDER BY minute_bucket DESC LIMIT 1")){
+            check(r.next()&&Set.of((String[])r.getArray("signals").getArray()).containsAll(Set.of("LOW_LIQUIDITY","RESERVATION_PRESSURE")),"liquidity reasons");
+        }
+        FinancialRiskService.observeNetwork(worker);
+        try(var c=reader.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT * FROM risk_network_feed(0)")){
+            check(r.next(),"network correlation observation persisted");
+        }
+        try(var c=reader.getConnection();var s=c.createStatement()){
+            expectDenied(()->s.execute("SELECT risk_network_observe()"));
+            expectDenied(()->s.execute("SELECT risk_liquidity_observe('RISK-A')"));
+        }
         // High score is advisory only. Both approvals and rejection continue normally.
         ledger.decide("RISK-B",first,JdbcClearingStore.Decision.ACCEPT);
         ledger.decide("RISK-B",second,JdbcClearingStore.Decision.REJECT);
