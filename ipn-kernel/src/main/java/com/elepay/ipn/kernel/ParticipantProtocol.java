@@ -15,6 +15,8 @@ public final class ParticipantProtocol {
     public static boolean isParticipantId(String value){return value!=null&&ID.matcher(value).matches();}
     /** ISO 20022 operations; their bodies are validated by the ISO profile, not here. */
     public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
+    /** A requested wait: 0 to 99 seconds as written by the caller; the gateway caps it at GATEWAY_WAIT_MAX_SECONDS. */
+    public static boolean waitSeconds(String value){return value.matches("0|[1-9][0-9]?");}
     public static void validateActor(String actor){
         if(actor==null||!ACTOR.matcher(actor).matches())throw new IllegalArgumentException("participant");
     }
@@ -24,7 +26,15 @@ public final class ParticipantProtocol {
         for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
         String value=new String(body,StandardCharsets.US_ASCII);
         switch(op){
-            case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality","ipn.customer.review.status","ipn.settlement.proof" -> {
+            case "ipn.cop.status" -> {           // request UUID, optionally "|seconds" to wait for the answer
+                String[] parts=value.split("\\|",-1);
+                if(parts.length>2||!UUID.fromString(parts[0]).toString().equals(parts[0])||(parts.length==2&&!waitSeconds(parts[1])))
+                    throw new IllegalArgumentException("status");
+            }
+            case "ipn.cop.pending" -> {          // seconds to wait for a lookup; 0 answers at once
+                if(!waitSeconds(value))throw new IllegalArgumentException("wait");
+            }
+            case "ipn.status","ipn.delivery","ipn.finality","ipn.customer.review.status","ipn.settlement.proof" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
             case "ipn.events","ipn.customer.alerts" -> {
@@ -32,7 +42,7 @@ public final class ParticipantProtocol {
                     throw new IllegalArgumentException("cursor");
             }
             case "ipn.directory" -> validateActor(value);
-            case "ipn.cop.pending","ipn.liquidity","ipn.directory.list" -> {
+            case "ipn.liquidity","ipn.directory.list" -> {
                 if(!"0".equals(value))throw new IllegalArgumentException("body");
             }
             case "ipn.cop.request" -> {

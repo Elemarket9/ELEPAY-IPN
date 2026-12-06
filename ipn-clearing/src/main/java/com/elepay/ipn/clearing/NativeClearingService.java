@@ -6,8 +6,7 @@ import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.ledger.RuntimeIsolation;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import com.elepay.ipn.kernel.DatabaseWakeups;
 
 /** Trusted internal worker, separate process and credentials from all gateway listeners. */
 public final class NativeClearingService {
@@ -22,16 +21,29 @@ public final class NativeClearingService {
         var reviews=new CustomerReviewDispatch(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
-        try(var worker=Executors.newSingleThreadScheduledExecutor()){
-            worker.scheduleWithFixedDelay(()->{
-                try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_COP_BATCH)&&cop.runOnce(actor);i++){/* bounded lookup batch */}}
-                catch(Exception failure){System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
-                try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_REVIEW_BATCH)&&reviews.runOnce(actor);i++){/* bounded review batch */}}
-                catch(Exception failure){System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
-                try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){/* bounded payment batch */}}
-                catch(Exception failure){System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
-            },0,Settings.get(Settings.Key.CLEARING_POLL_MS),TimeUnit.MILLISECONDS);
-            try{stop.await();}finally{worker.shutdownNow();}
+        Runnable pass=()->{
+            try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_COP_BATCH)&&cop.runOnce(actor);i++){/* bounded lookup batch */}}
+            catch(Exception failure){System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_REVIEW_BATCH)&&reviews.runOnce(actor);i++){/* bounded review batch */}}
+            catch(Exception failure){System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){/* bounded payment batch */}}
+            catch(Exception failure){System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
+        };
+        // Name enquiry traffic for this participant wakes the worker at once (V042); otherwise it passes every CLEARING_POLL_MS.
+        try(var wakeups=new DatabaseWakeups("clearing-"+actor,Database.dataSource("IPN_DB"),c->{
+                try(var p=c.prepareStatement("SELECT clearing_notify_channel(?)")){p.setString(1,actor);
+                    try(var r=p.executeQuery()){r.next();return r.getString(1);}}
+            })){
+            var running=new java.util.concurrent.atomic.AtomicBoolean(true);
+            var loop=Thread.ofPlatform().name("ipn-clearing-"+actor).start(()->{
+                while(running.get()){
+                    long seen=wakeups.generation();
+                    pass.run();
+                    try{wakeups.awaitAfter(seen,Settings.get(Settings.Key.CLEARING_POLL_MS));}
+                    catch(InterruptedException e){return;}
+                }
+            });
+            try{stop.await();}finally{running.set(false);loop.interrupt();loop.join();}
         }
     }
 }
