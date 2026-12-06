@@ -102,7 +102,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
     }
     private synchronized void succeeded(){failures=0;}
     private void signedReply(HttpsExchange x,HybridVerifier.Message request,NativeParticipantApi.Reply result)
-            throws IOException,java.security.GeneralSecurityException{
+            throws IOException,java.security.GeneralSecurityException,SQLException{
         var proof=signer.sign(request,result.status(),result.json().getBytes(StandardCharsets.UTF_8));
         var b64=Base64.getEncoder();
         x.getResponseHeaders().set("X-IPN-Response-Key",proof.keyId());

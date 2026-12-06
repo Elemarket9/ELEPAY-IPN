@@ -144,10 +144,17 @@ public final class IngressChecks {
         System.out.println("PASS: separate participant SQL identities, cross-bank denial, no ledger access, independent login connection budgets");
     }
     private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b,PGSimpleDataSource dbA,PGSimpleDataSource dbB)throws Exception{
-        Signing outbound=signing();
-        var responseSigner=new NativeResponseSigner("switch-test",outbound.pq().getPrivate(),outbound.ec().getPrivate());
+        Signing outbound=signing(),outboundB=signing();
+        registerResponse("BANK-A","test_gateway_a","switch-test",outbound);
+        registerResponse("BANK-B","test_gateway_b","switch-test",outboundB);
+        var responseSigner=new NativeResponseSigner(dbA,"BANK-A","switch-test",ResponseSigningBackend.software(outbound.pq().getPrivate(),outbound.ec().getPrivate()));
+        var responseSignerB=new NativeResponseSigner(dbB,"BANK-B","switch-test",ResponseSigningBackend.software(outboundB.pq().getPrivate(),outboundB.ec().getPrivate()));
+        try{new NativeResponseSigner(dbA,"BANK-A","switch-test",ResponseSigningBackend.software(outboundB.pq().getPrivate(),outboundB.ec().getPrivate()));throw new AssertionError("wrong private keys");}
+        catch(java.security.GeneralSecurityException expected){/* fail closed */}
+        try{responseSigner.sign(command("BANK-B",b,"ipn.liquidity","0").m(),200,new byte[]{1});throw new AssertionError("foreign response signer");}
+        catch(java.security.GeneralSecurityException expected){/* fail closed */}
         try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(dbA),new NativeParticipantApi(dbA),responseSigner,0,2,8);
-            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(dbB),new NativeParticipantApi(dbB),responseSigner,0,2,8);
+            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(dbB),new NativeParticipantApi(dbB),responseSignerB,0,2,8);
             var client=java.net.http.HttpClient.newBuilder().sslContext(clientA).version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(java.time.Duration.ofSeconds(5)).build();
             var wrong=java.net.http.HttpClient.newBuilder().sslContext(clientB).version(java.net.http.HttpClient.Version.HTTP_1_1)
@@ -175,7 +182,7 @@ public final class IngressChecks {
             var pending=command("BANK-B",b,"ipn.cop.pending","0");
             var inbox=wrong.send(http(gatewayB.port(),"/v1/cop/pending",pending),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(inbox.statusCode()==200&&inbox.body().contains("1234567890"),"receiver lookup queue");
-            verifyReply(outbound,pending,inbox);
+            verifyReply(outboundB,pending,inbox);
             UUID lookupId;
             try(var c=owner.getConnection();var p=c.prepareStatement("SELECT lookup_id FROM native_cop_queries WHERE requester='BANK-A' AND request_id=?")){
                 p.setObject(1,lookup.m().requestId());try(var result=p.executeQuery()){result.next();lookupId=result.getObject(1,UUID.class);}
@@ -210,6 +217,15 @@ public final class IngressChecks {
     private static Signed command(String actor,Signing keys,String operation,String body)throws Exception{
         var m=new HybridVerifier.Message(actor,"tls-test",operation,UUID.randomUUID(),Instant.now(),body.getBytes(StandardCharsets.US_ASCII));
         return new Signed(m,sign("ML-DSA-65",keys.pq(),m),sign("SHA256withECDSA",keys.ec(),m));
+    }
+    private void registerResponse(String actor,String login,String id,Signing signing)throws Exception{
+        try(var c=owner.getConnection();var p=c.prepareStatement("""
+            INSERT INTO gateway_response_keys(participant,login,key_id,ml_dsa,ecdsa,valid_from,valid_until)
+            VALUES(?,?::name,?,?,?,now()-interval '1 hour',now()+interval '1 hour')
+            """)){
+            p.setString(1,actor);p.setString(2,login);p.setString(3,id);p.setBytes(4,signing.pq().getPublic().getEncoded());
+            p.setBytes(5,signing.ec().getPublic().getEncoded());p.executeUpdate();
+        }
     }
     private static void verifyReply(Signing keys,Signed request,java.net.http.HttpResponse<String> reply)throws Exception{
         var headers=reply.headers();var b64=java.util.Base64.getDecoder();

@@ -21,17 +21,21 @@ public final class NativeParticipantService {
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db),signer(),port,4,32)){
+                new NativeParticipantApi(db),signer(db,actor),port,4,32)){
             System.out.println("Native isolated gateway "+actor+" listening on loopback port "+gate.port());
             stop.await();
         }
     }
-    private static NativeResponseSigner signer()throws Exception{
-        var pq=java.security.KeyFactory.getInstance("ML-DSA-65").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(
-            Files.readAllBytes(Path.of(required("IPN_RESPONSE_PQ_PKCS8")))));
-        var ec=java.security.KeyFactory.getInstance("EC").generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(
-            Files.readAllBytes(Path.of(required("IPN_RESPONSE_EC_PKCS8")))));
-        return new NativeResponseSigner(required("IPN_RESPONSE_KEY_ID"),pq,ec);
+    private static NativeResponseSigner signer(javax.sql.DataSource db,String actor)throws Exception{
+        ResponseSigningBackend backend=switch(required("IPN_RESPONSE_BACKEND")){
+            case "development-file" -> ResponseSigningBackend.software(
+                ResponseSigningBackend.developmentFile(Path.of(required("IPN_RESPONSE_PQ_PKCS8")),"ML-DSA-65"),
+                ResponseSigningBackend.developmentFile(Path.of(required("IPN_RESPONSE_EC_PKCS8")),"EC"));
+            case "pkcs11" -> ResponseSigningBackend.token(Path.of(required("IPN_PKCS11_CONFIG")),
+                required("IPN_PKCS11_PIN").toCharArray(),required("IPN_RESPONSE_PQ_ALIAS"),required("IPN_RESPONSE_EC_ALIAS"));
+            default -> throw new IllegalArgumentException("unsupported response signing backend");
+        };
+        return new NativeResponseSigner(db,actor,required("IPN_RESPONSE_KEY_ID"),backend);
     }
     private static SSLContext context()throws Exception{
         char[] password=required("IPN_TLS_KEY_PASSWORD").toCharArray();
