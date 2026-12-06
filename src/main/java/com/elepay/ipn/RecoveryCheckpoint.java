@@ -68,7 +68,7 @@ public final class RecoveryCheckpoint {
                         while(r.next()){put(digest,"COLUMN");for(int i=1;i<=5;i++)put(digest,r.getString(i));}
                     }
                 }
-                try(var p=c.prepareStatement("SELECT to_jsonb(t)::text AS row_data FROM public."+table+" t ORDER BY row_data COLLATE \"C\"")){
+                try(var p=c.prepareStatement("SELECT to_jsonb(t)::text AS row_data FROM public."+table+" t ORDER BY to_jsonb(t)::text COLLATE \"C\"")){
                     p.setFetchSize(256);try(var r=p.executeQuery()){while(r.next()){put(digest,"ROW");put(digest,r.getString(1));rows++;}}
                 }
                 put(digest,"END");

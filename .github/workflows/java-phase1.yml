@@ -72,3 +72,30 @@ jobs:
             echo 'Unexpected acceptance of production mode' >&2
             exit 1
           fi
+      - name: Verify actual PostgreSQL backup and restore
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          IPN_ENV: development
+          IPN_RECOVERY_DB_USER: test_recovery_reader
+          IPN_RECOVERY_DB_PASSWORD: disposable-recovery-reader
+          IPN_RECOVERY_DB_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          backup=$(mktemp)
+          trap 'rm -f "$backup"' EXIT
+          cp='target/classes:target/test-classes:target/dependency/*'
+          anchor=$(java -cp "$cp" com.elepay.ipn.RecoveryCheckpoint)
+          [[ "$anchor" =~ ^[a-f0-9]{64}$ ]]
+          docker exec "$POSTGRES_CONTAINER" pg_dump -U ipn_owner -d elepay_ipn_ci -Fc > "$backup"
+          sha256sum "$backup"
+          docker exec "$POSTGRES_CONTAINER" createdb -U ipn_owner elepay_ipn_restore_ci
+          docker exec -i "$POSTGRES_CONTAINER" pg_restore -U ipn_owner -d elepay_ipn_restore_ci --exit-on-error < "$backup"
+          export IPN_RECOVERY_DB_URL=jdbc:postgresql://127.0.0.1:55471/elepay_ipn_restore_ci
+          java -cp "$cp" com.elepay.ipn.RecoveryCheckpoint "$anchor"
+          docker exec "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U ipn_owner -d elepay_ipn_restore_ci -c "UPDATE risk_policy_v1 SET burst_count=burst_count+1 WHERE participant='RISK-A'"
+          if java -cp "$cp" com.elepay.ipn.RecoveryCheckpoint "$anchor"; then
+            echo 'Unexpected acceptance of modified restored data' >&2
+            exit 1
+          fi
+          echo 'PASS: real backup restore reconciles and matches external checkpoint; modified data rejected'
