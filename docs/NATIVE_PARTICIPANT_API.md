@@ -32,7 +32,7 @@ The destination participant resolves its own accounts. IPN does not maintain a c
 |---|---|---|
 | /v1/cop/request | ipn.cop.request | destination participant ID, pipe, account identifier |
 | /v1/cop/pending | ipn.cop.pending | 0 |
-| /v1/cop/answer | ipn.cop.answer | lookup UUID, pipe, FOUND, pipe, base64 UTF-8 name, pipe, ACTIVE / DORMANT / NO_CREDIT; or UUID, pipe, NOT_FOUND, pipe, hyphen. A FOUND answer without the status field is recorded as ACTIVE. |
+| /v1/cop/answer | ipn.cop.answer | lookup UUID, pipe, FOUND, pipe, base64 UTF-8 name; or UUID, pipe, NOT_FOUND, pipe, hyphen. Name only: no account status or other detail (V041). |
 | /v1/cop/status | ipn.cop.status | original request UUID |
 | /v1/liquidity | ipn.liquidity | 0 |
 
@@ -63,15 +63,15 @@ V032 supersedes the V031 alert-only limitation: owner may explicitly enable requ
 
 V033 supersedes optional multi-bank review: every fraud alert triggers mandatory sending-bank authorization. The receiving bank only sees ADVISORY and cannot approve. APPROVE body is UETR|APPROVE|unique-review-UUID|REGISTERED_CONTACT_CALLBACK (or IN_PERSON_NIA_BIOMETRIC or TRUSTED_DEVICE_CONFIRMATION)|canonical-UTC-Instant|original-payment-digest. Sender alert feed supplies paymentDigest. Confirmation must occur after the alert, within five minutes of core processing; callback uses independently maintained registered contact, trusted device confirmation uses previously enrolled device and explicit transaction details, in-person biometric uses authorized NIA verification. Bank must actually verify identity and exact amount/beneficiary independently of the compromised session. DENY retains three-field format. IPN verifies the bank's attestation, not the phone call or biometric operation itself. Existing pending legacy review decisions must be resolved before migration. No default opt-out.
 
-## Account name enquiry for customers (V040)
+## Account name enquiry for customers (V040, V041)
 
 The flow behind "enter the receiver's account number, choose the receiving bank or wallet, see the name":
 
 1. The sending bank's app shows the list from `/v1/participants`.
 2. The customer enters the account number and picks the institution. The sending bank calls `/v1/cop/request` with `INSTITUTION|ACCOUNT`.
 3. The receiving institution's core banking polls `/v1/cop/pending`, looks the account up in its own records and answers `/v1/cop/answer`. IPN keeps no copy of account records.
-4. The sending bank polls `/v1/cop/status` and shows the customer the result: `{"outcome","name","accountStatus","recipient","institution","institutionType","answeredAt"}`. Measured on the live multi-process check: about 0.45–1.1 s from request to name, warm.
+4. The sending bank polls `/v1/cop/status` and shows the customer the result: `{"outcome","name","recipient","institution","institutionType","answeredAt"}`. Measured on the live multi-process check: about 0.45–1.1 s from request to name, warm.
 
-Only the registered account name and its status are returned. Phone numbers, addresses, ID numbers and balances are never returned (Data Protection Act 2012, Act 843: data minimisation). The receiving institution vouches for the name; the answer is immutable.
+Only the registered account name is returned. Account status, phone numbers, addresses, ID numbers and balances are never returned: account status is between the customer and their own bank (V041) (Data Protection Act 2012, Act 843: data minimisation). The receiving institution vouches for the name; the answer is immutable.
 
-**Payment binding.** With `name_confirmation_required=1` (the migration default), a `pacs.008` is refused with `payee_name_not_confirmed` before any funds are reserved unless the newest answer the receiving institution gave this sending bank for that exact creditor account, within `name_confirmation_window_seconds`, is FOUND. `NO_CREDIT` accounts are refused with `payee_account_cannot_receive`. The check runs inside the database on the independently verified creditor account, so neither the clearing runtime nor a gateway can skip it. A confirmation at one institution never covers the same account number at another.
+**Payment binding.** With `name_confirmation_required=1` (the migration default), a `pacs.008` is refused with `payee_name_not_confirmed` before any funds are reserved unless the newest answer the receiving institution gave this sending bank for that exact creditor account, within `name_confirmation_window_seconds`, is FOUND. The check runs inside the database on the independently verified creditor account, so neither the clearing runtime nor a gateway can skip it. A confirmation at one institution never covers the same account number at another.

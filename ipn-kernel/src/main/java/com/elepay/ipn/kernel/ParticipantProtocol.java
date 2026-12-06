@@ -13,8 +13,6 @@ public final class ParticipantProtocol {
     public static final Pattern ID=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
     private static final Pattern ACTOR=ID;
     public static boolean isParticipantId(String value){return value!=null&&ID.matcher(value).matches();}
-    /** Account statuses a receiving institution may report with a name. NO_CREDIT accounts cannot be paid. */
-    public static final Set<String> ACCOUNT_STATUS=Set.of("ACTIVE","DORMANT","NO_CREDIT");
     /** ISO 20022 operations; their bodies are validated by the ISO profile, not here. */
     public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
     public static void validateActor(String actor){
@@ -58,16 +56,14 @@ public final class ParticipantProtocol {
             }
             case "ipn.cop.answer" -> {
                 String[] parts=value.split("\\|",-1);
-                if(parts.length<3||parts.length>4||!UUID.fromString(parts[0]).toString().equals(parts[0]))throw new IllegalArgumentException("lookup");
+                if(parts.length!=3||!UUID.fromString(parts[0]).toString().equals(parts[0]))throw new IllegalArgumentException("lookup");
                 if("FOUND".equals(parts[1])){
-                    // Optional fourth field: the account status the receiving institution vouches for.
-                    if(parts.length==4&&!ACCOUNT_STATUS.contains(parts[3]))throw new IllegalArgumentException("account status");
                     byte[] bytes=Base64.getDecoder().decode(parts[2]);
                     String name=new String(bytes,StandardCharsets.UTF_8);
                     if(!java.util.Arrays.equals(bytes,name.getBytes(StandardCharsets.UTF_8))||name.isBlank()||
                         name.codePointCount(0,name.length())>140||name.codePoints().anyMatch(Character::isISOControl))
                         throw new IllegalArgumentException("name");
-                }else if(parts.length!=3||!"NOT_FOUND".equals(parts[1])||!"-".equals(parts[2]))throw new IllegalArgumentException("outcome");
+                }else if(!"NOT_FOUND".equals(parts[1])||!"-".equals(parts[2]))throw new IllegalArgumentException("outcome");
             }
             default -> throw new IllegalArgumentException("operation");
         }

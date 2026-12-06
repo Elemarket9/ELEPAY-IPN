@@ -179,7 +179,7 @@ public final class LiveSystemCheck {
         }
         if(lookupId==null)throw new IllegalStateException("bank B never received the lookup");
         long seen=System.nanoTime();
-        String answer=lookupId+"|FOUND|"+Base64.getEncoder().encodeToString("KOFI BOATENG".getBytes(StandardCharsets.UTF_8))+"|ACTIVE";
+        String answer=lookupId+"|FOUND|"+Base64.getEncoder().encodeToString("KOFI BOATENG".getBytes(StandardCharsets.UTF_8));
         var answered=send(dir,clientB,portB,"/v1/cop/answer",B,"b","ipn.cop.answer",answer.getBytes(StandardCharsets.US_ASCII));
         if(answered.reply().statusCode()>=300)throw new IllegalStateException("answer refused: "+answered.reply().body());
         String body="";
@@ -187,7 +187,7 @@ public final class LiveSystemCheck {
             body=send(dir,clientA,portA,"/v1/cop/status",A,"a","ipn.cop.status",ask.request().requestId().toString().getBytes(StandardCharsets.US_ASCII)).reply().body();
             if(body.contains("\"FOUND\""))break;Thread.sleep(POLL_MS);
         }
-        if(!body.contains("KOFI BOATENG")||!body.contains("\"accountStatus\":\"ACTIVE\""))throw new IllegalStateException("name not returned: "+body);
+        if(!body.contains("KOFI BOATENG")||body.contains("Status"))throw new IllegalStateException("name not returned: "+body);
         System.out.println("   A asked for "+B+" account ACCT002; B received it after "+(seen-t0)/1_000_000+" ms; A shows "+body+" after "+ms(t0)+" ms total");
     }
     record Sent(HybridVerifier.Message request,HttpResponse<String> reply){}

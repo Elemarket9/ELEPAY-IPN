@@ -127,7 +127,6 @@ public final class NativeParticipantApi {
                 String outcome=r.getString("outcome");
                 var answered=r.getObject("answered_at",java.time.OffsetDateTime.class);
                 return new Reply(("PENDING".equals(outcome)||"QUEUED".equals(outcome))?202:200,"{\"outcome\":"+quote(outcome)+",\"name\":"+quote(r.getString("name"))
-                    +",\"accountStatus\":"+quote(r.getString("account_status"))
                     +",\"recipient\":"+quote(r.getString("recipient"))+",\"institution\":"+quote(r.getString("institution"))
                     +",\"institutionType\":"+quote(r.getString("institution_type"))
                     +",\"answeredAt\":"+quote(answered==null?null:answered.toInstant().toString())+"}");

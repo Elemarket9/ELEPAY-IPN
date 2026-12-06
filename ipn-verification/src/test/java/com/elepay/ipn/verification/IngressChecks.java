@@ -54,12 +54,11 @@ public final class IngressChecks {
                 check(bindingState(c,row,"BANK-B","BANK-B:LOCAL:1234567890")==null,"credit to the confirmed account allowed");
                 check("P4001".equals(bindingState(c,row,"BANK-B","BANK-B:LOCAL:1234567899")),"credit to an unconfirmed account refused");
                 check("P4001".equals(bindingState(c,row,"BANK-C","BANK-C:LOCAL:1234567890")),"confirmation does not carry to another institution");
-                check("P4002".equals(bindingState(c,row,"BANK-B","BANK-B:LOCAL:1234567892")),"credit to a NO_CREDIT account refused");
                 // A confirmation older than name_confirmation_window_seconds no longer backs a payment.
                 check("P4001".equals(bindingState(c,row.replace("clock_timestamp(),'DIGITAL'","clock_timestamp()+interval '2 hours','DIGITAL'"),"BANK-B","BANK-B:LOCAL:1234567890")),"stale confirmation refused");
             }finally{c.rollback();c.setAutoCommit(true);}
         }
-        System.out.println("PASS: name enquiry directory, account status and payment binding to the confirmed account");
+        System.out.println("PASS: name enquiry directory, name-only answers and payment binding to the confirmed account");
     }
     private static String bindingState(java.sql.Connection c,String sql,String receiver,String payee)throws Exception{
         try(var st=c.createStatement()){st.execute("SAVEPOINT b");}
@@ -283,27 +282,15 @@ public final class IngressChecks {
             check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",conflict),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"conflicting answer queued");
             check(cop.runOnce("BANK-B"),"conflicting answer processed");
             check(copOutcome("BANK-B",conflict.m().requestId()).equals("DENIED"),"immutable answer");
-            check(status.body().contains("\"accountStatus\":\"ACTIVE\"")&&status.body().contains("\"institution\":\"Synthetic Bank B\"")
-                &&status.body().contains("\"answeredAt\":\"20"),"name enquiry returns account status and institution");
+            check(!status.body().contains("Status")&&status.body().contains("\"institution\":\"Synthetic Bank B\"")
+                &&status.body().contains("\"answeredAt\":\"20"),"name enquiry returns the name and institution only");
             var list=command("BANK-A",a,"ipn.directory.list","0");
             var listed=client.send(http(gateway.port(),"/v1/participants",list),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(listed.statusCode()==200&&listed.body().contains("{\"id\":\"BANK-B\",\"name\":\"Synthetic Bank B\",\"type\":\"BANK\"}")
                 &&listed.body().contains("\"type\":\"MOBILE_MONEY\"")&&!listed.body().contains("\"BANK-A\""),"receiving bank and wallet directory");
             verifyReply(outbound,list,listed);
-            // A second account the receiving bank reports as unable to take credits.
-            var frozen=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567892");
-            check(client.send(http(gateway.port(),"/v1/cop/request",frozen),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"second lookup queued");
-            check(cop.runOnce("BANK-A"),"second lookup verified");
-            UUID frozenId;
-            try(var c=owner.getConnection();var p=c.prepareStatement("SELECT lookup_id FROM native_cop_queries WHERE requester='BANK-A' AND request_id=?")){
-                p.setObject(1,frozen.m().requestId());try(var result=p.executeQuery()){result.next();frozenId=result.getObject(1,UUID.class);}
-            }
-            var badStatus=command("BANK-B",b,"ipn.cop.answer",frozenId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Frozen Customer".getBytes(StandardCharsets.UTF_8))+"|CLOSED");
-            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",badStatus),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"unknown account status rejected at the gateway");
-            var frozenAnswer=command("BANK-B",b,"ipn.cop.answer",frozenId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Frozen Customer".getBytes(StandardCharsets.UTF_8))+"|NO_CREDIT");
-            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",frozenAnswer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"status answer queued");
-            check(cop.runOnce("BANK-B"),"status answer verified");
-            check(copOutcome("BANK-B",frozenAnswer.m().requestId()).equals("ACCEPTED"),"status answer accepted");
+            var withStatus=command("BANK-B",b,"ipn.cop.answer",lookupId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Synthetic Customer".getBytes(StandardCharsets.UTF_8))+"|ACTIVE");
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",withStatus),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"answers carry the name only, no account status");
             nameBinding();
             // Simulate a compromised gateway SQL login submitting forged signature evidence.
             UUID forged=UUID.randomUUID();String cert;
