@@ -1,0 +1,13 @@
+# Weekly dependency and pinned-action updates. Alerts and automatic security fixes are repository settings
+# the owner switches on (Settings > Code security); this file only configures update pull requests.
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

@@ -59,3 +59,5 @@ if java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.operations.RecoveryC
   exit 1
 fi
 echo 'PASS: real backup restore checkpoint and tamper rejection'
+# Last: it tampers with balances as the database owner would, so the audit above must already have run.
+java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.WitnessChecks

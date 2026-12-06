@@ -70,6 +70,45 @@ public final class IngressChecks {
         }
         System.out.println("PASS: name harvesting suspends the guessing institution's enquiries and is recorded; others unaffected");
     }
+    /** Expired name enquiries lose the name, the account number and the signed bodies; recent ones keep them. */
+    private void retention()throws Exception{
+        UUID ask=UUID.randomUUID(),answer=UUID.randomUUID(),lookup=UUID.randomUUID(),stray=UUID.randomUUID();
+        String row="WITH t AS (SELECT date_trunc('second',clock_timestamp())-interval '3 days' AS at) "
+            +"INSERT INTO authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at,signed_at_exact,verified_at,accepted_at) "
+            +"SELECT k.participant,'%s',k.key_id,(SELECT fingerprint FROM participant_certificates c WHERE c.participant=k.participant ORDER BY valid_from DESC LIMIT 1),"
+            +"'%s',decode(repeat('00',32),'hex'),t.at,to_char(t.at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),t.at,t.at "
+            +"FROM participant_signing_keys k,t WHERE k.participant='%s' ORDER BY k.valid_from DESC LIMIT 1";
+        String body="INSERT INTO ingress_inbox VALUES('%s','%s',convert_to('%s','UTF8'),decode(repeat('00',3309),'hex'),decode(repeat('00',8),'hex'))";
+        execute("INSERT INTO native_request_limits VALUES('BANK-A',10000,1000),('BANK-B',10000,1000) ON CONFLICT(participant) DO UPDATE SET per_second=10000,cop_per_minute=1000");
+        execute(String.format(row,ask,"ipn.cop.request","BANK-A"));execute(String.format(body,"BANK-A",ask,"BANK-B|5550001"));
+        execute(String.format(row,answer,"ipn.cop.answer","BANK-B"));execute(String.format(body,"BANK-B",answer,lookup+"|FOUND|T2xkIEN1c3RvbWVy"));
+        execute(String.format(row,stray,"ipn.cop.answer","BANK-B"));execute(String.format(body,"BANK-B",stray,lookup+"|FOUND|U3RyYXkgTmFtZQ=="));
+        execute("INSERT INTO native_cop_queries(lookup_id,requester,recipient,request_id,account,created_at,expires_at) VALUES('"+lookup+"','BANK-A','BANK-B','"+ask+"','5550001',clock_timestamp()-interval '3 days',clock_timestamp()-interval '3 days'+interval '5 minutes')");
+        execute("INSERT INTO native_cop_answers(lookup_id,responder,request_id,outcome,name,answered_at) VALUES('"+lookup+"','BANK-B','"+answer+"','FOUND','Old Customer',clock_timestamp()-interval '3 days')");
+        execute("UPDATE ipn_settings SET value=172800 WHERE key='name_enquiry_retention_seconds'");
+        try{
+            try{execute("UPDATE native_cop_answers SET name=NULL,erased_at=clock_timestamp() WHERE lookup_id='"+lookup+"'");throw new AssertionError("direct erase allowed");}
+            catch(java.sql.SQLException refused){check("55000".equals(refused.getSQLState()),refused.toString());}
+            try{execute("UPDATE ingress_inbox SET body=convert_to('x','UTF8') WHERE request_id='"+answer+"'");throw new AssertionError("inbox rewrite allowed");}
+            catch(java.sql.SQLException refused){check("55000".equals(refused.getSQLState()),refused.toString());}
+            int erased;
+            try(var c=runtime.getConnection();var p=c.prepareStatement("SELECT ipn_erase_expired_personal_data()");var r=p.executeQuery()){r.next();erased=r.getInt(1);}
+            check(erased>=2,"erase job ran: "+erased);
+            check(count("SELECT count(*) FROM native_cop_answers WHERE lookup_id='"+lookup+"' AND name IS NULL AND erased_at IS NOT NULL AND outcome='FOUND'")==1L,"expired name erased, outcome kept");
+            check(count("SELECT count(*) FROM native_cop_queries WHERE lookup_id='"+lookup+"' AND account IS NULL AND requester='BANK-A' AND recipient='BANK-B'")==1L,"expired account number erased, parties kept");
+            check(count("SELECT count(*) FROM ingress_inbox WHERE request_id IN ('"+ask+"','"+answer+"','"+stray+"') AND body=convert_to('ERASED','UTF8')")==3L,"signed bodies erased, stray answer too");
+            check(count("SELECT count(*) FROM authenticated_requests WHERE request_id IN ('"+ask+"','"+answer+"')")==2L,"audit trail of the lookup kept");
+            check(count("SELECT count(*) FROM native_cop_answers WHERE name='Synthetic Customer'")==1L,"recent names untouched");
+            check(count("SELECT count(*) FROM personal_data_erasures")>=1L,"erasure recorded");
+            try(var c=runtime.getConnection();var p=c.prepareStatement("SELECT ipn_erase_expired_personal_data()");var r=p.executeQuery()){r.next();check(r.getInt(1)==0,"second run finds nothing");}
+            try(var c=runtime.getConnection();var st=c.createStatement()){st.execute("UPDATE native_cop_answers SET name='X'");throw new AssertionError("runtime wrote answers");}
+            catch(java.sql.SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+        }finally{
+            execute("UPDATE ipn_settings SET value=2592000 WHERE key='name_enquiry_retention_seconds'");
+            execute("DELETE FROM native_request_limits WHERE participant IN ('BANK-A','BANK-B')");
+        }
+        System.out.println("PASS: expired name enquiries erased (name, account number, signed bodies); audit trail kept; tables stay append-only otherwise");
+    }
     private UUID lookupIdFor(UUID request)throws Exception{
         try(var c=owner.getConnection();var p=c.prepareStatement("SELECT lookup_id FROM native_cop_queries WHERE request_id=?")){
             p.setObject(1,request);try(var r=p.executeQuery()){check(r.next(),"lookup exists");return r.getObject(1,UUID.class);}
@@ -359,6 +398,18 @@ public final class IngressChecks {
             pushMs=(System.nanoTime()-pushStart)/1_000_000;
             check(answered.statusCode()==200&&answered.body().contains("Pushed Customer")&&pushMs<2000,"name pushed to the waiting sender in "+pushMs+" ms");
             System.out.println("PASS: name enquiry pushed both ways to waiting gateway calls (private notification channels)");
+            // A connection that never finishes its request is closed at GATEWAY_REQUEST_DEADLINE_SECONDS, TLS handshake included.
+            long stallStart=System.nanoTime();
+            try(var stall=new java.net.Socket(java.net.InetAddress.getLoopbackAddress(),gateway.port())){
+                stall.setSoTimeout((int)((com.elepay.ipn.kernel.Settings.get(com.elepay.ipn.kernel.Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS)+15)*1000));
+                stall.getOutputStream().write(new byte[]{0x16,0x03,0x01});      // the first bytes of a TLS hello, then nothing
+                int r;    // the server may send a TLS alert before closing; read through to end of stream
+                try{var in=stall.getInputStream();do{r=in.read();}while(r!=-1);}catch(java.net.SocketException reset){r=-1;}
+                long stalled=(System.nanoTime()-stallStart)/1_000_000;
+                check(r==-1&&stalled<=(com.elepay.ipn.kernel.Settings.get(com.elepay.ipn.kernel.Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS)+12)*1000,
+                    "stalled connection closed by the gateway after "+stalled+" ms (read "+r+")");
+                System.out.println("PASS: a stalled bank connection is closed after "+stalled+" ms (request deadline)");
+            }
             // Simulate a compromised gateway SQL login submitting forged signature evidence.
             UUID forged=UUID.randomUUID();String cert;
             try(var c=owner.getConnection();var st=c.createStatement();var rows=st.executeQuery("SELECT fingerprint FROM participant_certificates WHERE participant='BANK-A' AND revoked_at IS NULL ORDER BY valid_from DESC LIMIT 1")){
@@ -381,6 +432,7 @@ public final class IngressChecks {
                 check(claimCount(denied.m().requestId())==0,"quota denial rolls back replay claim");
             }finally{execute("DELETE FROM native_request_limits WHERE participant='BANK-A'");}
             harvesting(client,wrong,gateway.port(),gatewayB.port(),a,b,cop);
+            retention();
             var liq=command("BANK-A",a,"ipn.liquidity","0");
             var balances=client.send(http(gateway.port(),"/v1/liquidity",liq),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(balances.statusCode()==200&&balances.body().contains("reserved"),"own liquidity view");

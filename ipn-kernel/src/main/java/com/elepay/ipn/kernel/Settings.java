@@ -25,6 +25,11 @@ public final class Settings {
         DB_STATEMENT_TIMEOUT_MS(5000, 100, 60000, "Milliseconds a single statement may run (SET LOCAL statement_timeout)."),
         MONITOR_LOCK_TIMEOUT_MS(2000, 100, 60000, "Lock timeout for the security monitor and risk worker, kept shorter so telemetry never queues behind payments."),
         RECOVERY_STATEMENT_TIMEOUT_MS(120000, 1000, 3600000, "Statement timeout for the recovery checkpoint, which reads whole tables."),
+        DB_POOL_CONNECTION_TIMEOUT_MS(5000, 250, 60000, "Milliseconds a worker waits for a free pooled database connection before failing."),
+        DB_POOL_VALIDATION_TIMEOUT_MS(2000, 250, 30000, "Milliseconds the pool allows for checking a connection is alive. Must be below DB_POOL_CONNECTION_TIMEOUT_MS."),
+        DB_POOL_IDLE_TIMEOUT_MS(120000, 10000, 3600000, "Milliseconds an unused pooled connection is kept before it is closed. Must be below DB_POOL_MAX_LIFETIME_MS."),
+        DB_POOL_MAX_LIFETIME_MS(600000, 30000, 7200000, "Milliseconds after which a pooled connection is replaced, so credential rotation and failover take effect."),
+        DB_POOL_MIN_IDLE(2, 0, 64, "Idle connections each pool keeps ready (capped at the pool size)."),
         POOL_CLEARING(16, 1, 64, "Connection pool size of the clearing runtime."),
         POOL_AUTHORITY(4, 1, 8, "Connection pool size of the independent authority. Must not exceed its login connection limit (1 to 8)."),
         POOL_FINALITY(2, 1, 8, "Connection pool size of the finality service. Must not exceed its login connection limit."),
@@ -33,6 +38,10 @@ public final class Settings {
         GATEWAY_WORKERS(4, 1, 32, "Worker threads per participant gateway; also its connection pool size. The bank's gateway login limit must be at least this."),
         GATEWAY_QUEUE(32, 1, 256, "Requests a participant gateway queues while all workers are busy; beyond this it refuses."),
         GATEWAY_REQUESTS_PER_SECOND(200, 1, 10000, "Requests per second a participant gateway accepts before answering 429."),
+        GATEWAY_REQUEST_DEADLINE_SECONDS(10, 1, 120, "Seconds a bank may take to send one whole request (headers and body). Slower connections are closed, so slow senders cannot hold the gateway."),
+        GATEWAY_RESPONSE_DEADLINE_SECONDS(30, 2, 300, "Seconds from a request's arrival to its response being sent. Must exceed GATEWAY_WAIT_MAX_SECONDS so long polls are not cut off."),
+        GATEWAY_IDLE_SECONDS(30, 1, 600, "Seconds an idle keep-alive connection to a participant gateway stays open."),
+        GATEWAY_MAX_HEADERS(64, 16, 200, "Most request headers a participant gateway accepts in one request."),
         GATEWAY_WAIT_MAX_SECONDS(20, 0, 25, "Longest a gateway holds a /v1/cop/pending or /v1/cop/status call open waiting for news (the caller asks for up to this). 0 turns waiting off."),
         GATEWAY_WAITERS(2, 0, 31, "Calls one participant gateway may hold open waiting at once. Must be below GATEWAY_WORKERS so waiting never starves other requests; beyond it, calls answer at once."),
         NOTIFY_RECHECK_MS(1000, 50, 5000, "Milliseconds a waiting call or idle worker re-checks the database if no notification arrives. Must stay below DB_SOCKET_TIMEOUT_SECONDS."),
@@ -50,6 +59,8 @@ public final class Settings {
         FINALITY_BATCH(16, 1, 1000, "Finality evidence items signed per pass."),
         SECURITY_MONITOR_POLL_MS(1000, 100, 60000, "Milliseconds between security monitor evaluations."),
         RISK_POLL_MS(1000, 100, 60000, "Milliseconds between financial risk worker passes."),
+        WITNESS_POLL_MS(1000, 100, 60000, "Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance."),
+        WITNESS_JOURNAL_BATCH(500, 1, 10000, "Ledger entries the witness reads per query while catching up."),
         OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per run of the operator overdue sweep.");
 
         private final long defaultValue, min, max;

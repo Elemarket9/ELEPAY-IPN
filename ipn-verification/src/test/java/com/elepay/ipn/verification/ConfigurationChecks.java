@@ -18,6 +18,8 @@ public final class ConfigurationChecks {
         Pattern.compile("pooled\\([^)]*,\\s*\\d+\\s*\\)"),Pattern.compile("Thread\\.sleep\\(\\s*\\d"),
         Pattern.compile("setSoTimeout\\(\\s*\\d"),Pattern.compile("set(Connect|Socket)Timeout\\(\\s*\\d"),
         Pattern.compile("markOverdue\\(\\s*\\d"),Pattern.compile("setQueryTimeout\\(\\s*\\d"),
+        Pattern.compile("set(Connection|Validation|Idle)Timeout\\(\\s*\\d"),Pattern.compile("set(MaxLifetime|MinimumIdle)\\((\\s*Math\\.min\\()?\\s*\\d"),
+        Pattern.compile("sun\\.net\\.httpserver\\.[A-Za-z]+\"\\s*,\\s*\"\\d"),
         Pattern.compile("},\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*TimeUnit"),       // scheduleWithFixedDelay(..., 0, 250, unit)
         Pattern.compile("[a-z]\\s*<\\s*\\d+\\s*&&\\s*\\w+\\.runOnce")}; // for(i<16&&worker.runOnce(...))
 
@@ -43,6 +45,20 @@ public final class ConfigurationChecks {
         }
         check(found.isEmpty(),"hard-coded operational values; add them to Settings instead:"+found);
         System.out.println("PASS: settings documented, validated and overridable; no hard-coded timeouts, pool sizes, sleeps, poll intervals or batch sizes in main sources");
+        databaseTls();
     }
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
+    /** Database traffic off the host must use verified TLS; loopback is exempt. */
+    private static void databaseTls(){
+        for(String ok:new String[]{"jdbc:postgresql://127.0.0.1:5432/ipn","jdbc:postgresql://localhost/ipn","jdbc:postgresql://[::1]:5432/ipn",
+                "jdbc:postgresql://db.internal:5432/ipn?sslmode=verify-full&sslrootcert=/run/secrets/ca.pem"})
+            com.elepay.ipn.kernel.Database.requireTlsOffLoopback("TEST",url(ok));
+        for(String bad:new String[]{"jdbc:postgresql://db.internal:5432/ipn","jdbc:postgresql://10.0.0.5/ipn?sslmode=require",
+                "jdbc:postgresql://127.0.0.1,db.internal/ipn"}){
+            try{com.elepay.ipn.kernel.Database.requireTlsOffLoopback("TEST",url(bad));throw new AssertionError("accepted "+bad);}
+            catch(IllegalStateException expected){/* refused */}
+        }
+        System.out.println("PASS: database connections off this host require sslmode=verify-full");
+    }
+    private static org.postgresql.ds.PGSimpleDataSource url(String u){var d=new org.postgresql.ds.PGSimpleDataSource();d.setURL(u);return d;}
 }

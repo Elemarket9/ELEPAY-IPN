@@ -13,6 +13,7 @@ One artifact is not one trust boundary. Each process role still runs as a separa
 | `ipn-ledger` | `com.elepay.ipn.ledger` | Prefunded ledger: reserve, decide, expire, reconcile; clearing-side re-verification of the participant's signature; runtime isolation check | kernel |
 | `ipn-clearing` | `com.elepay.ipn.clearing` | Clearing workflows and dispatch: ISO processing, status reports, recall cases, Request to Pay, customer review and CoP dispatch; the clearing process | kernel, iso20022, ledger |
 | `ipn-proof` | `com.elepay.ipn.proof` | Payment binding: scheme-authority key attestations, settlement proofs, and the bank-side verifier banks run themselves; scheme-authority tool | kernel, iso20022 |
+| `ipn-witness` | `com.elepay.ipn.witness` | Outside witness: recomputes every balance from settlement-agent-signed funding and bank-signed settlements, alarms and pauses on anything unexplained; run by a party other than the IPN operator; must never reach the ledger | kernel, iso20022, proof |
 | `ipn-gateway` | `com.elepay.ipn.gateway` | Per-participant HTTPS gateway: client certificates, signature admission, debit mandates, settlement proofs, rate limit, circuit breaker | kernel, iso20022, proof |
 | `ipn-authority` | `com.elepay.ipn.authority` | Independent financial authority: verifies signed instructions and records authorization evidence | kernel, iso20022 |
 | `ipn-finality` | `com.elepay.ipn.finality` | Independent core finality evidence | kernel |
