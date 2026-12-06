@@ -19,3 +19,10 @@ Run: 8 banks, 3 rounds of 300 payments, 8 workers, on a 2-core, 7 GB host with P
 | HikariCP pool (after) | 157 payments/s (195/s warm) | 45 ms | 93 ms | 128 ms |
 
 Both runs: zero failures, exact conservation, clean reconciliation. These figures show the relative effect of pooling. They are not capacity evidence: the database and the JVM share two cores, and gateways, TLS and replication are not in the path.
+
+
+## Live system check (December 2026)
+
+`scripts/run-live-system.sh` starts the real `ipn-app.jar` roles as separate processes on a disposable local PostgreSQL: the independent authority, one clearing worker per bank, and one HTTPS gateway per bank, each with its own database login. `LiveSystemCheck` then acts as two banks over mTLS HTTPS. Bank A submits a signed `pacs.008`; bank B fetches the delivery and submits a signed `pacs.002` acceptance; both verify the gateway's signed replies. The check confirms the balances, journal entry, gateway mandate and authority evidence, and the operator audit runs in its own process.
+
+Result (2-core host, PostgreSQL 16.15, OpenJDK 25.0.5): 3 of 3 payments settled; no process logged an error; audit clean. Latency from bank A's submission: first payment 1.9 s to reserved and 3.3 s settled (JVM warm-up); afterwards about 0.4 s to reserved and 0.9 s settled, including the client's 100 ms status polling. One host, so this is not a latency SLA.

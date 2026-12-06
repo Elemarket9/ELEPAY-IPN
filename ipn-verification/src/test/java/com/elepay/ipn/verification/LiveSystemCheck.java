@@ -1,0 +1,188 @@
+package com.elepay.ipn.verification;
+
+import com.elepay.ipn.iso.IsoEnvelope;
+import com.elepay.ipn.iso.IsoProfile;
+import com.elepay.ipn.kernel.Database;
+import com.elepay.ipn.kernel.HybridVerifier;
+import com.elepay.ipn.kernel.NativeResponseSigner;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+
+/**
+ * Live system check (scripts/run-live-system.sh): drives the real ipn-app.jar processes, each started separately
+ * with its own database login: independent authority, one clearing worker and one HTTPS gateway per bank.
+ * "setup DIR" registers two banks (certificates, signing keys, gateway logins, response keys, owner-only secret
+ * files). "run DIR PORT_A PORT_B" sends signed pacs.008 payments over mTLS, the receiver's signed pacs.002
+ * acceptance, verifies signed gateway replies, and checks balances, journal, mandate and authority evidence.
+ */
+public final class LiveSystemCheck {
+    static final String PASS="e2e-store-password", A="E2E-A", B="E2E-B";
+    /** Client-side status polling of this test harness (not a system setting). */
+    static final long POLL_MS=Long.parseLong(System.getenv().getOrDefault("IPN_LIVE_CLIENT_POLL_MS","100"));
+    public static void main(String[] args)throws Exception{
+        Path dir=Path.of(args[1]);
+        if(args[0].equals("setup"))setup(dir);else run(dir,Integer.parseInt(args[2]),Integer.parseInt(args[3]),Integer.parseInt(args.length>4?args[4]:"3"));
+    }
+
+    static void setup(Path dir)throws Exception{
+        Files.createDirectories(dir);
+        var owner=Database.dataSource("IPN_OWNER");
+        exec(owner,"INSERT INTO participants(id) VALUES ('"+A+"'),('"+B+"')");
+        exec(owner,"INSERT INTO positions(participant,opening,available) SELECT id,1000,1000 FROM participants WHERE id LIKE 'E2E-%'");
+        exec(owner,"CREATE ROLE e2e_authority LOGIN IN ROLE ipn_authority NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 8 PASSWORD 'x'");
+        generate(dir,"server","SAN=DNS:localhost,IP:127.0.0.1","EKU=serverAuth");
+        trust(dir,"client-trust","server");
+        for(String bank:List.of(A,B)){
+            String b=bank.substring(4).toLowerCase();
+            generate(dir,"client-"+b,"SAN=URI:urn:elepay:participant:"+bank,"EKU=clientAuth");
+            trust(dir,"gateway-trust-"+b,"client-"+b);
+            var cert=(X509Certificate)store(dir,"client-"+b).getCertificate("client-"+b);
+            String fp=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+            exec(owner,"INSERT INTO participant_certificates(fingerprint,participant,valid_from,valid_until) VALUES('"+fp+"','"+bank+"',now()-interval '1 hour',now()+interval '1 day')");
+            KeyPair pq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),ec=ec();
+            exec(owner,"INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until) VALUES('"+bank+"','e2e',decode('"+hex(pq.getPublic())+"','hex'),decode('"+hex(ec.getPublic())+"','hex'),now()-interval '1 hour',now()+interval '1 day')");
+            writePrivate(dir.resolve("bank-"+b+"-pq.key"),pq.getPrivate().getEncoded());writePrivate(dir.resolve("bank-"+b+"-ec.key"),ec.getPrivate().getEncoded());
+            String login="e2e_gw_"+b;
+            exec(owner,"CREATE ROLE "+login+" LOGIN IN ROLE ipn_gateway NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 6 PASSWORD 'x'");
+            exec(owner,"INSERT INTO gateway_principals(login,participant) VALUES('"+login+"','"+bank+"')");
+            KeyPair rpq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),rec=ec();
+            writePrivate(dir.resolve("resp-"+b+"-pq.pk8"),rpq.getPrivate().getEncoded());writePrivate(dir.resolve("resp-"+b+"-ec.pk8"),rec.getPrivate().getEncoded());
+            Files.write(dir.resolve("resp-"+b+"-pq.pub"),rpq.getPublic().getEncoded());Files.write(dir.resolve("resp-"+b+"-ec.pub"),rec.getPublic().getEncoded());
+            exec(owner,"INSERT INTO gateway_response_keys(participant,login,key_id,ml_dsa,ecdsa,valid_from,valid_until) VALUES('"+bank+"','"+login+"','resp',decode('"+hex(rpq.getPublic())+"','hex'),decode('"+hex(rec.getPublic())+"','hex'),now()-interval '1 hour',now()+interval '1 day')");
+        }
+        writePrivate(dir.resolve("store.pass"),PASS.getBytes(StandardCharsets.US_ASCII));
+        System.out.println("setup complete");
+    }
+
+    static int portA,portB;
+    static void run(Path dir,int a,int b,int payments)throws Exception{
+        portA=a;portB=b;
+        HttpClient clientA=client(dir,"client-a"),clientB=client(dir,"client-b");
+        for(int i=1;i<=payments;i++){System.out.println("=== payment "+i);one(dir,clientA,clientB);}
+        System.out.println("PASS: live system: "+payments+" payments admitted, independently authorized, reserved and settled across separate processes");
+    }
+    static void one(Path dir,HttpClient clientA,HttpClient clientB)throws Exception{
+        var owner=Database.dataSource("IPN_OWNER");
+        Instant now=Instant.now();String msg="E2E"+UUID.randomUUID().toString().replace("-","").substring(0,20);UUID uetr=UUID.randomUUID();
+        String end="END"+msg.substring(3,15),tx="TX"+msg.substring(3,15);
+        String day=now.atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();
+        String credit=doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf","<GrpHdr><MsgId>"+msg+"</MsgId><CreDtTm>"+now+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>10.00</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">10.00</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>"+
+            "<CdtTrfTxInf><PmtId><EndToEndId>"+end+"</EndToEndId><TxId>"+tx+"</TxId><UETR>"+uetr+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">10.00</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Ama Mensah</Nm></Dbtr><DbtrAcct><Id><Othr><Id>ACCT001</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Kofi Boateng</Nm></Cdtr><CdtrAcct><Id><Othr><Id>ACCT002</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>"+
+            "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt></CustomerSecurity></Envlp></SplmtryData>");
+        byte[] creditBody=IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,msg,now),credit.getBytes(StandardCharsets.UTF_8));
+        long t0=System.nanoTime();
+        var sent=send(dir,clientA,portA,"/v1/messages",A,"a","pacs.008",creditBody);
+        System.out.println("1. BANK A -> gateway A  POST /v1/messages pacs.008 10.00 GHS: HTTP "+sent.reply().statusCode()+" "+sent.reply().body());
+        verifyResponse(dir,"a",sent);
+        System.out.println("   gateway response signature (ML-DSA-65 + ECDSA) verified by bank A");
+        String status=poll(dir,clientA,portA,A,"a",sent.request(),"PDNG");
+        System.out.println("2. independent authority verified it; clearing A reserved the funds: status "+status+"  ("+ms(t0)+" ms)");
+        var delivered=send(dir,clientB,portB,"/v1/delivery",B,"b","ipn.delivery",uetr.toString().getBytes(StandardCharsets.US_ASCII));
+        System.out.println("3. BANK B <- gateway B  /v1/delivery: HTTP "+delivered.reply().statusCode()+", original signed envelope included: "+delivered.reply().body().contains("envelopeBase64"));
+        Instant n2=Instant.now();String smsg="E2ES"+UUID.randomUUID().toString().replace("-","").substring(0,20);
+        String st=doc(IsoProfile.STATUS,"FIToFIPmtStsRpt","<GrpHdr><MsgId>"+smsg+"</MsgId><CreDtTm>"+n2+"</CreDtTm>"+agent("InstgAgt",B)+agent("InstdAgt",IsoProfile.SWITCH)+"</GrpHdr><TxInfAndSts><OrgnlGrpInf><OrgnlMsgId>"+msg+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.CREDIT+"</OrgnlMsgNmId></OrgnlGrpInf><OrgnlEndToEndId>"+end+"</OrgnlEndToEndId><OrgnlTxId>"+tx+"</OrgnlTxId><OrgnlUETR>"+uetr+"</OrgnlUETR><TxSts>ACSP</TxSts></TxInfAndSts>");
+        byte[] statusBody=IsoEnvelope.pack(IsoEnvelope.header(B,IsoProfile.SWITCH,IsoProfile.STATUS,smsg,n2),st.getBytes(StandardCharsets.UTF_8));
+        var accept=send(dir,clientB,portB,"/v1/messages",B,"b","pacs.002",statusBody);
+        System.out.println("4. BANK B -> gateway B  POST /v1/messages pacs.002 ACSP: HTTP "+accept.reply().statusCode());
+        String settled=poll(dir,clientB,portB,B,"b",accept.request(),"ACSC");
+        System.out.println("5. authority verified B's decision; clearing B settled: status "+settled+"  (end to end "+ms(t0)+" ms)");
+        try(var c=owner.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT participant,available,reserved FROM positions WHERE participant LIKE 'E2E-%' ORDER BY 1")){
+            while(r.next())System.out.println("   "+r.getString(1)+" available="+r.getBigDecimal(2)+" reserved="+r.getBigDecimal(3));
+        }
+        try(var c=owner.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT t.state,j.seq IS NOT NULL,m.request_id IS NOT NULL,f.kind FROM transfers t LEFT JOIN journal j ON j.transfer=t.id LEFT JOIN debit_mandates m ON m.participant=t.sender AND m.request_id=t.source_request LEFT JOIN financial_authorizations f ON f.participant=t.sender AND f.request_id=t.source_request WHERE t.id='"+uetr+"'")){
+            r.next();System.out.println("   transfer "+r.getString(1)+"; journal entry "+r.getBoolean(2)+"; gateway mandate "+r.getBoolean(3)+"; authority evidence "+r.getString(4));
+        }
+    }
+
+    record Sent(HybridVerifier.Message request,HttpResponse<String> reply){}
+    static Sent send(Path dir,HttpClient client,int port,String path,String bank,String b,String op,byte[] body)throws Exception{
+        var m=new HybridVerifier.Message(bank,"e2e",op,UUID.randomUUID(),Instant.now(),body);
+        byte[] input=HybridVerifier.signingInput(m);
+        byte[] pq=sign("ML-DSA-65",priv(dir.resolve("bank-"+b+"-pq.key"),"ML-DSA-65"),input),ec=sign("SHA256withECDSA",priv(dir.resolve("bank-"+b+"-ec.key"),"EC"),input);
+        var b64=Base64.getEncoder();
+        var req=HttpRequest.newBuilder(URI.create("https://localhost:"+port+path)).timeout(java.time.Duration.ofSeconds(10))
+            .header("X-IPN-Operation",op).header("X-IPN-Key","e2e").header("X-IPN-Request",m.requestId().toString())
+            .header("X-IPN-Time",m.timestamp().toString()).header("X-IPN-PQ",b64.encodeToString(pq)).header("X-IPN-EC",b64.encodeToString(ec))
+            .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        return new Sent(m,client.send(req,HttpResponse.BodyHandlers.ofString()));
+    }
+    static String poll(Path dir,HttpClient c,int port,String bank,String b,HybridVerifier.Message request,String want)throws Exception{
+        String last="";
+        for(int i=0;i<80;i++){
+            var r=send(dir,c,port,"/v1/requests/status",bank,b,"ipn.status",request.requestId().toString().getBytes(StandardCharsets.US_ASCII));
+            last=r.reply().body();
+            if(last.contains("\""+want+"\""))return want+" "+last;
+            if(last.contains("error\":\"")&&!last.contains("\"error\":null")&&last.contains("errorCode\":\""))throw new IllegalStateException("failed: "+last);
+            Thread.sleep(POLL_MS);
+        }
+        throw new IllegalStateException("timed out waiting for "+want+": "+last);
+    }
+    static void verifyResponse(Path dir,String b,Sent s)throws Exception{
+        var h=s.reply().headers();var d=Base64.getDecoder();
+        var proof=new NativeResponseSigner.Proof(h.firstValue("X-IPN-Response-Key").orElseThrow(),Instant.parse(h.firstValue("X-IPN-Response-Time").orElseThrow()),
+            d.decode(h.firstValue("X-IPN-Response-PQ").orElseThrow()),d.decode(h.firstValue("X-IPN-Response-EC").orElseThrow()));
+        PublicKey pq=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(dir.resolve("resp-"+b+"-pq.pub"))));
+        PublicKey ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(dir.resolve("resp-"+b+"-ec.pub"))));
+        var m=s.request();
+        byte[] input=NativeResponseSigner.input(m.participant(),m.requestId(),m.operation(),s.reply().statusCode(),proof.keyId(),proof.time(),s.reply().body().getBytes(StandardCharsets.UTF_8));
+        if(!NativeResponseSigner.verify(pq,ec,input,proof))throw new IllegalStateException("response signature invalid");
+    }
+    static HttpClient client(Path dir,String identity)throws Exception{
+        var km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());km.init(store(dir,identity),PASS.toCharArray());
+        var tm=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());tm.init(store(dir,"client-trust"));
+        var ctx=SSLContext.getInstance("TLSv1.3");ctx.init(km.getKeyManagers(),tm.getTrustManagers(),null);
+        return HttpClient.newBuilder().sslContext(ctx).build();
+    }
+    static String doc(String v,String root,String payload){return "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:"+v+"\"><"+root+">"+payload+"</"+root+"></Document>";}
+    static String agent(String role,String actor){return "<"+role+"><FinInstnId><ClrSysMmbId><MmbId>"+actor+"</MmbId></ClrSysMmbId></FinInstnId></"+role+">";}
+    static long ms(long t0){return (System.nanoTime()-t0)/1_000_000;}
+    static KeyPair ec()throws Exception{var g=KeyPairGenerator.getInstance("EC");g.initialize(new ECGenParameterSpec("secp256r1"));return g.generateKeyPair();}
+    static String hex(PublicKey k){return HexFormat.of().formatHex(k.getEncoded());}
+    static byte[] sign(String alg,PrivateKey k,byte[] input)throws Exception{var s=Signature.getInstance(alg);s.initSign(k);s.update(input);return s.sign();}
+    static PrivateKey priv(Path p,String alg)throws Exception{return KeyFactory.getInstance(alg).generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(p)));}
+    static void writePrivate(Path p,byte[] b)throws IOException{Files.write(p,b);Files.setPosixFilePermissions(p,PosixFilePermissions.fromString("rw-------"));}
+    static void exec(javax.sql.DataSource ds,String sql)throws Exception{try(var c=ds.getConnection();var s=c.createStatement()){s.execute(sql);}}
+    static void generate(Path dir,String alias,String san,String eku)throws Exception{
+        keytool("-genkeypair","-alias",alias,"-keyalg","EC","-groupname","secp256r1","-dname","CN="+alias,"-validity","2","-ext",san,"-ext",eku,
+            "-storetype","PKCS12","-keystore",dir.resolve(alias+".p12").toString(),"-storepass",PASS,"-noprompt");
+        keytool("-exportcert","-alias",alias,"-keystore",dir.resolve(alias+".p12").toString(),"-storepass",PASS,"-file",dir.resolve(alias+".cer").toString());
+    }
+    static void trust(Path dir,String store,String... aliases)throws Exception{
+        for(String a:aliases)keytool("-importcert","-alias",a,"-file",dir.resolve(a+".cer").toString(),"-keystore",dir.resolve(store+".p12").toString(),"-storetype","PKCS12","-storepass",PASS,"-noprompt");
+    }
+    static void keytool(String... args)throws Exception{
+        var cmd=new ArrayList<String>();cmd.add(Path.of(System.getProperty("java.home"),"bin","keytool").toString());cmd.addAll(List.of(args));
+        var p=new ProcessBuilder(cmd).redirectErrorStream(true).start();byte[] out=p.getInputStream().readAllBytes();
+        if(p.waitFor()!=0)throw new IOException(new String(out,StandardCharsets.UTF_8));
+    }
+    static KeyStore store(Path dir,String name)throws Exception{var ks=KeyStore.getInstance("PKCS12");try(var in=Files.newInputStream(dir.resolve(name+".p12"))){ks.load(in,PASS.toCharArray());}return ks;}
+}

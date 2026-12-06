@@ -24,13 +24,13 @@ public final class NativeClearingService {
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var worker=Executors.newSingleThreadScheduledExecutor()){
             worker.scheduleWithFixedDelay(()->{
-                try{for(int i=0;i<16&&cop.runOnce(actor);i++){/* bounded lookup batch */}}
+                try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_COP_BATCH)&&cop.runOnce(actor);i++){/* bounded lookup batch */}}
                 catch(Exception failure){System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
-                try{for(int i=0;i<16&&reviews.runOnce(actor);i++){/* bounded review batch */}}
+                try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_REVIEW_BATCH)&&reviews.runOnce(actor);i++){/* bounded review batch */}}
                 catch(Exception failure){System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
-                try{for(int i=0;i<32&&dispatch.runOnce(actor);i++){/* bounded payment batch */}}
+                try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){/* bounded payment batch */}}
                 catch(Exception failure){System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
-            },0,250,TimeUnit.MILLISECONDS);
+            },0,Settings.get(Settings.Key.CLEARING_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
         }
     }

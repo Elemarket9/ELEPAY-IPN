@@ -27,6 +27,8 @@ mvn -B clean package
 bash scripts/run-postgres.sh
 ```
 
+To watch the real processes clear payments end to end over mTLS HTTPS, run `bash scripts/run-live-system.sh` after the build ([what it does](docs/VERIFICATION.md#live-system-check-december-2026)).
+
 The build produces one deployable, `ipn-app/target/ipn-app.jar`; run it without arguments to list its process roles. Module layout and boundary rules: [Architecture](docs/ARCHITECTURE.md). Every tunable value and how to change it: [Configuration](docs/CONFIGURATION.md).
 
 The script starts a temporary loopback-only PostgreSQL cluster with synthetic prefunds, runs settlement and failure-path tests as the restricted app role, independently reconciles the resulting journal and event streams, and destroys the test cluster. Do not use its test authentication, fixtures, or database configuration outside this test. The JDBC driver and JDK versions used for the baseline are in [Verification](docs/VERIFICATION.md).

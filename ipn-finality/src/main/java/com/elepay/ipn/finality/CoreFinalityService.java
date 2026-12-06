@@ -31,9 +31,9 @@ public final class CoreFinalityService {
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var worker=Executors.newSingleThreadScheduledExecutor()){
             worker.scheduleWithFixedDelay(()->{
-                try{for(int i=0;i<16&&signer.runOnce();i++){/* bounded batch */}}
+                try{for(int i=0;i<Settings.get(Settings.Key.FINALITY_BATCH)&&signer.runOnce();i++){/* bounded batch */}}
                 catch(Exception failure){System.err.println("Finality attestation deferred: "+failure.getClass().getSimpleName());}
-            },0,250,TimeUnit.MILLISECONDS);
+            },0,Settings.get(Settings.Key.FINALITY_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
         }
     }

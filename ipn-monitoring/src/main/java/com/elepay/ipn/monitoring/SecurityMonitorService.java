@@ -30,7 +30,7 @@ public final class SecurityMonitorService {
                         }catch(SQLException failure){System.err.println("Security evaluation deferred: "+actor+" "+failure.getSQLState());}
                     }
                 }catch(SQLException failure){System.err.println("Security monitor unavailable: "+failure.getSQLState());}
-            },0,1,TimeUnit.SECONDS);
+            },0,Settings.get(Settings.Key.SECURITY_MONITOR_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
         }
     }
