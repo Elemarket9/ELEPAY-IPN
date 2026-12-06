@@ -18,9 +18,29 @@ public final class SecurityChecks {
     public static void main(String[] args) throws Exception {
         crypto();
         xml();
+        secretFiles();
         System.out.println("PASS: Java hybrid signature and hardened XML checks");
     }
 
+    private static void secretFiles()throws Exception{
+        var dir=java.nio.file.Files.createTempDirectory("ipn-secret-test");
+        var file=dir.resolve("pin");var link=dir.resolve("link");
+        try{
+            java.nio.file.Files.writeString(file,"test-pin");
+            java.nio.file.Files.setPosixFilePermissions(file,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            char[] chars=SecretFiles.readChars(file);
+            check(java.util.Arrays.equals(chars,new char[]{'t','e','s','t','-','p','i','n'}),"private mounted credential");
+            java.util.Arrays.fill(chars,'\0');
+            java.nio.file.Files.createSymbolicLink(link,file);
+            try{SecretFiles.readChars(link);throw new AssertionError("symlink accepted");}catch(java.io.IOException expected){/* denied */}
+            java.nio.file.Files.setPosixFilePermissions(file,java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+            try{SecretFiles.readChars(file);throw new AssertionError("world-readable credential accepted");}catch(java.io.IOException expected){/* denied */}
+            java.nio.file.Files.setPosixFilePermissions(file,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            java.nio.file.Files.writeString(file,"bad\n");
+            try{SecretFiles.readChars(file);throw new AssertionError("multiline credential accepted");}catch(java.io.IOException expected){/* denied */}
+        }finally{java.nio.file.Files.deleteIfExists(link);java.nio.file.Files.deleteIfExists(file);java.nio.file.Files.deleteIfExists(dir);}
+        System.out.println("PASS: mounted secret file permissions, symlink and malformed value rejection");
+    }
     private static void crypto() throws Exception {
         Instant now=Instant.parse("2026-01-01T00:00:00Z");
         var verifier=new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC));

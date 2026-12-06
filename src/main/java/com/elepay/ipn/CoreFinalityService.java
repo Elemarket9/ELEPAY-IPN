@@ -21,7 +21,7 @@ public final class CoreFinalityService {
             default -> throw new IllegalArgumentException("unsupported finality backend");
         };
         var signer=new CoreFinality(db,kid,backend);
-        signer.runOnce();
+        signer.checkReady();
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var worker=Executors.newSingleThreadScheduledExecutor()){

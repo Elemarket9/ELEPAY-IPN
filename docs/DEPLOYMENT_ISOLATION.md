@@ -1,0 +1,27 @@
+# Security phase 6: deployment isolation checklist (development only)
+
+The software still refuses production mode. Do not expose its loopback listeners directly to external institutions.
+
+## Trust zones
+
+| Zone | Allowed connections | Forbidden |
+|---|---|---|
+| Participant gateway (one OS identity/container per member) | own listener, scoped database login, own token or secret mount | clearing/attester credentials, other gateway files and tokens, administration |
+| Clearing worker | internal database with restricted ipn_app login | public ingress and all private signing keys |
+| Finality attester | database via dedicated ipn_finality login, its own HSM | public listener, direct ledger writes, other keys |
+| Database | private listener, approved service identities only | public internet and participant SQL access |
+| Operator | separately authenticated maker/checker/emergency functions | application credentials and shared operator sessions |
+
+## Deployment acceptance gates
+
+- Default-deny network policies; explicitly allow only required source/destination and ports. Prove negative connectivity tests from every gateway to other gateways, token services and operator endpoints.
+- Unique OS identities, no shared writable volume, no container socket, no privileged containers. Read-only code and configuration, separate owner-only mounted credentials, disable core dumps and interactive access.
+- Require authenticated encrypted database transport (verify-full TLS with trusted CA) whenever traffic crosses a host boundary. Bind database logins to permitted service network identities and limit connections.
+- Use a trusted secrets manager to deliver mounted credential files; keep private keys nonexportable where supported. Test renewal, revocation and outage behavior. The application does not implement a secrets manager.
+- Reserve CPU, memory, disk I/O, connection and transaction budgets per trust zone. Measure unrelated-bank throughput during malicious workload and partial outages; login caps alone do not isolate all shared database resources.
+- Restrict the finality signer to committed records; client institutions independently pin the core key trust channel. Do not treat gateway-generated status as finality.
+- Ship security logs to a separate authenticated collector with immutable retention and alerting. Redact payment payloads, account identifiers, credentials and keys.
+- Incident drill: pause the affected institution, disable its gateway, revoke inbound and outbound credentials, isolate process/network, verify reservations and journal, provision fresh keys, approve recovery with independent operators.
+- Independently exercise hardware token support for ML-DSA-65 and ECDSA, recovery, failover, performance, secret distribution and revocation. No certification or deployment proof exists until evidence is recorded.
+
+These controls require environment-specific implementation and validation. Do not copy CI passwords or test authentication into a deployment.

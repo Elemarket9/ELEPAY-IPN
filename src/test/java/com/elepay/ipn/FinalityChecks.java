@@ -33,6 +33,9 @@ public final class FinalityChecks {
         ledger.reserve("BANK-A","BANK-B",rejected,"1.00");
         ledger.decide("BANK-B",rejected,JdbcClearingStore.Decision.REJECT);
         var signer=new CoreFinality(signerDb,"core-test",ResponseSigningBackend.software(keys.pq().getPrivate(),keys.ec().getPrivate()));
+        signer.checkReady();
+        try{new CoreFinality(signerDb,"core-test",ResponseSigningBackend.software(foreign.pq().getPrivate(),foreign.ec().getPrivate())).checkReady();throw new AssertionError("wrong startup key");}
+        catch(java.security.GeneralSecurityException expected){/* fail closed */}
         for(int i=0;i<1000&&signer.runOnce();i++){/* drain committed journal */}
         check(!signer.runOnce(),"all proofs published once");
         var proof=read(a,"BANK-A",settled);
