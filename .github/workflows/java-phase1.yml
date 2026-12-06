@@ -67,8 +67,8 @@ jobs:
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.FinalityChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.SecurityMonitorChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.GovernanceChecks
-          java -cp 'target/classes:target/dependency/*' com.elepay.ipn.FinancialRiskChecks
-          java -cp 'target/classes:target/dependency/*' com.elepay.ipn.RecoveryChecks
+          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.FinancialRiskChecks
+          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.RecoveryChecks
           java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit
           if IPN_ENV=production java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit; then
             echo 'Unexpected acceptance of production mode' >&2
