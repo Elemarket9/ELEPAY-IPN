@@ -84,7 +84,7 @@ public final class NativeParticipantApi {
             case "ipn.directory" -> directory(actor,value);
             case "ipn.cop.request" -> copStatus(actor,message.requestId());
             case "ipn.cop.pending" -> copPending(actor);
-            case "ipn.cop.answer" -> new Reply(200,"{\"admission\":\"ACCEPTED\"}");
+            case "ipn.cop.answer" -> copStatus(actor,message.requestId());
             case "ipn.cop.status" -> copStatus(actor,UUID.fromString(value));
             case "ipn.liquidity" -> liquidity(actor);
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
@@ -143,7 +143,7 @@ public final class NativeParticipantApi {
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
                 String outcome=r.getString("outcome");
-                return new Reply("PENDING".equals(outcome)?202:200,"{\"outcome\":"+quote(outcome)+",\"name\":"+quote(r.getString("name"))
+                return new Reply(("PENDING".equals(outcome)||"QUEUED".equals(outcome))?202:200,"{\"outcome\":"+quote(outcome)+",\"name\":"+quote(r.getString("name"))
                     +",\"recipient\":"+quote(r.getString("recipient"))+"}");
             }
         }

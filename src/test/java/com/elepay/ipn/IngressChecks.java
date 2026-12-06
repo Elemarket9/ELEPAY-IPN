@@ -195,7 +195,9 @@ public final class IngressChecks {
             verifyReply(outbound,read,directory);
             var lookup=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567890");
             var requested=client.send(http(gateway.port(),"/v1/cop/request",lookup),java.net.http.HttpResponse.BodyHandlers.ofString());
-            check(requested.statusCode()==202&&requested.body().contains("PENDING"),"routed payee lookup");
+            check(requested.statusCode()==202&&requested.body().contains("QUEUED"),"queued payee lookup");
+            var cop=new VerifiedCopDispatch(runtime);
+            check(cop.runOnce("BANK-A"),"independent lookup verification");
             verifyReply(outbound,lookup,requested);
             var pending=command("BANK-B",b,"ipn.cop.pending","0");
             var inbox=wrong.send(http(gatewayB.port(),"/v1/cop/pending",pending),java.net.http.HttpResponse.BodyHandlers.ofString());
@@ -206,9 +208,13 @@ public final class IngressChecks {
                 p.setObject(1,lookup.m().requestId());try(var result=p.executeQuery()){result.next();lookupId=result.getObject(1,UUID.class);}
             }
             var wrongAnswer=command("BANK-A",a,"ipn.cop.answer",lookupId+"|NOT_FOUND|-");
-            check(client.send(http(gateway.port(),"/v1/cop/answer",wrongAnswer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"foreign lookup answer denied");
+            check(client.send(http(gateway.port(),"/v1/cop/answer",wrongAnswer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"foreign answer queued");
+            check(cop.runOnce("BANK-A"),"foreign answer processed");
+            check(copOutcome("BANK-A",wrongAnswer.m().requestId()).equals("DENIED"),"foreign lookup answer denied");
             var answer=command("BANK-B",b,"ipn.cop.answer",lookupId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Synthetic Customer".getBytes(StandardCharsets.UTF_8)));
-            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",answer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==200,"payee answered by owning participant");
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",answer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"payee answer queued");
+            check(cop.runOnce("BANK-B"),"independent answer verification");
+            check(copOutcome("BANK-B",answer.m().requestId()).equals("ACCEPTED"),"payee answered by owning participant");
             var checkStatus=command("BANK-A",a,"ipn.cop.status",lookup.m().requestId().toString());
             var status=client.send(http(gateway.port(),"/v1/cop/status",checkStatus),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(status.statusCode()==200&&status.body().contains("Synthetic Customer"),"requester receives payee name");
@@ -216,7 +222,22 @@ public final class IngressChecks {
             var foreignRead=command("BANK-B",b,"ipn.cop.status",lookup.m().requestId().toString());
             check(wrong.send(http(gatewayB.port(),"/v1/cop/status",foreignRead),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==404,"name not visible to foreign requester");
             var conflict=command("BANK-B",b,"ipn.cop.answer",lookupId+"|NOT_FOUND|-");
-            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",conflict),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"immutable answer");
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",conflict),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"conflicting answer queued");
+            check(cop.runOnce("BANK-B"),"conflicting answer processed");
+            check(copOutcome("BANK-B",conflict.m().requestId()).equals("DENIED"),"immutable answer");
+            // Simulate a compromised gateway SQL login submitting forged signature evidence.
+            UUID forged=UUID.randomUUID();String cert;
+            try(var c=owner.getConnection();var st=c.createStatement();var rows=st.executeQuery("SELECT fingerprint FROM participant_certificates WHERE participant='BANK-A' AND revoked_at IS NULL ORDER BY valid_from DESC LIMIT 1")){
+                rows.next();cert=rows.getString(1);
+            }
+            try(var c=dbA.getConnection();var p=c.prepareStatement("SELECT gateway_claim('BANK-A',?,'tls-test',?,'ipn.cop.request',decode(repeat('00',32),'hex'),clock_timestamp()::text,clock_timestamp(),convert_to('BANK-B|1234567899','UTF8'),decode(repeat('00',3309),'hex'),decode(repeat('00',8),'hex'))")){
+                p.setObject(1,forged);p.setString(2,cert);try(var rows=p.executeQuery()){rows.next();check(rows.getBoolean(1),"forged gateway evidence queued");}
+            }
+            check(cop.runOnce("BANK-A"),"forged lookup independently inspected");
+            check(copOutcome("BANK-A",forged).equals("DENIED"),"forged lookup denied");
+            try(var c=owner.getConnection();var p=c.prepareStatement("SELECT count(*) FROM native_cop_queries WHERE request_id=?")){
+                p.setObject(1,forged);try(var rows=p.executeQuery()){rows.next();check(rows.getInt(1)==0,"forged lookup no side effect");}
+            }
             execute("INSERT INTO native_request_limits VALUES('BANK-A',200,1)");
             try{
                 var denied=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567891");
@@ -252,6 +273,11 @@ public final class IngressChecks {
     private static Signed command(String actor,Signing keys,String operation,String body)throws Exception{
         var m=new HybridVerifier.Message(actor,"tls-test",operation,UUID.randomUUID(),Instant.now(),body.getBytes(StandardCharsets.US_ASCII));
         return new Signed(m,sign("ML-DSA-65",keys.pq(),m),sign("SHA256withECDSA",keys.ec(),m));
+    }
+    private String copOutcome(String actor,UUID id)throws Exception{
+        try(var c=owner.getConnection();var p=c.prepareStatement("SELECT outcome FROM verified_cop_receipts WHERE participant=? AND request_id=?")){
+            p.setString(1,actor);p.setObject(2,id);try(var r=p.executeQuery()){r.next();return r.getString(1);}
+        }
     }
     private void registerResponse(String actor,String login,String id,Signing signing)throws Exception{
         try(var c=owner.getConnection();var p=c.prepareStatement("""
