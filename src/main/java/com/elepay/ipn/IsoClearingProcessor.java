@@ -38,9 +38,13 @@ public final class IsoClearingProcessor {
                 lock(c,"request:"+actor+":"+requestId);
                 Result existing=one(c,"SELECT uetr,status,error_code FROM iso_processing_results WHERE participant=? AND request_id=?",IsoClearingProcessor::result,actor,requestId);
                 if(existing!=null){c.commit();return existing;}
-                Inbox inbox=one(c,"SELECT * FROM read_iso_inbox(?,?)",
-                    r->new Inbox(r.getString("operation"),r.getBytes("body"),r.getObject("signed_at",OffsetDateTime.class)),actor,requestId);
-                if(inbox==null)throw new ClearingException("request_not_found");
+                VerifiedInbox.Entry accepted=VerifiedInbox.read(c,actor,requestId);
+                if(!accepted.valid()){
+                    Result refused=new Result(null,null,"admission_credential_invalid");
+                    insertResult(c,actor,requestId,refused);c.commit();return refused;
+                }
+                Inbox inbox=new Inbox(accepted.message().operation(),accepted.message().body(),
+                    OffsetDateTime.ofInstant(accepted.message().timestamp(),java.time.ZoneOffset.UTC));
                 Result answer;
                 IsoProfile.Message message=null;
                 try{message=envelope.verify(inbox.operation(),actor,inbox.signedAt().toInstant(),inbox.body());}
@@ -90,6 +94,7 @@ public final class IsoClearingProcessor {
     private Result apply(Connection c,String actor,IsoProfile.Message message,String hash)throws SQLException{
         JdbcClearingStore ledger=new JdbcClearingStore(source).boundTo(c);
         if(message instanceof IsoProfile.RequestToPay r){
+            assertCaseOpen(c,actor,r.payer());
             if(one(c,"SELECT id FROM transfers WHERE id=?",x->x.getObject(1,UUID.class),r.uetr())!=null||rtp(c,r.uetr())!=null)
                 throw new ClearingException("rtp_uetr_conflict");
             lock(c,"rtp-info:"+actor+":"+r.paymentInfoId());
@@ -105,6 +110,7 @@ public final class IsoClearingProcessor {
             return new Result(r.uetr(),"PDNG",null);
         }
         if(message instanceof IsoProfile.RequestDecision d){
+            assertCaseOpen(c,actor,d.creditor());
             Rtp r=rtp(c,d.uetr());
             if(r==null||!actor.equals(r.payer())||!d.creditor().equals(r.creditor()))throw new ClearingException("rtp_not_found");
             if(!r.msg().equals(d.originalMessage())||!r.info().equals(d.paymentInfoId())||!r.end().equals(d.endToEnd()))
@@ -147,6 +153,7 @@ public final class IsoClearingProcessor {
             return state(transfer);
         }
         if(message instanceof IsoProfile.Resolution resolution){
+            assertCaseOpen(c,actor,resolution.requester());
             var payment=ledger.inquiry(actor,resolution.uetr());
             if(!actor.equals(payment.receiver())||!resolution.requester().equals(payment.sender()))
                 throw new ClearingException("recall_not_found");
@@ -176,6 +183,7 @@ public final class IsoClearingProcessor {
             return new Result(resolution.uetr(),"PDNG",null);
         }
         if(message instanceof IsoProfile.Cancellation request){
+            assertCaseOpen(c,actor,request.receiver());
             var payment=ledger.inquiry(actor,request.uetr());
             if(!actor.equals(payment.sender())||!request.receiver().equals(payment.receiver()))
                 throw new ClearingException("transfer_not_found");
@@ -259,6 +267,11 @@ public final class IsoClearingProcessor {
             }
         }
         return state(transfer);
+    }
+    private static void assertCaseOpen(Connection c,String a,String b)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_assert_open(?,?),native_assert_participants_active(?,?)")){
+            p.setString(1,a);p.setString(2,b);p.setString(3,a);p.setString(4,b);p.execute();
+        }
     }
     private static Rtp rtp(Connection c,UUID uetr)throws SQLException{
         return one(c,"""

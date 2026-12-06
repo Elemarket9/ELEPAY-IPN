@@ -57,10 +57,10 @@ public final class IsoChecks {
         expect(processor.process(A,req),"PDNG");
         expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
         check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.AWAITING,"reserved");
-        try(var c=runtime.getConnection()){
-            check(p.id().equals(TransactionIdentity.resolve(c,A,TransactionIdentity.Key.uetr(p.id()))),"native UETR identity");
-            check(p.id().equals(TransactionIdentity.resolve(c,B,TransactionIdentity.Key.messageId(A,p.msg()))),"receiver identity correlation");
-            check(TransactionIdentity.resolve(c,C,TransactionIdentity.Key.uetr(p.id()))==null,"foreign identity hidden");
+        try(var identityDb=runtime.getConnection()){
+            check(p.id().equals(TransactionIdentity.resolve(identityDb,A,TransactionIdentity.Key.uetr(p.id()))),"native UETR identity");
+            check(p.id().equals(TransactionIdentity.resolve(identityDb,B,TransactionIdentity.Key.messageId(A,p.msg()))),"receiver identity correlation");
+            check(TransactionIdentity.resolve(identityDb,C,TransactionIdentity.Key.uetr(p.id()))==null,"foreign identity hidden");
         }
         error(processor.process(A,admit(a,"pacs.008",p.at(),xml.replace("10.25","11.25"))),"iso_message_id_conflict");
         Payment duplicate=new Payment(p.id(),shortId(),p.end(),shortId(),p.at());
@@ -135,8 +135,36 @@ public final class IsoChecks {
         error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,finalCase.cancellationId(),"10.25",B,A,"RJCR"))),"recall_already_resolved");
         try{reports.report(B,resolved);throw new AssertionError("resolution rendered as payment status");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         accountReports();
+        queuedSecurity(a,b);
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void queuedSecurity(Keys a,Keys b)throws Exception{
+        var p=payment();
+        expect(processor.process(A,admit(a,"pacs.008",p.at(),credit(p,"1.00"))),"PDNG");
+        UUID queued=admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null));
+        execute("UPDATE participants SET status='QUARANTINED' WHERE id='BANK-A'");
+        try{
+            try{processor.process(B,queued);throw new AssertionError("quarantined sender settled");}
+            catch(SQLException e){check("P1901".equals(e.getSQLState()),e.toString());}
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==0,"quarantine no posting");
+            check(ledger.inquiry(B,p.id()).state()==JdbcClearingStore.State.AWAITING,"quarantine retains reserve");
+        }finally{execute("UPDATE participants SET status='ACTIVE' WHERE id='BANK-A'");}
+        expect(processor.process(B,queued),"ACSC");
+        // A malicious database writer cannot manufacture a valid signed payment.
+        var forged=payment();UUID forgedReq=admit(a,"pacs.008",forged.at(),credit(forged,"1.00"));
+        // Disposable owner simulates stored evidence corruption, not a runtime operation.
+        execute("ALTER TABLE ingress_inbox DISABLE TRIGGER no_ingress_mutation");
+        try{execute("UPDATE ingress_inbox SET pq_signature=decode(repeat('00',3309),'hex') WHERE request_id='"+forgedReq+"'");}
+        finally{execute("ALTER TABLE ingress_inbox ENABLE TRIGGER no_ingress_mutation");}
+        error(processor.process(A,forgedReq),"admission_credential_invalid");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",forged.id())==0,"invalid signature no reserve");
+        var rev=payment();UUID revReq=admit(a,"pacs.008",rev.at(),credit(rev,"1.00"));
+        execute("UPDATE participant_signing_keys SET revoked_at=clock_timestamp() WHERE participant='BANK-A' AND key_id='iso-test'");
+        error(processor.process(A,revReq),"admission_credential_invalid");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",rev.id())==0,"revoked queued key no reserve");
+        check(ledger.reconcile(),"security tests leave ledger clean");
+        System.out.println("PASS: queued signatures reverified, revoked key denied, quarantine retains funds, valid recovery posts once");
     }
     private void nativeRisk(Keys a,Keys b)throws Exception{
         execute("INSERT INTO native_velocity_policy VALUES('BANK-A',1)");

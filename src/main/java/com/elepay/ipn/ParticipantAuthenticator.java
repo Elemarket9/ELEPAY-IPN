@@ -83,12 +83,14 @@ public final class ParticipantAuthenticator {
                     if (!verifier.verify(actor,keys,msg,pq,classical)) return false;
                     byte[] digest=MessageDigest.getInstance("SHA-256").digest(HybridVerifier.signingInput(msg));
                     try(var insert=c.prepareStatement("""
-                        INSERT INTO authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at)
-                        VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                        INSERT INTO authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at,signed_at_exact,verified_at)
+                        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                         """)) {
                         insert.setString(1,actor); insert.setObject(2,msg.requestId()); insert.setString(3,msg.keyId());
                         insert.setString(4,cert); insert.setString(5,msg.operation()); insert.setBytes(6,digest);
                         insert.setObject(7,OffsetDateTime.ofInstant(msg.timestamp(),ZoneOffset.UTC));
+                        insert.setString(8,msg.timestamp().toString());
+                        insert.setObject(9,r.getObject("checked_at",OffsetDateTime.class));
                         if (insert.executeUpdate()!=1) return false;
                     }
                     try(var inbox=c.prepareStatement("""

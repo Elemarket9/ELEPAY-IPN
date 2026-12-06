@@ -127,6 +127,9 @@ public final class JdbcClearingStore {
                 throw new ClearingException("decision_conflict");
 
             assertOpen(c,row.sender(),row.receiver());
+            try(var p=c.prepareStatement("SELECT native_assert_participants_active(?,?)")){
+                p.setString(1,row.sender());p.setString(2,row.receiver());p.execute();
+            }
             lockPositions(c, row.sender(), row.receiver());
             if (desired == State.SETTLED_FINAL) {
                 int debited = update(c, """
