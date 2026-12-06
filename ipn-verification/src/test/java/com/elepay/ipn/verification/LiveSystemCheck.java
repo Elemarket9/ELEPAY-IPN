@@ -57,7 +57,9 @@ public final class LiveSystemCheck {
     static void setup(Path dir)throws Exception{
         Files.createDirectories(dir);
         var owner=Database.dataSource("IPN_OWNER");
-        exec(owner,"INSERT INTO participants(id) VALUES ('"+A+"'),('"+B+"')");
+        exec(owner,"INSERT INTO participants(id,display_name,institution_type) VALUES ('"+A+"','Live Test Bank A','BANK'),('"+B+"','Live Test Wallet B','MOBILE_MONEY')");
+        // Production setting: every credit must follow a name enquiry for that exact account.
+        exec(owner,"UPDATE ipn_settings SET value=1 WHERE key='name_confirmation_required'");
         exec(owner,"INSERT INTO positions(participant,opening,available) SELECT id,1000,1000 FROM participants WHERE id LIKE 'E2E-%'");
         exec(owner,"CREATE ROLE e2e_authority LOGIN IN ROLE ipn_authority NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 8 PASSWORD 'x'");
         generate(dir,"server","SAN=DNS:localhost,IP:127.0.0.1","EKU=serverAuth");
@@ -90,21 +92,18 @@ public final class LiveSystemCheck {
     static void run(Path dir,int a,int b,int payments)throws Exception{
         portA=a;portB=b;
         HttpClient clientA=client(dir,"client-a"),clientB=client(dir,"client-b");
+        for(int i=1;i<=payments;i++){System.out.println("=== name enquiry "+i);nameEnquiry(dir,clientA,clientB);}
+        System.out.println("=== payment to an account nobody confirmed");
+        unconfirmed(dir,clientA);
         for(int i=1;i<=payments;i++){System.out.println("=== payment "+i);one(dir,clientA,clientB);}
         System.out.println("PASS: live system: "+payments+" payments admitted, independently authorized, reserved and settled across separate processes");
     }
     static void one(Path dir,HttpClient clientA,HttpClient clientB)throws Exception{
         var owner=Database.dataSource("IPN_OWNER");
-        Instant now=Instant.now();String msg="E2E"+UUID.randomUUID().toString().replace("-","").substring(0,20);UUID uetr=UUID.randomUUID();
-        String end="END"+msg.substring(3,15),tx="TX"+msg.substring(3,15);
-        String day=now.atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();
-        String credit=doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf","<GrpHdr><MsgId>"+msg+"</MsgId><CreDtTm>"+now+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>10.00</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">10.00</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>"+
-            "<CdtTrfTxInf><PmtId><EndToEndId>"+end+"</EndToEndId><TxId>"+tx+"</TxId><UETR>"+uetr+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">10.00</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Ama Mensah</Nm></Dbtr><DbtrAcct><Id><Othr><Id>ACCT001</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Kofi Boateng</Nm></Cdtr><CdtrAcct><Id><Othr><Id>ACCT002</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>"+
-            "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt></CustomerSecurity></Envlp></SplmtryData>");
-        byte[] creditBody=IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,msg,now),credit.getBytes(StandardCharsets.UTF_8));
+        var c0=credit("ACCT002");String msg=c0.msg(),end=c0.end(),tx=c0.tx();UUID uetr=c0.uetr();byte[] creditBody=c0.body();
         long t0=System.nanoTime();
         var sent=send(dir,clientA,portA,"/v1/messages",A,"a","pacs.008",creditBody);
-        System.out.println("1. BANK A -> gateway A  POST /v1/messages pacs.008 10.00 GHS: HTTP "+sent.reply().statusCode()+" "+sent.reply().body());
+        System.out.println("1. BANK A -> gateway A  POST /v1/messages pacs.008 10.00 GHS to "+B+" ACCT002 (name confirmed): HTTP "+sent.reply().statusCode()+" "+sent.reply().body());
         verifyResponse(dir,"a",sent);
         System.out.println("   gateway response signature (ML-DSA-65 + ECDSA) verified by bank A");
         String status=poll(dir,clientA,portA,A,"a",sent.request(),"PDNG");
@@ -138,7 +137,59 @@ public final class LiveSystemCheck {
             r.next();System.out.println("   transfer "+r.getString(1)+"; journal entry "+r.getBoolean(2)+"; gateway mandate "+r.getBoolean(3)+"; authority evidence "+r.getString(4));
         }
     }
+    record Credit(String msg,String end,String tx,UUID uetr,byte[] body){}
+    static Credit credit(String account){
+        Instant now=Instant.now();String msg="E2E"+UUID.randomUUID().toString().replace("-","").substring(0,20);UUID uetr=UUID.randomUUID();
+        String end="END"+msg.substring(3,15),tx="TX"+msg.substring(3,15);
+        String day=now.atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();
+        String credit=doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf","<GrpHdr><MsgId>"+msg+"</MsgId><CreDtTm>"+now+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>10.00</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">10.00</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>"+
+            "<CdtTrfTxInf><PmtId><EndToEndId>"+end+"</EndToEndId><TxId>"+tx+"</TxId><UETR>"+uetr+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">10.00</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Ama Mensah</Nm></Dbtr><DbtrAcct><Id><Othr><Id>ACCT001</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Kofi Boateng</Nm></Cdtr><CdtrAcct><Id><Othr><Id>"+account+"</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>"+
+            "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt></CustomerSecurity></Envlp></SplmtryData>");
+        byte[] creditBody=IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,msg,now),credit.getBytes(StandardCharsets.UTF_8));
+        return new Credit(msg,end,tx,uetr,creditBody);
+    }
 
+    /** Name confirmation is on in this system: a credit to an account bank A never looked up is refused. */
+    static void unconfirmed(Path dir,HttpClient clientA)throws Exception{
+        var c=credit("ACCT999");
+        var sent=send(dir,clientA,portA,"/v1/messages",A,"a","pacs.008",c.body());
+        String body="";
+        for(int i=0;i<200;i++){
+            body=send(dir,clientA,portA,"/v1/requests/status",A,"a","ipn.status",sent.request().requestId().toString().getBytes(StandardCharsets.US_ASCII)).reply().body();
+            if(body.contains("payee_name_not_confirmed"))break;Thread.sleep(POLL_MS);
+        }
+        if(!body.contains("payee_name_not_confirmed"))throw new IllegalStateException("unconfirmed payee was not refused: "+body);
+        System.out.println("   pacs.008 to "+B+" ACCT999 without a name enquiry refused before any funds moved: "+body);
+    }
+    /** Customer at bank A enters an account number at bank B; B's core banking answers; A shows the registered name. */
+    static void nameEnquiry(Path dir,HttpClient clientA,HttpClient clientB)throws Exception{
+        long t0=System.nanoTime();
+        var list=send(dir,clientA,portA,"/v1/participants",A,"a","ipn.directory.list","0".getBytes(StandardCharsets.US_ASCII));
+        if(!list.reply().body().contains("\"id\":\""+B+"\",\"name\":\"Live Test Wallet B\",\"type\":\"MOBILE_MONEY\""))
+            throw new IllegalStateException("directory: "+list.reply().body());
+        System.out.println("   customer picks the receiving wallet from "+list.reply().body()+" ("+ms(t0)+" ms)");
+        t0=System.nanoTime();
+        var ask=send(dir,clientA,portA,"/v1/cop/request",A,"a","ipn.cop.request",(B+"|ACCT002").getBytes(StandardCharsets.US_ASCII));
+        if(ask.reply().statusCode()>=300)throw new IllegalStateException("lookup refused: "+ask.reply().statusCode()+" "+ask.reply().body());
+        String lookupId=null;
+        for(int i=0;i<200&&lookupId==null;i++){     // bank B's core banking polls for queries addressed to it
+            var pending=send(dir,clientB,portB,"/v1/cop/pending",B,"b","ipn.cop.pending","0".getBytes(StandardCharsets.US_ASCII));
+            var m=java.util.regex.Pattern.compile("\"lookupId\":\"([0-9a-f-]{36})\",\"requester\":\""+A+"\",\"account\":\"ACCT002\"").matcher(pending.reply().body());
+            if(m.find())lookupId=m.group(1);else Thread.sleep(POLL_MS);
+        }
+        if(lookupId==null)throw new IllegalStateException("bank B never received the lookup");
+        long seen=System.nanoTime();
+        String answer=lookupId+"|FOUND|"+Base64.getEncoder().encodeToString("KOFI BOATENG".getBytes(StandardCharsets.UTF_8))+"|ACTIVE";
+        var answered=send(dir,clientB,portB,"/v1/cop/answer",B,"b","ipn.cop.answer",answer.getBytes(StandardCharsets.US_ASCII));
+        if(answered.reply().statusCode()>=300)throw new IllegalStateException("answer refused: "+answered.reply().body());
+        String body="";
+        for(int i=0;i<200;i++){
+            body=send(dir,clientA,portA,"/v1/cop/status",A,"a","ipn.cop.status",ask.request().requestId().toString().getBytes(StandardCharsets.US_ASCII)).reply().body();
+            if(body.contains("\"FOUND\""))break;Thread.sleep(POLL_MS);
+        }
+        if(!body.contains("KOFI BOATENG")||!body.contains("\"accountStatus\":\"ACTIVE\""))throw new IllegalStateException("name not returned: "+body);
+        System.out.println("   A asked for "+B+" account ACCT002; B received it after "+(seen-t0)/1_000_000+" ms; A shows "+body+" after "+ms(t0)+" ms total");
+    }
     record Sent(HybridVerifier.Message request,HttpResponse<String> reply){}
     static byte[] proof(Sent s){
         var m=java.util.regex.Pattern.compile("\"proofBase64\":\"([A-Za-z0-9+/=]+)\"").matcher(s.reply().body());

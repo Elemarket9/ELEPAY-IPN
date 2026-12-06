@@ -26,6 +26,7 @@ public final class NativeParticipantApi {
             case "/v1/events" -> "ipn.events".equals(op);
             case "/v1/delivery" -> "ipn.delivery".equals(op);
             case "/v1/participants/resolve" -> "ipn.directory".equals(op);
+            case "/v1/participants" -> "ipn.directory.list".equals(op);
             case "/v1/cop/request" -> "ipn.cop.request".equals(op);
             case "/v1/cop/pending" -> "ipn.cop.pending".equals(op);
             case "/v1/cop/answer" -> "ipn.cop.answer".equals(op);
@@ -49,6 +50,7 @@ public final class NativeParticipantApi {
             case "ipn.events" -> events(actor,Long.parseLong(value));
             case "ipn.delivery" -> delivery(actor,UUID.fromString(value));
             case "ipn.directory" -> directory(actor,value);
+            case "ipn.directory.list" -> participantList(actor);
             case "ipn.cop.request" -> copStatus(actor,message.requestId());
             case "ipn.cop.pending" -> copPending(actor);
             case "ipn.cop.answer" -> copStatus(actor,message.requestId());
@@ -72,7 +74,7 @@ public final class NativeParticipantApi {
     }
     private Reply status(String actor,UUID id)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_status(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,id);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,id);
             try(var r=p.executeQuery()){
                 r.next();
                 if(!r.getBoolean("admitted"))return missing();
@@ -87,7 +89,7 @@ public final class NativeParticipantApi {
     private Reply events(String actor,long cursor)throws SQLException{
         var out=new StringBuilder("{\"events\":[");long next=cursor;boolean first=true;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_events(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setLong(2,cursor);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setLong(2,cursor);
             try(var r=p.executeQuery()){
                 while(r.next()){
                     if(!first)out.append(',');first=false;next=r.getLong("sequence");
@@ -102,7 +104,7 @@ public final class NativeParticipantApi {
     }
     private Reply delivery(String actor,UUID transfer)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_delivery(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,transfer);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,transfer);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
                 return new Reply(200,"{\"transferId\":"+quote(transfer.toString())+",\"operation\":"+quote(r.getString("operation"))
@@ -113,24 +115,44 @@ public final class NativeParticipantApi {
     }
     private Reply directory(String actor,String target)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_directory(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setString(2,target);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,target);
             try(var r=p.executeQuery()){r.next();return new Reply(200,"{\"participant\":"+quote(target)+",\"available\":"+r.getBoolean(1)+"}");}
         }
     }
     private Reply copStatus(String actor,UUID request)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_cop_status(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,request);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,request);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
                 String outcome=r.getString("outcome");
+                var answered=r.getObject("answered_at",java.time.OffsetDateTime.class);
                 return new Reply(("PENDING".equals(outcome)||"QUEUED".equals(outcome))?202:200,"{\"outcome\":"+quote(outcome)+",\"name\":"+quote(r.getString("name"))
-                    +",\"recipient\":"+quote(r.getString("recipient"))+"}");
+                    +",\"accountStatus\":"+quote(r.getString("account_status"))
+                    +",\"recipient\":"+quote(r.getString("recipient"))+",\"institution\":"+quote(r.getString("institution"))
+                    +",\"institutionType\":"+quote(r.getString("institution_type"))
+                    +",\"answeredAt\":"+quote(answered==null?null:answered.toInstant().toString())+"}");
+            }
+        }
+    }
+    /** The banks and wallets this participant's customers can pay, for the "choose receiving bank/wallet" screen. */
+    private Reply participantList(String actor)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_participant_list(?)")){
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
+            try(var r=p.executeQuery()){
+                var out=new StringBuilder("{\"participants\":[");boolean first=true;
+                while(r.next()){
+                    if(!first)out.append(',');first=false;
+                    out.append("{\"id\":").append(quote(r.getString("id")))
+                        .append(",\"name\":").append(quote(r.getString("display_name")))
+                        .append(",\"type\":").append(quote(r.getString("institution_type"))).append('}');
+                }
+                return new Reply(200,out.append("]}").toString());
             }
         }
     }
     private Reply copPending(String actor)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_cop_pending(?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
             try(var r=p.executeQuery()){
                 var out=new StringBuilder("{\"lookups\":[");boolean first=true;
                 while(r.next()){
@@ -145,7 +167,7 @@ public final class NativeParticipantApi {
     }
     private Reply reviewStatus(String actor,UUID id)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_customer_review_status(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,id);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,id);
             try(var r=p.executeQuery()){
                 if(!r.next()||r.getString(1)==null)return missing();
                 String state=r.getString(1);
@@ -156,7 +178,7 @@ public final class NativeParticipantApi {
     private Reply customerAlerts(String actor,long cursor)throws SQLException{
         var out=new StringBuilder("{\"alerts\":[");long next=cursor;boolean first=true;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_customer_alerts(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setLong(2,cursor);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setLong(2,cursor);
             try(var r=p.executeQuery()){
                 while(r.next()){
                     if(!first)out.append(',');first=false;next=r.getLong("sequence");
@@ -171,7 +193,7 @@ public final class NativeParticipantApi {
     }
     private Reply finality(String actor,UUID transfer)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_finality(?,?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,transfer);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,transfer);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
                 var b64=Base64.getEncoder();
@@ -184,7 +206,7 @@ public final class NativeParticipantApi {
     }
     private Reply liquidity(String actor)throws SQLException{
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_liquidity(?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
                 return new Reply(200,"{\"currency\":\"GHS\",\"available\":"+quote(r.getBigDecimal("available").toPlainString())

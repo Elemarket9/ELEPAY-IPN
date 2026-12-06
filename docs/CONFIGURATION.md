@@ -55,6 +55,11 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `debit_mandate_window_seconds` | 120 | 10–900 | How long a bank's signed debit instruction stays usable after admission. Older instructions fail as `instruction_expired`. |
 | `dispatch_lease_seconds` | 15 | 1–300 | How long a worker holds a queued message before another worker may retry it (clearing, customer review, CoP). |
 | `authority_batch_size` | 64 | 1–1000 | How many unverified messages the independent authority takes per poll. |
+| `name_enquiry_ttl_seconds` | 300 | 30–3600 | How long a name enquiry stays answerable by the receiving institution (V040). |
+| `name_enquiry_per_minute_default` | 20 | 1–1000 | Name enquiries one institution may send per minute without its own row in `native_request_limits`. |
+| `request_per_second_default` | 200 | 1–10000 | Signed requests one institution may send per second without its own row in `native_request_limits`. |
+| `name_confirmation_window_seconds` | 600 | 60–86400 | How long a confirmed account name may back a payment to that account. |
+| `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
 
 To change one, as the database owner:
 
@@ -65,7 +70,7 @@ SELECT * FROM ipn_settings_history ORDER BY sequence DESC LIMIT 5;   -- who chan
 
 The database refuses values outside the bounds, and refuses changes to a setting's bounds or unit (those change only by migration). Settings cannot be deleted. Per-bank limits (`participants.daily_limit`, `participants.per_transfer`) and risk and customer-alert thresholds were already data in their own tables, and stay there.
 
-**Still fixed in SQL** (security freshness windows and retention). These remain literals in their migrations for now, because each sits inside a large security function that would have to be copied whole to change. Move them to `ipn_settings` when those functions are next revised: gateway claim freshness (10 s, V019/V021/V022), customer review freshness (5 min, V032/V033), governance approval window (15 min, V014/V030), evidence retention (90 days, V023/V025), CoP and risk observation windows (V024, V028/V029).
+**Still fixed in SQL** (security freshness windows and retention). These remain literals in their migrations for now, because each sits inside a large security function that would have to be copied whole to change. Move them to `ipn_settings` when those functions are next revised: gateway claim freshness (10 s, V019/V021/V022), customer review freshness (5 min, V032/V033), governance approval window (15 min, V014/V030), evidence retention (90 days, V023/V025), risk observation windows (V028/V029). CoP expiry and rate defaults moved to `ipn_settings` in V040.
 
 ## 3. Protocol limits (fixed)
 

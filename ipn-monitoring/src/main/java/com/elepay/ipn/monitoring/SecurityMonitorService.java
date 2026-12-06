@@ -47,7 +47,7 @@ public final class SecurityMonitorService {
     }
     public static List<String> members(DataSource db)throws SQLException{
         try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM security_members()")){
-            p.setQueryTimeout(5);try(var r=p.executeQuery()){
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){
                 var list=new ArrayList<String>();while(r.next())list.add(r.getString(1));return List.copyOf(list);
             }
         }

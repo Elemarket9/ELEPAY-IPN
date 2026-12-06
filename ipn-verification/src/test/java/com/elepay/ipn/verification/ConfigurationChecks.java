@@ -17,7 +17,7 @@ public final class ConfigurationChecks {
         Pattern.compile("lock_timeout='\\d"),Pattern.compile("statement_timeout='\\d"),
         Pattern.compile("pooled\\([^)]*,\\s*\\d+\\s*\\)"),Pattern.compile("Thread\\.sleep\\(\\s*\\d"),
         Pattern.compile("setSoTimeout\\(\\s*\\d"),Pattern.compile("set(Connect|Socket)Timeout\\(\\s*\\d"),
-        Pattern.compile("markOverdue\\(\\s*\\d"),
+        Pattern.compile("markOverdue\\(\\s*\\d"),Pattern.compile("setQueryTimeout\\(\\s*\\d"),
         Pattern.compile("},\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*TimeUnit"),       // scheduleWithFixedDelay(..., 0, 250, unit)
         Pattern.compile("[a-z]\\s*<\\s*\\d+\\s*&&\\s*\\w+\\.runOnce")}; // for(i<16&&worker.runOnce(...))
 

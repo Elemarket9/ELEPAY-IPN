@@ -194,6 +194,8 @@ public final class JdbcClearingStore {
             case "P3402" -> "debit_not_authorized";
             case "P3409" -> "instruction_expired";
             case "P3101" -> "branch_identity_verification_required";
+            case "P4001" -> "payee_name_not_confirmed";
+            case "P4002" -> "payee_account_cannot_receive";
             case "P3403" -> "insufficient_prefund";
             case "P3404" -> "participant_unavailable";
             case "P3405" -> "transfer_limit";

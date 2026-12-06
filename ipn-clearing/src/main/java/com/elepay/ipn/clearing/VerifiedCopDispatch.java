@@ -17,7 +17,7 @@ public final class VerifiedCopDispatch {
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         UUID id;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT claim_verified_cop(?)")){
-            p.setQueryTimeout(5);p.setString(1,actor);
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
             try(var r=p.executeQuery()){r.next();id=r.getObject(1,UUID.class);}
         }
         if(id==null)return false;

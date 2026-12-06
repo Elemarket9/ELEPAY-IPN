@@ -65,6 +65,8 @@ public final class Settings {
     /** Value of a setting: its environment override if set, else its default. */
     public static long get(Key key) { return loaded().get(key); }
     public static int getInt(Key key) { return Math.toIntExact(get(key)); }
+    /** JDBC query timeout in whole seconds, rounded up from DB_STATEMENT_TIMEOUT_MS. */
+    public static int queryTimeoutSeconds() { return Math.max(1, (getInt(Key.DB_STATEMENT_TIMEOUT_MS) + 999) / 1000); }
 
     /** Validates every setting now. Call at process start so a bad value stops the process immediately. */
     public static void validate() { loaded(); }

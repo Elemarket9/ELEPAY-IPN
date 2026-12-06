@@ -43,6 +43,30 @@ public final class IngressChecks {
     private final PGSimpleDataSource owner=Database.dataSource("IPN_OWNER");
     private final PGSimpleDataSource runtime=Database.dataSource("IPN_DB");
     private record Signing(KeyPair pq,KeyPair ec) {}
+    /** A customer credit must match a recent FOUND answer for that exact account from the receiving bank. */
+    private void nameBinding()throws Exception{
+        String row="INSERT INTO customer_payment_observations SELECT gen_random_uuid(),'BANK-A',?,sha256(secret||sha256(convert_to('BANK-A:LOCAL:PAYER','UTF8'))),"
+            +"sha256(secret||sha256(convert_to(?,'UTF8'))),1,clock_timestamp(),'DIGITAL',NULL,NULL,NULL FROM customer_token_secret";
+        try(var c=owner.getConnection()){
+            c.setAutoCommit(false);
+            try{
+                try(var st=c.createStatement()){st.execute("UPDATE ipn_settings SET value=1 WHERE key='name_confirmation_required'");}
+                check(bindingState(c,row,"BANK-B","BANK-B:LOCAL:1234567890")==null,"credit to the confirmed account allowed");
+                check("P4001".equals(bindingState(c,row,"BANK-B","BANK-B:LOCAL:1234567899")),"credit to an unconfirmed account refused");
+                check("P4001".equals(bindingState(c,row,"BANK-C","BANK-C:LOCAL:1234567890")),"confirmation does not carry to another institution");
+                check("P4002".equals(bindingState(c,row,"BANK-B","BANK-B:LOCAL:1234567892")),"credit to a NO_CREDIT account refused");
+                // A confirmation older than name_confirmation_window_seconds no longer backs a payment.
+                check("P4001".equals(bindingState(c,row.replace("clock_timestamp(),'DIGITAL'","clock_timestamp()+interval '2 hours','DIGITAL'"),"BANK-B","BANK-B:LOCAL:1234567890")),"stale confirmation refused");
+            }finally{c.rollback();c.setAutoCommit(true);}
+        }
+        System.out.println("PASS: name enquiry directory, account status and payment binding to the confirmed account");
+    }
+    private static String bindingState(java.sql.Connection c,String sql,String receiver,String payee)throws Exception{
+        try(var st=c.createStatement()){st.execute("SAVEPOINT b");}
+        try(var p=c.prepareStatement(sql)){p.setString(1,receiver);p.setString(2,payee);p.execute();
+            try(var st=c.createStatement()){st.execute("RELEASE SAVEPOINT b");}return null;}
+        catch(java.sql.SQLException e){try(var st=c.createStatement()){st.execute("ROLLBACK TO SAVEPOINT b");}return e.getSQLState();}
+    }
     private record Signed(HybridVerifier.Message m,byte[] pq,byte[] ec) {}
     public static void main(String[] args)throws Exception{
         Path dir=Files.createTempDirectory("ipn-ingress-test");
@@ -229,7 +253,7 @@ public final class IngressChecks {
             verifyReply(outbound,read,directory);
             var lookup=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567890");
             var requested=client.send(http(gateway.port(),"/v1/cop/request",lookup),java.net.http.HttpResponse.BodyHandlers.ofString());
-            check(requested.statusCode()==202&&requested.body().contains("QUEUED"),"queued payee lookup");
+            check(requested.statusCode()==202&&requested.body().contains("QUEUED"),"queued payee lookup: "+requested.statusCode()+" "+requested.body());
             var cop=new VerifiedCopDispatch(runtime);
             check(cop.runOnce("BANK-A"),"independent lookup verification");
             verifyReply(outbound,lookup,requested);
@@ -259,6 +283,28 @@ public final class IngressChecks {
             check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",conflict),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"conflicting answer queued");
             check(cop.runOnce("BANK-B"),"conflicting answer processed");
             check(copOutcome("BANK-B",conflict.m().requestId()).equals("DENIED"),"immutable answer");
+            check(status.body().contains("\"accountStatus\":\"ACTIVE\"")&&status.body().contains("\"institution\":\"Synthetic Bank B\"")
+                &&status.body().contains("\"answeredAt\":\"20"),"name enquiry returns account status and institution");
+            var list=command("BANK-A",a,"ipn.directory.list","0");
+            var listed=client.send(http(gateway.port(),"/v1/participants",list),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(listed.statusCode()==200&&listed.body().contains("{\"id\":\"BANK-B\",\"name\":\"Synthetic Bank B\",\"type\":\"BANK\"}")
+                &&listed.body().contains("\"type\":\"MOBILE_MONEY\"")&&!listed.body().contains("\"BANK-A\""),"receiving bank and wallet directory");
+            verifyReply(outbound,list,listed);
+            // A second account the receiving bank reports as unable to take credits.
+            var frozen=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567892");
+            check(client.send(http(gateway.port(),"/v1/cop/request",frozen),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"second lookup queued");
+            check(cop.runOnce("BANK-A"),"second lookup verified");
+            UUID frozenId;
+            try(var c=owner.getConnection();var p=c.prepareStatement("SELECT lookup_id FROM native_cop_queries WHERE requester='BANK-A' AND request_id=?")){
+                p.setObject(1,frozen.m().requestId());try(var result=p.executeQuery()){result.next();frozenId=result.getObject(1,UUID.class);}
+            }
+            var badStatus=command("BANK-B",b,"ipn.cop.answer",frozenId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Frozen Customer".getBytes(StandardCharsets.UTF_8))+"|CLOSED");
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",badStatus),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"unknown account status rejected at the gateway");
+            var frozenAnswer=command("BANK-B",b,"ipn.cop.answer",frozenId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Frozen Customer".getBytes(StandardCharsets.UTF_8))+"|NO_CREDIT");
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",frozenAnswer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"status answer queued");
+            check(cop.runOnce("BANK-B"),"status answer verified");
+            check(copOutcome("BANK-B",frozenAnswer.m().requestId()).equals("ACCEPTED"),"status answer accepted");
+            nameBinding();
             // Simulate a compromised gateway SQL login submitting forged signature evidence.
             UUID forged=UUID.randomUUID();String cert;
             try(var c=owner.getConnection();var st=c.createStatement();var rows=st.executeQuery("SELECT fingerprint FROM participant_certificates WHERE participant='BANK-A' AND revoked_at IS NULL ORDER BY valid_from DESC LIMIT 1")){
