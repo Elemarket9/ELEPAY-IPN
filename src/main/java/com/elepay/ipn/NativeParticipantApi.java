@@ -33,6 +33,7 @@ public final class NativeParticipantApi {
             case "/v1/cop/answer" -> "ipn.cop.answer".equals(op);
             case "/v1/cop/status" -> "ipn.cop.status".equals(op);
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
+            case "/v1/finality" -> "ipn.finality".equals(op);
             default -> false;
         };
     }
@@ -42,7 +43,7 @@ public final class NativeParticipantApi {
         for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
         String value=new String(body,StandardCharsets.US_ASCII);
         switch(op){
-            case "ipn.status","ipn.delivery","ipn.cop.status" -> {
+            case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
             case "ipn.events" -> {
@@ -87,6 +88,7 @@ public final class NativeParticipantApi {
             case "ipn.cop.answer" -> copStatus(actor,message.requestId());
             case "ipn.cop.status" -> copStatus(actor,UUID.fromString(value));
             case "ipn.liquidity" -> liquidity(actor);
+            case "ipn.finality" -> finality(actor,UUID.fromString(value));
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
     }
@@ -160,6 +162,19 @@ public final class NativeParticipantApi {
                         .append(",\"account\":").append(quote(r.getString("account"))).append('}');
                 }
                 return new Reply(200,out.append("]}").toString());
+            }
+        }
+    }
+    private Reply finality(String actor,UUID transfer)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_finality(?,?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,transfer);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                var b64=Base64.getEncoder();
+                return new Reply(200,"{\"keyId\":"+quote(r.getString("key_id"))
+                    +",\"evidenceBase64\":"+quote(b64.encodeToString(r.getBytes("evidence")))
+                    +",\"pqBase64\":"+quote(b64.encodeToString(r.getBytes("pq_signature")))
+                    +",\"ecBase64\":"+quote(b64.encodeToString(r.getBytes("ec_signature")))+"}");
             }
         }
     }

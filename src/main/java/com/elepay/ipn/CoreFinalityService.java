@@ -1,0 +1,40 @@
+package com.elepay.ipn;
+
+import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/** Dedicated signer process. Never run with gateway or clearing credentials. */
+public final class CoreFinalityService {
+    private CoreFinalityService(){}
+    public static void main(String[] args)throws Exception{
+        if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only; no arguments");
+        var db=Main.dataSource("IPN_FINALITY_DB");
+        String kid=required("IPN_FINALITY_KEY_ID");
+        var backend=switch(required("IPN_FINALITY_BACKEND")){
+            case "development-file" -> ResponseSigningBackend.software(
+                ResponseSigningBackend.developmentFile(Path.of(required("IPN_FINALITY_PQ_PKCS8")),"ML-DSA-65"),
+                ResponseSigningBackend.developmentFile(Path.of(required("IPN_FINALITY_EC_PKCS8")),"EC"));
+            case "pkcs11" -> ResponseSigningBackend.token(Path.of(required("IPN_FINALITY_PKCS11_CONFIG")),
+                required("IPN_FINALITY_PKCS11_PIN").toCharArray(),required("IPN_FINALITY_PQ_ALIAS"),required("IPN_FINALITY_EC_ALIAS"));
+            default -> throw new IllegalArgumentException("unsupported finality backend");
+        };
+        var signer=new CoreFinality(db,kid,backend);
+        signer.runOnce();
+        var stop=new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
+        try(var worker=Executors.newSingleThreadScheduledExecutor()){
+            worker.scheduleWithFixedDelay(()->{
+                try{for(int i=0;i<16&&signer.runOnce();i++){/* bounded batch */}}
+                catch(Exception failure){System.err.println("Finality attestation deferred: "+failure.getClass().getSimpleName());}
+            },0,250,TimeUnit.MILLISECONDS);
+            try{stop.await();}finally{worker.shutdownNow();}
+        }
+    }
+    private static String required(String name){
+        String value=System.getenv(name);
+        if(value==null||value.isBlank())throw new IllegalStateException("Missing "+name);
+        return value;
+    }
+}
