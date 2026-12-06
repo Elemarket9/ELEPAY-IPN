@@ -47,9 +47,9 @@ final class TestMandates {
         if(authority==null){
             try(var c=admin.getConnection();var s=c.createStatement()){
                 s.execute("""
-                    DO $ BEGIN
+                    DO $$ BEGIN
                     CREATE ROLE test_independent_authority LOGIN IN ROLE ipn_authority CONNECTION LIMIT 8 PASSWORD 'disposable-authority-password';
-                    EXCEPTION WHEN duplicate_object THEN NULL; END $;
+                    EXCEPTION WHEN duplicate_object THEN NULL; END $$;
                     """);
             }
             var db=new PGSimpleDataSource();db.setURL(admin.getURL());db.setUser("test_independent_authority");
@@ -79,7 +79,7 @@ final class TestMandates {
                     try(var r=p.executeQuery()){r.next();if(r.getBoolean(1)){c.commit();verify(receiver,m.message().requestId());}else c.rollback();}
                 }
             }
-        }catch(Exception e){/* blocked participants still exercise the real ledger refusal path */}
+        }catch(Exception e){System.err.println("Fixture decision authorization failed: "+e);}
         return ledger.decide(receiver,id,decision);
     }
 
@@ -141,12 +141,12 @@ final class TestMandates {
     /** Authorizes, then reserves through the ordinary clearing API. */
     JdbcClearingStore.Transfer reserve(JdbcClearingStore ledger,String sender,String receiver,UUID id,String amount)
             throws SQLException{
-        try{authorize(sender,receiver,id,amount);}catch(Exception ignored){/* the clearing API reports the refusal */}
+        try{authorize(sender,receiver,id,amount);}catch(Exception failure){System.err.println("Fixture authorization failed: "+failure);}
         return ledger.reserve(sender,receiver,id,amount);
     }
     JdbcClearingStore.Transfer reserve(JdbcClearingStore ledger,String sender,String receiver,UUID id,String amount,String hash)
             throws SQLException{
-        try{authorize(sender,receiver,id,amount);}catch(Exception ignored){/* the clearing API reports the refusal */}
+        try{authorize(sender,receiver,id,amount);}catch(Exception failure){System.err.println("Fixture authorization failed: "+failure);}
         return ledger.reserve(sender,receiver,id,amount,hash);
     }
 
