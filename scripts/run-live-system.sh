@@ -39,9 +39,13 @@ for BANK in E2E-A E2E-B; do
   line=$(java -jar $JAR settlement-agent fund $d/agent agent-1 $d/agent/attestation $BANK FUND 1000.00 2>/dev/null | grep -v "Picked up")
   psql -qX -v ON_ERROR_STOP=1 -d elepay_ipn_e2e -c "SELECT ipn_apply_funding('$line')" >/dev/null || exit 1
 done
+# Identity verification provider (an NIA-licensed IVSP, outside IPN and outside the banks): attested signing keys.
+java -jar $JAR identity-provider keygen $d/ivsp 2>&1 | grep -v "Picked up"
+java -jar $JAR scheme-authority attest $d/sa scheme-testnet IVSP-DEMO ivsp-1 $d/ivsp/ivsp-pq.spki $d/ivsp/ivsp-ec.spki 30 2>/dev/null | grep -v "Picked up" > $d/ivsp/attestation
 echo "--- settlement agent funded E2E-A and E2E-B with 1000.00 GHS each (signed instructions; the only source of liquidity)"
 start(){ local name=$1; shift; ( env "$@" ) > $ws/$name.log 2>&1 & pids+=($!); }
-start authority  IPN_AUTHORITY_DB_URL=$URL IPN_AUTHORITY_DB_USER=e2e_authority IPN_AUTHORITY_DB_PASSWORD=x java -jar $JAR authority
+start authority  IPN_AUTHORITY_DB_URL=$URL IPN_AUTHORITY_DB_USER=e2e_authority IPN_AUTHORITY_DB_PASSWORD=x \
+  IPN_AUTHORITY_ANCHOR_KEY_ID=scheme-testnet IPN_AUTHORITY_ANCHOR_PQ=$d/sa/authority-pq.spki IPN_AUTHORITY_ANCHOR_EC=$d/sa/authority-ec.spki java -jar $JAR authority
 start witness IPN_WITNESS_DB_URL=$URL IPN_WITNESS_DB_USER=e2e_witness IPN_WITNESS_DB_PASSWORD=x IPN_WITNESS_ANCHOR_KEY_ID=scheme-testnet \
   IPN_WITNESS_ANCHOR_PQ=$d/sa/authority-pq.spki IPN_WITNESS_ANCHOR_EC=$d/sa/authority-ec.spki IPN_WITNESS_LOG=$ws/witness-trail.log IPN_WITNESS_POLL_MS=500 java -jar $JAR witness
 start clearing-a IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR clearing E2E-A

@@ -63,7 +63,7 @@ public final class ConfigurationChecks {
     }
     private static org.postgresql.ds.PGSimpleDataSource url(String u){var d=new org.postgresql.ds.PGSimpleDataSource();d.setURL(u);return d;}
     /** Every algorithm named in a getInstance call must be one IPN chose on purpose; known-weak names are banned outright. */
-    private static final java.util.Set<String> ALGORITHMS=java.util.Set.of("ML-DSA-65","SHA256withECDSA","EC","secp256r1","SHA-256","TLSv1.3","PKCS11","PKCS12");
+    private static final java.util.Set<String> ALGORITHMS=java.util.Set.of("ML-DSA-65","SHA256withECDSA","EC","secp256r1","SHA-256","HmacSHA256","TLSv1.3","PKCS11","PKCS12");
     private static final Pattern NAMED=Pattern.compile("getInstance\\(\\s*\"([^\"]+)\"");
     private static final Pattern WEAK=Pattern.compile("\"(?i:(MD2|MD4|MD5|SHA-?1|SHA1with[A-Za-z]+|MD5with[A-Za-z]+|DES|DESede|3DES|RC2|RC4|ARCFOUR|Blowfish|TLSv1|TLSv1\\.1|SSLv3|SSL|RSA|DSA|AES/ECB[^\"]*|[A-Za-z]+/ECB/[^\"]*|NONEwith[A-Za-z]+))\"");
     private static void cryptoAllowlist(java.nio.file.Path root)throws java.io.IOException{
@@ -80,6 +80,6 @@ public final class ConfigurationChecks {
         if(!problems.isEmpty())throw new AssertionError(String.join("\n",problems));
         if(!WEAK.matcher("\"SHA1withRSA\"").find()||!WEAK.matcher("\"AES/ECB/PKCS5Padding\"").find()||WEAK.matcher("\"ML-DSA-65\"").find())
             throw new AssertionError("weak-algorithm pattern self-test failed");
-        System.out.println("PASS: only approved cryptography (ML-DSA-65, ECDSA P-256/SHA-256, SHA-256, TLS 1.3); no weak algorithm names in main sources");
+        System.out.println("PASS: only approved cryptography (ML-DSA-65, ECDSA P-256/SHA-256, SHA-256, HMAC-SHA256, TLS 1.3); no weak algorithm names in main sources");
     }
 }

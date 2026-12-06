@@ -46,7 +46,10 @@ public final class IsoChecks {
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
     private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
     private record Payment(UUID id,String msg,String end,String tx,Instant at){}
-    private IsoChecks()throws Exception{profile=new IsoProfile();isoMandates=DebitMandates.iso20022(profile);processor=new IsoClearingProcessor(runtime,profile);}
+    private IsoChecks()throws Exception{
+        profile=new IsoProfile();isoMandates=DebitMandates.iso20022(profile);processor=new IsoClearingProcessor(runtime,profile);
+        mandates.identityAnchor(new com.elepay.ipn.proof.TrustAnchor("scheme-2026",scheme[0].getPublic(),scheme[1].getPublic()));
+    }
     public static void main(String[] args)throws Exception{new IsoChecks().run();}
 
     private void run()throws Exception{
@@ -197,21 +200,43 @@ public final class IsoChecks {
             String noProof=credit(invalid,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",null,null));
             error(processor.process(A,admit(a,"pacs.008",invalid.at(),noProof)),"customer_security_invalid");
             check(count("SELECT count(*) FROM transfers WHERE id=?",invalid.id())==0,"missing branch identity no reservation");
+            // Ghana Card at the branch: only an attested identity provider's signed match for this exact payment counts.
+            var ivsp=new Ivsp("IVSP-TESTPROV");
+            var bare=payment();
+            error(processor.process(A,admit(a,"pacs.008",bare.at(),branch(bare,UUID.randomUUID(),bare.at(),null))),"branch_identity_verification_required");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",bare.id())==0,"bank's own claim alone no longer enough");
             var stale=payment();UUID staleRef=UUID.randomUUID();
-            String staleXml=credit(stale,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",staleRef,stale.at().minusSeconds(301)));
-            error(processor.process(A,admit(a,"pacs.008",stale.at(),staleXml)),"customer_security_invalid");
+            error(processor.process(A,admit(a,"pacs.008",stale.at(),branch(stale,staleRef,stale.at().minusSeconds(301),ivsp.sign(stale,staleRef,stale.at().minusSeconds(301),"GHA-0001")))),
+                "branch_identity_verification_required");
+            var moved=payment();var other=payment();UUID movedRef=UUID.randomUUID();
+            error(processor.process(A,admit(a,"pacs.008",moved.at(),branch(moved,movedRef,moved.at(),ivsp.sign(other,movedRef,moved.at(),"GHA-0001")))),
+                "branch_identity_verification_required");
+            var rogue=new Ivsp("IVSP-TESTPROV",true);
+            var forged=payment();UUID forgedRef=UUID.randomUUID();
+            error(processor.process(A,admit(a,"pacs.008",forged.at(),branch(forged,forgedRef,forged.at(),rogue.sign(forged,forgedRef,forged.at(),"GHA-0001")))),
+                "branch_identity_verification_required");
+            for(var none:java.util.List.of(stale,moved,forged))check(count("SELECT count(*) FROM transfers WHERE id=?",none.id())==0,"stale, moved and forged verifications reserve nothing");
             var branch=payment();UUID proof=UUID.randomUUID();
-            String branchXml=credit(branch,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",proof,branch.at()));
-            expect(processor.process(A,admit(a,"pacs.008",branch.at(),branchXml)),"PDNG");
-            check(count("SELECT count(*) FROM customer_payment_observations WHERE transfer=? AND channel='BRANCH' AND verification_ref IS NOT NULL",branch.id())==1,"branch evidence bound");
-            expect(processor.process(B,admit(b,"pacs.002",branch.at(),status(branch,B,"RJCT","AC01"))),"RJCT");
+            expect(processor.process(A,admit(a,"pacs.008",branch.at(),branch(branch,proof,branch.at(),ivsp.sign(branch,proof,branch.at(),"GHA-0001")))),"PDNG");
+            check(count("SELECT count(*) FROM customer_payment_observations WHERE transfer=? AND channel='BRANCH' AND identity_provider='IVSP-TESTPROV' AND identity_subject IS NOT NULL",branch.id())==1,"provider-verified holder bound");
+            expect(processor.process(B,admit(b,"pacs.002",branch.at(),status(branch,B,"ACSP",null))),"ACSC");
+            var same=payment();UUID sameRef=UUID.randomUUID();
+            expect(processor.process(A,admit(a,"pacs.008",same.at(),branch(same,sameRef,same.at(),ivsp.sign(same,sameRef,same.at(),"GHA-0001")))),"PDNG");
+            check(count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND reason='BRANCH_IDENTITY_HOLDER_CHANGE'",same.id())==0,"same card holder: no holder alert");
+            expect(processor.process(B,admit(b,"pacs.002",same.at(),status(same,B,"RJCT","AC01"))),"RJCT");
+            var impostor=payment();UUID impostorRef=UUID.randomUUID();
+            expect(processor.process(A,admit(a,"pacs.008",impostor.at(),branch(impostor,impostorRef,impostor.at(),ivsp.sign(impostor,impostorRef,impostor.at(),"GHA-9999")))),"PDNG");
+            check(count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND recipient='BANK-A' AND reason='BRANCH_IDENTITY_HOLDER_CHANGE'",impostor.id())==1,"different card holder on the account raises a holder alert");
+            check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-A'",impostor.id())==1,"and holds it for the sending bank's mandatory review");
+            check(!nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.alerts","0").json().contains(impostor.id()+"\",\"reason\":\"BRANCH_IDENTITY_HOLDER_CHANGE"),"receiving bank does not see the holder alert");
+            expect(processor.process(B,admit(b,"pacs.002",impostor.at(),status(impostor,B,"RJCT","AC01"))),"RJCT");
             var reused=payment();
-            String reusedXml=credit(reused,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",proof,reused.at()));
-            error(processor.process(A,admit(a,"pacs.008",reused.at(),reusedXml)),"branch_identity_verification_required");
+            error(processor.process(A,admit(a,"pacs.008",reused.at(),branch(reused,proof,reused.at(),ivsp.sign(reused,proof,reused.at(),"GHA-0001")))),"branch_identity_verification_required");
             check(count("SELECT count(*) FROM transfers WHERE id=?",reused.id())==0,"verification replay no reserve");
             check(ledger.reconcile(),"customer controls zero drift");
         }finally{execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");}
-        System.out.println("PASS: large and new payee alerts, account-level flood, idempotency, mandatory fresh branch attestation, replay rejection, scoped alerts and zero drift");
+        System.out.println("PASS: large and new payee alerts, account-level flood, idempotency, scoped alerts and zero drift");
+        System.out.println("PASS: Ghana Card branch payments need an attested provider's signed match for that exact payment; stale, moved, forged and replayed verifications refused; a different card holder on a known account is held for sending-bank review");
     }
     private void customerReviewGate(Keys a,Keys b)throws Exception{
         var ec=KeyPairGenerator.getInstance("EC");ec.initialize(new ECGenParameterSpec("secp256r1"));
@@ -724,6 +749,37 @@ public final class IsoChecks {
         String g="<GrpHdr><MsgId>"+p.msg()+"</MsgId><CreDtTm>"+p.at()+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+"</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day(p)+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>";
         String t="<CdtTrfTxInf><PmtId><EndToEndId>"+p.end()+"</EndToEndId><TxId>"+p.tx()+"</TxId><UETR>"+p.id()+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Test Sender</Nm></Dbtr><DbtrAcct><Id><Othr><Id>TEST1</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Test Receiver</Nm></Cdtr><CdtrAcct><Id><Othr><Id>TEST2</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>";
         return doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf",g+t+customerContext("DIGITAL","UNKNOWN",null,null));
+    }
+    private static String branch(Payment p,UUID ref,Instant verified,String attestation){
+        return credit(p,"1.00").replace("<Id>TEST2</Id>","<Id>"+payee(p)+"</Id>").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",ref,verified)
+            .replace("</CustomerSecurity>",attestation==null?"</CustomerSecurity>":"<IdentityAttestation>"+attestation+"</IdentityAttestation></CustomerSecurity>"));
+    }
+    /** Each branch payment pays its own account, so the receiving bank's flood rule stays out of these checks. */
+    private static String payee(Payment p){return "BR"+Long.toHexString(p.id().getMostSignificantBits()&Long.MAX_VALUE);}
+    /** A test identity provider. rogue=true: attested by a self-made authority, not the pinned scheme authority. */
+    private final class Ivsp{
+        final String id;final java.security.KeyPair pq,ec;final String attestation;final byte[] secret=new byte[32];
+        Ivsp(String id)throws Exception{this(id,false);}
+        Ivsp(String id,boolean rogue)throws Exception{
+            this.id=id;pq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
+            var g=KeyPairGenerator.getInstance("EC");g.initialize(new ECGenParameterSpec("secp256r1"));ec=g.generateKeyPair();
+            var authority=rogue?schemeKeys():scheme;
+            attestation=com.elepay.ipn.proof.KeyAttestation.issue(id,"ivsp-1",pq.getPublic(),ec.getPublic(),Instant.now().minusSeconds(3600),
+                Instant.now().plusSeconds(86400),"scheme-2026",authority[0].getPrivate(),authority[1].getPrivate()).encode();
+            new java.security.SecureRandom().nextBytes(secret);
+        }
+        String sign(Payment p,UUID ref,Instant at,String card)throws Exception{
+            String challenge=com.elepay.ipn.proof.IdentityVerification.challenge(A,p.id(),new java.math.BigDecimal("1.00"),B,"LOCAL:TEST1","LOCAL:"+payee(p));
+            return com.elepay.ipn.proof.IdentityVerification.issue(ref,id,A,"GHANA_CARD",at,challenge,
+                com.elepay.ipn.proof.IdentityProviderTool.subject(secret,A,card),"ivsp-1",pq.getPublic(),ec.getPublic(),attestation,pq.getPrivate(),ec.getPrivate()).encode();
+        }
+    }
+    private final java.security.KeyPair[] scheme=schemeKeys();
+    private static java.security.KeyPair[] schemeKeys(){
+        try{
+            var g=KeyPairGenerator.getInstance("EC");g.initialize(new ECGenParameterSpec("secp256r1"));
+            return new java.security.KeyPair[]{KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),g.generateKeyPair()};
+        }catch(java.security.GeneralSecurityException e){throw new IllegalStateException(e);}
     }
     private static String customerContext(String channel,String added,UUID ref,Instant verified){
         return "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>"+channel+

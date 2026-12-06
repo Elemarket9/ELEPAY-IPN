@@ -38,6 +38,7 @@ public final class Ipn {
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
         ROLES.put("scheme-authority", SchemeAuthorityTool::main);
         ROLES.put("settlement-agent", com.elepay.ipn.proof.SettlementAgentTool::main);   // settlement account holder only: keygen | fund
+        ROLES.put("identity-provider", com.elepay.ipn.proof.IdentityProviderTool::main); // development IVSP stand-in: keygen | verify
         ROLES.put("witness", com.elepay.ipn.witness.WitnessService::main);             // outside witness, not run by the IPN operator       // key custodian only: keygen | attest
     }
 

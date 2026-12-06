@@ -15,7 +15,7 @@ One artifact is not one trust boundary. Each process role still runs as a separa
 | `ipn-proof` | `com.elepay.ipn.proof` | Payment binding: scheme-authority key attestations, settlement proofs, and the bank-side verifier banks run themselves; scheme-authority tool | kernel, iso20022 |
 | `ipn-witness` | `com.elepay.ipn.witness` | Outside witness: recomputes every balance from settlement-agent-signed funding and bank-signed settlements, alarms and pauses on anything unexplained; run by a party other than the IPN operator; must never reach the ledger | kernel, iso20022, proof |
 | `ipn-gateway` | `com.elepay.ipn.gateway` | Per-participant HTTPS gateway: client certificates, signature admission, debit mandates, settlement proofs, rate limit, circuit breaker | kernel, iso20022, proof |
-| `ipn-authority` | `com.elepay.ipn.authority` | Independent financial authority: verifies signed instructions and records authorization evidence | kernel, iso20022 |
+| `ipn-authority` | `com.elepay.ipn.authority` | Independent financial authority: verifies signed instructions and identity providers' signed Ghana Card results, and records authorization evidence | kernel, iso20022, proof |
 | `ipn-finality` | `com.elepay.ipn.finality` | Independent core finality evidence | kernel |
 | `ipn-monitoring` | `com.elepay.ipn.monitoring` | Security monitor, external audit feed, financial risk worker | kernel |
 | `ipn-operations` | `com.elepay.ipn.operations` | Operator CLI (audit, overdue sweep), governance, recovery checkpoint | kernel, ledger |
@@ -30,6 +30,9 @@ graph TD
   operations[ipn-operations] --> ledger
   gateway[ipn-gateway] --> iso
   authority[ipn-authority] --> iso
+  authority --> proof[ipn-proof]
+  witness[ipn-witness] --> proof
+  proof --> iso
   ledger[ipn-ledger] --> kernel
   iso[ipn-iso20022] --> kernel
   finality[ipn-finality] --> kernel

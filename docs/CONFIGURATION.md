@@ -81,6 +81,16 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `name_enquiry_retention_seconds` | 2592000 | 172800–315360000 | How long a looked-up account name and number are kept (30 days by default) before `operator erase-personal-data` removes them (V043). |
 | `personal_data_erase_batch` | 500 | 1–100000 | Name enquiries erased per call of the erase job. |
 | `witness_auto_pause` | 1 | 0–1 | 1: a participant whose balance the witness cannot explain from signed evidence is paused at once (V044). |
+| `branch_identity_attestation_required` | 1 | 0–1 | 1: a BRANCH payment needs an attested identity provider's signed Ghana Card match for that exact payment (V045). |
+| `branch_verification_max_age_seconds` | 300 | 60–1800 | Oldest a branch identity verification may be when the payment is processed. |
+| `branch_verification_clock_skew_seconds` | 30 | 0–300 | How far in the future a verification time may be. |
+| `branch_identity_retention_seconds` | 157680000 | 2592000–315360000 | How long the card holder pseudonym on a branch payment is kept for holder checks (5 years; set with compliance). |
+| `customer_large_amount_default` | 5000 GHS | 1–100000000 | Large-payment alert threshold when the sending bank has no own policy row. |
+| `customer_new_payee_amount_default` | 1000 GHS | 1–100000000 | New-payee alert threshold when the sending bank has no own policy. |
+| `customer_new_payee_hours_default` | 24 | 1–720 | Hours a payee counts as new when the sending bank has no own policy. |
+| `customer_flood_count_default` | 5 | 2–1000 | Incoming payments to one account in the window that raise a flood alert (receiving bank default). |
+| `customer_flood_window_seconds_default` | 60 | 10–600 | Flood detection window (receiving bank default). |
+| `customer_flood_amount_default` | 10000 GHS | 1–100000000 | Incoming total in the window that raises a flood alert (receiving bank default). |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
 
 To change one, as the database owner:

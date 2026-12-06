@@ -97,14 +97,19 @@ public final class LiveSystemCheck {
         System.out.println("=== payment to an account nobody confirmed");
         unconfirmed(dir,clientA);
         for(int i=1;i<=payments;i++){System.out.println("=== payment "+i);one(dir,clientA,clientB);}
-        System.out.println("PASS: live system: "+payments+" payments admitted, independently authorized, reserved and settled across separate processes");
+        System.out.println("=== Ghana Card branch payment");
+        unsignedBranch(dir,clientA);
+        one(dir,clientA,clientB,true);
+        System.out.println("PASS: live system: "+payments+" payments admitted, independently authorized, reserved and settled across separate processes; a Ghana Card branch payment settled only with the identity provider's signed match");
     }
-    static void one(Path dir,HttpClient clientA,HttpClient clientB)throws Exception{
+    static void one(Path dir,HttpClient clientA,HttpClient clientB)throws Exception{one(dir,clientA,clientB,false);}
+    static void one(Path dir,HttpClient clientA,HttpClient clientB,boolean branch)throws Exception{
         var owner=Database.dataSource("IPN_OWNER");
-        var c0=credit("ACCT002");String msg=c0.msg(),end=c0.end(),tx=c0.tx();UUID uetr=c0.uetr();byte[] creditBody=c0.body();
+        var c0=branch?credit("ACCT002",dir,true):credit("ACCT002");String msg=c0.msg(),end=c0.end(),tx=c0.tx();UUID uetr=c0.uetr();byte[] creditBody=c0.body();
         long t0=System.nanoTime();
         var sent=send(dir,clientA,portA,"/v1/messages",A,"a","pacs.008",creditBody);
-        System.out.println("1. BANK A -> gateway A  POST /v1/messages pacs.008 10.00 GHS to "+B+" ACCT002 (name confirmed): HTTP "+sent.reply().statusCode()+" "+sent.reply().body());
+        System.out.println("1. BANK A -> gateway A  POST /v1/messages pacs.008 10.00 GHS to "+B+" ACCT002 (name confirmed"
+            +(branch?"; BRANCH, Ghana Card match signed by IVSP-DEMO for this payment":"")+"): HTTP "+sent.reply().statusCode()+" "+sent.reply().body());
         verifyResponse(dir,"a",sent);
         System.out.println("   gateway response signature (ML-DSA-65 + ECDSA) verified by bank A");
         String status=poll(dir,clientA,portA,A,"a",sent.request(),"PDNG");
@@ -138,14 +143,49 @@ public final class LiveSystemCheck {
             r.next();System.out.println("   transfer "+r.getString(1)+"; journal entry "+r.getBoolean(2)+"; gateway mandate "+r.getBoolean(3)+"; authority evidence "+r.getString(4));
         }
     }
+    static String branchSecurity(Path dir,boolean signed,UUID uetr,String account,Instant created){
+        try{
+            UUID ref=UUID.randomUUID();Instant verified=created.minusSeconds(1);
+            String fields="<Channel>BRANCH</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt><VerificationMethod>NIA_IVSP_BIOMETRIC</VerificationMethod><DocumentType>GHANA_CARD</DocumentType>"
+                +"<VerificationRef>"+ref+"</VerificationRef><VerifiedAt>"+verified+"</VerifiedAt>";
+            if(!signed)return fields;
+            // Done by the identity provider after its biometric check; bank A only passes the challenge and gets this back.
+            Path ivsp=dir.resolve("ivsp");
+            var ml=java.security.KeyFactory.getInstance("ML-DSA-65").generatePublic(new java.security.spec.X509EncodedKeySpec(Files.readAllBytes(ivsp.resolve("ivsp-pq.spki"))));
+            var ec=java.security.KeyFactory.getInstance("EC").generatePublic(new java.security.spec.X509EncodedKeySpec(Files.readAllBytes(ivsp.resolve("ivsp-ec.spki"))));
+            String challenge=com.elepay.ipn.proof.IdentityVerification.challenge(A,uetr,new java.math.BigDecimal("10.00"),B,"LOCAL:ACCT001","LOCAL:"+account);
+            var v=com.elepay.ipn.proof.IdentityVerification.issue(ref,"IVSP-DEMO",A,"GHANA_CARD",verified,challenge,
+                com.elepay.ipn.proof.IdentityProviderTool.subject(Files.readAllBytes(ivsp.resolve("subject.key")),A,"GHA-000000001-0"),"ivsp-1",ml,ec,
+                Files.readString(ivsp.resolve("attestation")).strip(),
+                com.elepay.ipn.kernel.ResponseSigningBackend.developmentFile(ivsp.resolve("ivsp-pq.pk8"),"ML-DSA-65"),
+                com.elepay.ipn.kernel.ResponseSigningBackend.developmentFile(ivsp.resolve("ivsp-ec.pk8"),"EC"));
+            return fields+"<IdentityAttestation>"+v.encode()+"</IdentityAttestation>";
+        }catch(Exception e){throw new IllegalStateException(e);}
+    }
+    /** Bank A claims a branch Ghana Card check with no provider signature: refused before any funds move. */
+    static void unsignedBranch(Path dir,HttpClient clientA)throws Exception{
+        var c=credit("ACCT002",dir,false);
+        var sent=send(dir,clientA,portA,"/v1/messages",A,"a","pacs.008",c.body());
+        String body="";
+        for(int i=0;i<200;i++){
+            body=send(dir,clientA,portA,"/v1/requests/status",A,"a","ipn.status",sent.request().requestId().toString().getBytes(StandardCharsets.US_ASCII)).reply().body();
+            if(body.contains("branch_identity_verification_required"))break;Thread.sleep(POLL_MS);
+        }
+        if(!body.contains("branch_identity_verification_required"))throw new IllegalStateException("unsigned branch claim was not refused: "+body);
+        System.out.println("   BRANCH pacs.008 with only bank A's own Ghana Card claim refused before any funds moved: "+body);
+    }
     record Credit(String msg,String end,String tx,UUID uetr,byte[] body){}
-    static Credit credit(String account){
+    static Credit credit(String account){return credit(account,null,false);}
+    /** A branch payment: the customer was at bank A's branch; the identity provider signed a Ghana Card match for
+     * exactly this payment (signed=false: bank A's own claim only, which must be refused). */
+    static Credit credit(String account,Path dir,boolean signed){
         Instant now=Instant.now();String msg="E2E"+UUID.randomUUID().toString().replace("-","").substring(0,20);UUID uetr=UUID.randomUUID();
         String end="END"+msg.substring(3,15),tx="TX"+msg.substring(3,15);
         String day=now.atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();
         String credit=doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf","<GrpHdr><MsgId>"+msg+"</MsgId><CreDtTm>"+now+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>10.00</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">10.00</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>"+
             "<CdtTrfTxInf><PmtId><EndToEndId>"+end+"</EndToEndId><TxId>"+tx+"</TxId><UETR>"+uetr+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">10.00</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Ama Mensah</Nm></Dbtr><DbtrAcct><Id><Othr><Id>ACCT001</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Kofi Boateng</Nm></Cdtr><CdtrAcct><Id><Othr><Id>"+account+"</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>"+
-            "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt></CustomerSecurity></Envlp></SplmtryData>");
+            "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\">"+(dir==null?"<Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt>"
+                :branchSecurity(dir,signed,uetr,account,now))+"</CustomerSecurity></Envlp></SplmtryData>");
         byte[] creditBody=IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,msg,now),credit.getBytes(StandardCharsets.UTF_8));
         return new Credit(msg,end,tx,uetr,creditBody);
     }
