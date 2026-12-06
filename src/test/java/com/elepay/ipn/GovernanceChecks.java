@@ -85,8 +85,24 @@ public final class GovernanceChecks {
             UUID healthy=UUID.randomUUID();ledger.reserve("BANK-A","BANK-B",healthy,"1.00");
             ledger.decide("BANK-B",healthy,JdbcClearingStore.Decision.REJECT);
             check(ledger.reconcile(),"governance leaves ledger reconciled");
+            expect("42501",()->Governance.disableGateway(app,"BANK-A","forbidden"));
+            expect("42501",()->Governance.disableGateway(maker,"BANK-A","forbidden"));
+            try(var gateA=session("test_gateway_a");var gateB=session("test_gateway_b")){
+                check(gatewayActor(gateA).equals("BANK-A"),"active gateway A");
+                Governance.pause(emergency,"BANK-A","gateway breach");
+                check(Governance.disableGateway(emergency,"BANK-A","gateway credential compromise")==1,"target gateway disabled");
+                check(Governance.disableGateway(emergency,"BANK-A","repeat")==0,"disable idempotent");
+                check(gatewayActor(gateA)==null,"existing SQL session loses binding");
+                expect("42501",()->{try(var s=gateA.createStatement()){s.execute("SELECT * FROM gateway_liquidity('BANK-A')");}});
+                check("BANK-B".equals(gatewayActor(gateB)),"other gateway unaffected");
+                expect("23514",()->{try(var c=owner.getConnection();var s=c.createStatement()){
+                    s.executeUpdate("UPDATE gateway_principals SET disabled_at=NULL WHERE login='test_gateway_a'");}});
+            }
         }
-        System.out.println("PASS: maker-checker exact action, stale revision, role separation, one-shot approval, participant/global freeze, retained holds, concurrent drain, scoped freeze isolation and credential revocation");
+        System.out.println("PASS: maker-checker exact action, stale revision, role separation, one-shot approval, participant/global freeze, retained holds, concurrent drain, scoped freeze isolation, credential revocation and gateway disable");
+    }
+    private static String gatewayActor(Connection c)throws SQLException{
+        try(var s=c.createStatement();var r=s.executeQuery("SELECT gateway_bound_actor()")){r.next();return r.getString(1);}
     }
     private Connection session(String role)throws SQLException{
         var c=owner.getConnection();

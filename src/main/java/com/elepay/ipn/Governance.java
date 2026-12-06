@@ -25,6 +25,13 @@ public final class Governance {
             try(var r=p.executeQuery()){if(!r.next())throw new SQLException("revocation missing result");return r.getInt(1);}
         }
     }
+    /** Permanently disable the participant's current gateway login binding. */
+    public static int disableGateway(Connection c,String actor,String reason)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_disable_gateway(?,?)")){
+            p.setString(1,actor);p.setString(2,reason);
+            try(var r=p.executeQuery()){if(!r.next())throw new SQLException("disable missing result");return r.getInt(1);}
+        }
+    }
     public static Proposal resume(Connection c,UUID id,String scope,String reason)throws SQLException{
         return propose(c,id,"RESUME",scope,null,null,null,null,reason);
     }
