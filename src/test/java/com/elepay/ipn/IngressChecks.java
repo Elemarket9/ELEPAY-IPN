@@ -149,6 +149,24 @@ public final class IngressChecks {
         registerResponse("BANK-B","test_gateway_b","switch-test",outboundB);
         var responseSigner=new NativeResponseSigner(dbA,"BANK-A","switch-test",ResponseSigningBackend.software(outbound.pq().getPrivate(),outbound.ec().getPrivate()));
         var responseSignerB=new NativeResponseSigner(dbB,"BANK-B","switch-test",ResponseSigningBackend.software(outboundB.pq().getPrivate(),outboundB.ec().getPrivate()));
+        for(String actor:List.of("BANK-A","BANK-B")){
+            try{registerResponse(actor,actor.equals("BANK-A")?"test_gateway_a":"test_gateway_b","reused",outbound);throw new AssertionError("reused outbound key");}
+            catch(java.sql.SQLException denied){check("23505".equals(denied.getSQLState()),denied.toString());}
+        }
+        try{registerResponse("BANK-A","test_gateway_a","ingress-reuse",a);throw new AssertionError("ingress key reused");}
+        catch(java.sql.SQLException denied){check("23505".equals(denied.getSQLState()),denied.toString());}
+        try{registerResponse("BANK-A","test_gateway_b","wrong-binding",signing());throw new AssertionError("foreign key binding");}
+        catch(java.sql.SQLException denied){check("23514".equals(denied.getSQLState()),denied.toString());}
+        try(var c=dbA.getConnection();var st=c.createStatement()){
+            try{st.execute("SELECT * FROM gateway_response_key('BANK-B','switch-test')");throw new AssertionError("foreign response registry");}
+            catch(java.sql.SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+        }
+        var failureBackend=new ResponseSigningBackend(){
+            public byte[] signPq(byte[] input)throws java.security.GeneralSecurityException{throw new java.security.GeneralSecurityException("test token offline");}
+            public byte[] signEc(byte[] input){throw new AssertionError("must not fall back");}
+        };
+        try{new NativeResponseSigner(dbA,"BANK-A","switch-test",failureBackend);throw new AssertionError("unavailable token accepted");}
+        catch(java.security.GeneralSecurityException expected){/* fail closed */}
         try{new NativeResponseSigner(dbA,"BANK-A","switch-test",ResponseSigningBackend.software(outboundB.pq().getPrivate(),outboundB.ec().getPrivate()));throw new AssertionError("wrong private keys");}
         catch(java.security.GeneralSecurityException expected){/* fail closed */}
         try{responseSigner.sign(command("BANK-B",b,"ipn.liquidity","0").m(),200,new byte[]{1});throw new AssertionError("foreign response signer");}
@@ -211,6 +229,23 @@ public final class IngressChecks {
             var balances=client.send(http(gateway.port(),"/v1/liquidity",liq),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(balances.statusCode()==200&&balances.body().contains("reserved"),"own liquidity view");
             verifyReply(outbound,liq,balances);
+            // Scheduled overlapping rotation; fresh keys are never shared between gateways.
+            Signing next=signing();registerResponse("BANK-A","test_gateway_a","switch-next",next);
+            var rotated=new NativeResponseSigner(dbA,"BANK-A","switch-next",ResponseSigningBackend.software(next.pq().getPrivate(),next.ec().getPrivate()));
+            var proof=rotated.sign(liq.m(),200,new byte[]{1});
+            check("switch-next".equals(proof.keyId()),"new configured key");
+            check(NativeResponseSigner.verifyBound("BANK-A","switch-next",next.pq().getPublic(),next.ec().getPublic(),
+                Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now(),liq.m(),200,new byte[]{1},proof),"bound rotated key");
+            check(!NativeResponseSigner.verifyBound("BANK-A","switch-next",next.pq().getPublic(),next.ec().getPublic(),
+                Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now().plusSeconds(31),liq.m(),200,new byte[]{1},proof),"stale response rejected");
+            execute("UPDATE gateway_response_keys SET revoked_at=clock_timestamp() WHERE participant='BANK-A' AND key_id='switch-test'");
+            var after=command("BANK-A",a,"ipn.liquidity","0");
+            var refused=client.send(http(gateway.port(),"/v1/liquidity",after),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(refused.statusCode()==503&&refused.headers().firstValue("X-IPN-Response-PQ").isEmpty(),"revoked key fails closed");
+            var stillHealthy=command("BANK-B",b,"ipn.liquidity","0");
+            var healthy=wrong.send(http(gatewayB.port(),"/v1/liquidity",stillHealthy),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(healthy.statusCode()==200,"other participant signing unaffected");
+            verifyReply(outboundB,stillHealthy,healthy);
         }
         System.out.println("PASS: native HTTPS mTLS, signed admission, replay, path binding and directory");
     }
@@ -236,6 +271,10 @@ public final class IngressChecks {
         var m=request.m();
         byte[] input=NativeResponseSigner.input(m.participant(),m.requestId(),m.operation(),reply.statusCode(),proof.keyId(),proof.time(),reply.body().getBytes(StandardCharsets.UTF_8));
         check(NativeResponseSigner.verify(keys.pq().getPublic(),keys.ec().getPublic(),input,proof),"dual signed reply");
+        check(NativeResponseSigner.verifyBound(m.participant(),proof.keyId(),keys.pq().getPublic(),keys.ec().getPublic(),
+            Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now(),m,reply.statusCode(),reply.body().getBytes(StandardCharsets.UTF_8),proof),"trusted bound reply");
+        check(!NativeResponseSigner.verifyBound("BANK-C",proof.keyId(),keys.pq().getPublic(),keys.ec().getPublic(),
+            Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now(),m,reply.statusCode(),reply.body().getBytes(StandardCharsets.UTF_8),proof),"foreign response rejected");
         input[input.length-1]^=1;
         check(!NativeResponseSigner.verify(keys.pq().getPublic(),keys.ec().getPublic(),input,proof),"tampered reply rejected");
     }

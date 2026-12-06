@@ -90,6 +90,11 @@ public final class GovernanceChecks {
             try(var gateA=session("test_gateway_a");var gateB=session("test_gateway_b")){
                 check(gatewayActor(gateA).equals("BANK-A"),"active gateway A");
                 Governance.pause(emergency,"BANK-A","gateway breach");
+                expect("42501",()->Governance.revokeResponseKeys(app,"BANK-A","forbidden"));
+                expect("42501",()->Governance.revokeResponseKeys(maker,"BANK-A","forbidden"));
+                check(Governance.revokeResponseKeys(emergency,"BANK-A","response key compromise")==1,"active rotated key revoked");
+                check(Governance.revokeResponseKeys(emergency,"BANK-A","repeat")==0,"response revocation idempotent");
+                try(var s=gateB.createStatement();var r=s.executeQuery("SELECT * FROM gateway_response_key('BANK-B','switch-test')")){check(r.next(),"unaffected response key");}
                 check(Governance.disableGateway(emergency,"BANK-A","gateway credential compromise")==1,"target gateway disabled");
                 check(Governance.disableGateway(emergency,"BANK-A","repeat")==0,"disable idempotent");
                 check(gatewayActor(gateA)==null,"existing SQL session loses binding");

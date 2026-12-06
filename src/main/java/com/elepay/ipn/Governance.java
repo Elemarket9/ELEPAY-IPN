@@ -32,6 +32,12 @@ public final class Governance {
             try(var r=p.executeQuery()){if(!r.next())throw new SQLException("disable missing result");return r.getInt(1);}
         }
     }
+    public static int revokeResponseKeys(Connection c,String actor,String reason)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_revoke_response_keys(?,?)")){
+            p.setString(1,actor);p.setString(2,reason);
+            try(var r=p.executeQuery()){if(!r.next())throw new SQLException("response revocation missing result");return r.getInt(1);}
+        }
+    }
     public static Proposal resume(Connection c,UUID id,String scope,String reason)throws SQLException{
         return propose(c,id,"RESUME",scope,null,null,null,null,reason);
     }
