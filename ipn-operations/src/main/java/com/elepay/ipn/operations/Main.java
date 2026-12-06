@@ -1,5 +1,6 @@
 package com.elepay.ipn.operations;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.ledger.JdbcClearingStore;
 import com.elepay.ipn.ledger.RuntimeIsolation;
@@ -27,7 +28,7 @@ public final class Main {
             System.out.println(clean ? "PASS: journal, positions and event streams reconcile" : "FAIL: reconciliation");
             if (!clean) System.exit(1);
         } else {
-            System.out.println("Moved to pending inquiry: "+ledger.markOverdue(100));
+            System.out.println("Moved to pending inquiry: "+ledger.markOverdue(Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH)));
         }
     }
 

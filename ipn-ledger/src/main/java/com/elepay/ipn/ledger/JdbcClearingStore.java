@@ -1,5 +1,6 @@
 package com.elepay.ipn.ledger;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.Money;
@@ -235,8 +236,8 @@ public final class JdbcClearingStore {
             c.setAutoCommit(false);
             try {
                 try (var statement = c.createStatement()) {
-                    statement.execute("SET LOCAL lock_timeout='3s'");
-                    statement.execute("SET LOCAL statement_timeout='5s'");
+                    statement.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");
+                    statement.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");
                 }
                 T answer = work.run(c);
                 c.commit();

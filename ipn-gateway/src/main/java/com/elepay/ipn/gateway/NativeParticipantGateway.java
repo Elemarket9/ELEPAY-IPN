@@ -1,5 +1,7 @@
 package com.elepay.ipn.gateway;
 
+import com.elepay.ipn.kernel.ProtocolLimits;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.HybridVerifier;
 import com.elepay.ipn.kernel.NativeResponseSigner;
 import com.elepay.ipn.kernel.ParticipantProtocol;
@@ -75,9 +77,9 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 Instant signed=Instant.parse(header(x,"X-IPN-Time",64));
                 byte[] pq=Base64.getDecoder().decode(header(x,"X-IPN-PQ",4412));
                 byte[] ec=Base64.getDecoder().decode(header(x,"X-IPN-EC",96));
-                if(pq.length!=3309||ec.length<8||ec.length>72)throw new IllegalArgumentException("signature");
-                byte[] body=x.getRequestBody().readNBytes(65537);
-                if(body.length==0||body.length>65536){
+                if(pq.length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES||ec.length<ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES||ec.length>ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES)throw new IllegalArgumentException("signature");
+                byte[] body=x.getRequestBody().readNBytes(ProtocolLimits.MAX_MESSAGE_BYTES+1);
+                if(body.length==0||body.length>ProtocolLimits.MAX_MESSAGE_BYTES){
                     reply(x,413,"{\"error\":\"invalid_size\"}");return;
                 }
                 ParticipantProtocol.validateBody(op,body);
@@ -99,10 +101,10 @@ public final class NativeParticipantGateway implements AutoCloseable {
         long now=System.nanoTime();
         if(circuitUntil!=0&&now-circuitUntil<0)return false;
         if(now-window>=TimeUnit.SECONDS.toNanos(1)){window=now;used=0;}
-        if(used>=200)return false;used++;return true;
+        if(used>=Settings.get(Settings.Key.GATEWAY_REQUESTS_PER_SECOND))return false;used++;return true;
     }
     private synchronized void failed(){
-        if(++failures>=3){circuitUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);failures=0;}
+        if(++failures>=Settings.get(Settings.Key.CIRCUIT_FAILURES)){circuitUntil=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Settings.get(Settings.Key.CIRCUIT_OPEN_MS));failures=0;}
     }
     private synchronized void succeeded(){failures=0;}
     private void signedReply(HttpsExchange x,HybridVerifier.Message request,NativeParticipantApi.Reply result)

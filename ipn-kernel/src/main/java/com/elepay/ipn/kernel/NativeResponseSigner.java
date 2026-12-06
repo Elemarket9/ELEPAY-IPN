@@ -46,7 +46,7 @@ public final class NativeResponseSigner {
         try(var c=source.getConnection()){
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='3s'");s.execute("SET LOCAL statement_timeout='5s'");}
+                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
                 try(var p=c.prepareStatement("SELECT * FROM gateway_response_key(?,?)")){
                     p.setString(1,actor);p.setString(2,keyId);
                     try(var r=p.executeQuery()){
@@ -82,11 +82,11 @@ public final class NativeResponseSigner {
             boolean revoked,Instant now,HybridVerifier.Message request,int status,byte[] body,Proof proof)throws GeneralSecurityException{
         return !revoked&&actor.equals(request.participant())&&keyId.equals(proof.keyId())
             &&!now.isBefore(from)&&now.isBefore(until)&&!proof.time().isBefore(from)&&proof.time().isBefore(until)
-            &&Duration.between(now,proof.time()).abs().compareTo(Duration.ofSeconds(30))<=0
+            &&Duration.between(now,proof.time()).abs().compareTo(ProtocolLimits.MAX_SIGNATURE_SKEW)<=0
             &&verify(pq,ec,input(actor,request.requestId(),request.operation(),status,keyId,proof.time(),body),proof);
     }
     public static boolean verify(PublicKey pq,PublicKey ec,byte[] input,Proof proof)throws GeneralSecurityException{
-        if(proof.pq().length!=3309||proof.ec().length<8||proof.ec().length>72||!p256(ec))return false;
+        if(proof.pq().length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES||proof.ec().length<ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES||proof.ec().length>ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES||!p256(ec))return false;
         return verify("ML-DSA-65",pq,input,proof.pq())&&verify("SHA256withECDSA",ec,input,proof.ec());
     }
     private static boolean p256(PublicKey key)throws GeneralSecurityException{

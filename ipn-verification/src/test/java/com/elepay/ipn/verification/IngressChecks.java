@@ -94,7 +94,7 @@ public final class IngressChecks {
                 var dripper=Thread.ofPlatform().start(()->{
                     try{for(int i=0;i<12;i++){Thread.sleep(1500);dripOut.write('A');dripOut.flush();}}catch(Exception closed){/* cut off */}
                 });
-                Thread.sleep(ParticipantIngress.CONNECTION_DEADLINE_MS+1500);
+                Thread.sleep(ParticipantIngress.connectionDeadlineMs()+1500);
                 check(send(clientA,gateA.port(),signed("BANK-A",a))==1,"worker freed after the absolute deadline");
                 dripper.interrupt();
             }

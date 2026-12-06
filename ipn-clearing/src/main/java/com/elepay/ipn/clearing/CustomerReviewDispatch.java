@@ -1,5 +1,6 @@
 package com.elepay.ipn.clearing;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.SecurityEvents;
 import com.elepay.ipn.kernel.VerifiedInbox;
@@ -23,7 +24,7 @@ public final class CustomerReviewDispatch {
         try(var c=source.getConnection()){
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='3s'");s.execute("SET LOCAL statement_timeout='5s'");}
+                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
                 try(var p=c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,0))")){
                     p.setString(1,"customer-review:"+actor+":"+id);p.execute();
                 }

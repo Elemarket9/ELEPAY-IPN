@@ -17,7 +17,7 @@ import org.xml.sax.helpers.DefaultHandler;
 /** Strict validation against an explicitly supplied, trusted, self-contained XSD.
  * Does not load schemas from messages or the network. */
 public final class HardenedXml {
-    public static final int MAX_MESSAGE_BYTES=65536;
+    public static final int MAX_MESSAGE_BYTES=ProtocolLimits.MAX_MESSAGE_BYTES;
     private final Schema schema;
 
     public HardenedXml(byte[] trustedXsd) throws SAXException {

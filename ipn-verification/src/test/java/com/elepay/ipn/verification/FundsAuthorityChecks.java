@@ -40,9 +40,34 @@ public final class FundsAuthorityChecks {
         compromisedRuntimeCannotRedirectOrInflate();
         compromisedGatewayCannotMoveMoney();
         expiredInstructionIsDistinct();
+        operatingParametersAreData();
         unsignedTerminalDecisionDenied();
         check(ledger.reconcile(),"reconciliation after attacks");
         System.out.println("PASS: funds authority: runtime and gateway compromise each refused, signed transfers settle");
+    }
+
+    /** V038: database operating parameters are bounded data with a change history, and take effect at once. */
+    private void operatingParametersAreData()throws Exception{
+        expectSql("23514",()->execute(owner,"UPDATE ipn_settings SET value=5 WHERE key='debit_mandate_window_seconds'"));
+        expectSql("23514",()->execute(owner,"UPDATE ipn_settings SET max_value=100000 WHERE key='debit_mandate_window_seconds'"));
+        expectSql("23514",()->execute(owner,"DELETE FROM ipn_settings WHERE key='authority_batch_size'"));
+        expectSql("42501",()->execute(runtime,"UPDATE ipn_settings SET value=900 WHERE key='debit_mandate_window_seconds'"));
+        long before=decimal("SELECT count(*) FROM ipn_settings_history").longValue();
+        UUID id=UUID.randomUUID();
+        check(signer.authorize(A,B,id,"1.50"),"signed A->B 1.50");
+        UUID source=mandateFor(A,id);
+        try(var c=owner.getConnection();var st=c.createStatement()){
+            st.execute("ALTER TABLE debit_mandates DISABLE TRIGGER debit_mandates_immutable");
+            try(var p=c.prepareStatement("UPDATE debit_mandates SET created_at=created_at-interval '30 seconds' WHERE participant=? AND request_id=?")){
+                p.setString(1,A);p.setObject(2,source);p.executeUpdate();
+            }finally{st.execute("ALTER TABLE debit_mandates ENABLE TRIGGER debit_mandates_immutable");}
+        }
+        execute(owner,"UPDATE ipn_settings SET value=10 WHERE key='debit_mandate_window_seconds'");
+        try{expectCode("instruction_expired",()->ledger.reserve(A,B,id,"1.50"));}
+        finally{execute(owner,"UPDATE ipn_settings SET value=120 WHERE key='debit_mandate_window_seconds'");}
+        ledger.reserve(A,B,id,"1.50");   // the same 30-second-old instruction is valid again under 120 s
+        check(decimal("SELECT count(*) FROM ipn_settings_history").longValue()==before+2,"both changes recorded");
+        System.out.println("PASS: operating parameters are bounded, owner-only, audited and take effect without a migration");
     }
 
     /** V036: a stale signed instruction is still refused, but as instruction_expired, not as unauthorized. */

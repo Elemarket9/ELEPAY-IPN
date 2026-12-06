@@ -1,5 +1,7 @@
 package com.elepay.ipn.gateway;
 
+import com.elepay.ipn.kernel.ProtocolLimits;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.HybridVerifier;
 
@@ -86,21 +88,21 @@ public final class ParticipantIngress implements AutoCloseable {
         used++;return true;
     }
     private synchronized void failed(){
-        if(++failures>=3){circuitUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);failures=0;}
+        if(++failures>=Settings.get(Settings.Key.CIRCUIT_FAILURES)){circuitUntil=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(Settings.get(Settings.Key.CIRCUIT_OPEN_MS));failures=0;}
     }
     private synchronized void succeeded(){failures=0;}
 
     /** Whole-connection deadline. setSoTimeout bounds each read only, so a client trickling one byte at a time
      * could otherwise hold a worker indefinitely. */
-    public static final long CONNECTION_DEADLINE_MS=5000;
+    public static long connectionDeadlineMs(){return Settings.get(Settings.Key.INGRESS_CONNECTION_DEADLINE_MS);}
     private static final java.util.concurrent.ScheduledExecutorService DEADLINES=
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("ipn-ingress-deadline").factory());
 
     private void serve(SSLSocket socket){
         var deadline=DEADLINES.schedule(()->{try{socket.close();}catch(IOException ignored){/* closed */}},
-            CONNECTION_DEADLINE_MS,TimeUnit.MILLISECONDS);
+            connectionDeadlineMs(),TimeUnit.MILLISECONDS);
         try(socket){
-            socket.setSoTimeout(3000);
+            socket.setSoTimeout(Settings.getInt(Settings.Key.INGRESS_READ_TIMEOUT_MS));
             socket.startHandshake();
             var peer=(X509Certificate)socket.getSession().getPeerCertificates()[0];
             peer.checkValidity();
@@ -111,8 +113,8 @@ public final class ParticipantIngress implements AutoCloseable {
             String actor=boundedText(in,32),key=boundedText(in,64),op=boundedText(in,64);
             UUID request=new UUID(in.readLong(),in.readLong());
             Instant time=Instant.ofEpochSecond(in.readLong(),in.readInt());
-            byte[] body=boundedBytes(in,1,65536);
-            byte[] pq=boundedBytes(in,3309,3309),ec=boundedBytes(in,8,72);
+            byte[] body=boundedBytes(in,1,ProtocolLimits.MAX_MESSAGE_BYTES);
+            byte[] pq=boundedBytes(in,ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES,ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES),ec=boundedBytes(in,ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES,ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES);
             var msg=new HybridVerifier.Message(actor,key,op,request,time,body);
             boolean accepted=authenticator.authenticate(participant,peer,msg,pq,ec);
             succeeded();

@@ -1,0 +1,23 @@
+package com.elepay.ipn.kernel;
+
+import java.time.Duration;
+
+/**
+ * Fixed limits of the participant wire contract. These are deliberately not configurable: banks build their
+ * clients against them, so changing one is a coordinated protocol change (new profile version, bank notice,
+ * certification), not an operations setting. Every use in the code refers to these names.
+ */
+public final class ProtocolLimits {
+    private ProtocolLimits() {}
+
+    /** Largest signed message body, and largest ISO 20022 document, in bytes. */
+    public static final int MAX_MESSAGE_BYTES = 65536;
+    /** Largest body of a non-ISO participant command (status, events, directory, review…), in bytes. */
+    public static final int MAX_COMMAND_BYTES = 1024;
+    /** Largest clock difference accepted between a signer's timestamp and the verifier's clock. */
+    public static final Duration MAX_SIGNATURE_SKEW = Duration.ofSeconds(30);
+    /** ML-DSA-65 signature length in bytes (FIPS 204). */
+    public static final int ML_DSA_65_SIGNATURE_BYTES = 3309;
+    /** DER ECDSA P-256 signature length bounds in bytes. */
+    public static final int ECDSA_MIN_SIGNATURE_BYTES = 8, ECDSA_MAX_SIGNATURE_BYTES = 72;
+}

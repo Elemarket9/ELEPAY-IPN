@@ -1,0 +1,46 @@
+package com.elepay.ipn.verification;
+
+import com.elepay.ipn.kernel.Settings;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/**
+ * Keeps operational values out of the code (no database needed):
+ * docs/CONFIGURATION.md matches the Settings registry; defaults are valid; bad values are refused; and no
+ * new hard-coded timeout, pool size or sleep appears in main sources.
+ */
+public final class ConfigurationChecks {
+    private static final Pattern[] FORBIDDEN={
+        Pattern.compile("lock_timeout='\\d"),Pattern.compile("statement_timeout='\\d"),
+        Pattern.compile("pooled\\([^)]*,\\s*\\d+\\s*\\)"),Pattern.compile("Thread\\.sleep\\(\\s*\\d"),
+        Pattern.compile("setSoTimeout\\(\\s*\\d"),Pattern.compile("set(Connect|Socket)Timeout\\(\\s*\\d"),
+        Pattern.compile("markOverdue\\(\\s*\\d")};
+
+    public static void main(String[] args)throws Exception{
+        Path root=Path.of(args.length>0?args[0]:".");
+        String doc=Files.readString(root.resolve("docs/CONFIGURATION.md"));
+        check(doc.contains(Settings.markdown()),"docs/CONFIGURATION.md is out of date: paste the output of Settings.markdown() into it");
+        Settings.load(name->null);
+        try{Settings.load(Map.of("IPN_DB_LOCK_TIMEOUT_MS","0")::get);throw new AssertionError("out-of-range value accepted");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("IPN_DB_LOCK_TIMEOUT_MS"),"error names the setting");}
+        try{Settings.load(Map.of("IPN_GATEWAY_WORKERS","four")::get);throw new AssertionError("non-numeric value accepted");}
+        catch(IllegalStateException expected){/* refused */}
+        check(Settings.load(Map.of("IPN_GATEWAY_WORKERS","8")::get).get(Settings.Key.GATEWAY_WORKERS)==8,"override applies");
+        for(String key:new String[]{"payee_response_deadline_seconds","debit_mandate_window_seconds","dispatch_lease_seconds","authority_batch_size"})
+            check(doc.contains("`"+key+"`"),"database setting "+key+" missing from docs/CONFIGURATION.md");
+        StringBuilder found=new StringBuilder();
+        try(Stream<Path> files=Files.walk(root)){
+            for(Path f:(Iterable<Path>)files.filter(p->p.toString().endsWith(".java")&&p.toString().contains("/src/main/"))::iterator){
+                var lines=Files.readAllLines(f);
+                for(int i=0;i<lines.size();i++)for(var p:FORBIDDEN)if(p.matcher(lines.get(i)).find())
+                    found.append("\n  ").append(root.relativize(f)).append(':').append(i+1).append("  ").append(lines.get(i).strip());
+            }
+        }
+        check(found.isEmpty(),"hard-coded operational values; add them to Settings instead:"+found);
+        System.out.println("PASS: settings documented, validated and overridable; no hard-coded timeouts, pool sizes or sleeps in main sources");
+    }
+    private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
+}

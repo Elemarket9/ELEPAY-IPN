@@ -22,8 +22,8 @@ public final class HybridVerifier {
     private static final Pattern ACTOR = ParticipantProtocol.ID;
     private static final Pattern KEY_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final Pattern OPERATION = Pattern.compile("[a-z0-9.]{1,64}");
-    private static final int MAX_BODY = 65536;
-    private static final Duration MAX_SKEW = Duration.ofSeconds(30);
+    private static final int MAX_BODY = ProtocolLimits.MAX_MESSAGE_BYTES;
+    private static final Duration MAX_SKEW = ProtocolLimits.MAX_SIGNATURE_SKEW;
     private final Clock clock;
     private final ECParameterSpec p256;
 
@@ -65,7 +65,7 @@ public final class HybridVerifier {
     /** Both signatures are mandatory. Reject errors; never negotiate a weaker algorithm.
      * Freshness is not replay prevention: the gateway must atomically consume request IDs. */
     public boolean verify(String authenticatedParticipant,Keys keys,Message message,byte[] pq,byte[] classical) {
-        if (authenticatedParticipant==null || keys==null || message==null || pq==null || pq.length!=3309 ||
+        if (authenticatedParticipant==null || keys==null || message==null || pq==null || pq.length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES ||
                 classical==null || classical.length<8 || classical.length>72) return false;
         Instant now=clock.instant();
         if (keys.revoked() || !authenticatedParticipant.equals(message.participant()) ||

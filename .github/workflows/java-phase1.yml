@@ -41,8 +41,10 @@ jobs:
         run: |
           mvn -B clean package
           echo "IPN_CP=ipn-verification/target/test-classes:$(cat ipn-verification/target/classpath.txt)" >> "$GITHUB_ENV"
-      - name: Verify module boundaries
-        run: java -cp "$IPN_CP" com.elepay.ipn.verification.ArchitectureChecks .
+      - name: Verify module boundaries and configuration
+        run: |
+          java -cp "$IPN_CP" com.elepay.ipn.verification.ArchitectureChecks .
+          java -cp "$IPN_CP" com.elepay.ipn.verification.ConfigurationChecks .
       - name: Verify hybrid signatures and XML rejection
         run: java -cp "$IPN_CP" com.elepay.ipn.verification.SecurityChecks
       - name: Verify migrations, settlement and event delivery

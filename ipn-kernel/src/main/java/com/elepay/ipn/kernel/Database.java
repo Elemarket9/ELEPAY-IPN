@@ -33,8 +33,8 @@ public final class Database {
         db.setUser(required(prefix+"_USER"));
         var password = System.getenv(prefix+"_PASSWORD");
         if (password != null) db.setPassword(password);
-        db.setConnectTimeout(5);
-        db.setSocketTimeout(10);
+        db.setConnectTimeout(Settings.getInt(Settings.Key.DB_CONNECT_TIMEOUT_SECONDS));
+        db.setSocketTimeout(Settings.getInt(Settings.Key.DB_SOCKET_TIMEOUT_SECONDS));
         return db;
     }
 

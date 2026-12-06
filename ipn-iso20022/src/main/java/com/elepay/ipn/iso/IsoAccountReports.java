@@ -1,5 +1,6 @@
 package com.elepay.ipn.iso;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 
@@ -62,7 +63,7 @@ public final class IsoAccountReports {
         try(var c=source.getConnection()){
             c.setReadOnly(true);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL statement_timeout='5s'");}
+                try(var s=c.createStatement()){s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
                 Position p=one(c,"""
                     SELECT p.opening,p.available,p.reserved,p.opened_at,
                            coalesce(k.last_sequence,0) AS head,clock_timestamp() AS snapshot_time

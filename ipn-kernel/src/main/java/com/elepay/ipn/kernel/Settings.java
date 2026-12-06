@@ -1,0 +1,108 @@
+package com.elepay.ipn.kernel;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.function.Function;
+
+/**
+ * Every operational setting of the Java processes, in one place. Each has a default, hard bounds and a
+ * description, and can be overridden with an environment variable (the name shown in {@link #env()}).
+ * Invalid values fail at startup, not at first use. docs/CONFIGURATION.md is generated from this table by
+ * {@link #markdown()} and a check keeps the two identical.
+ *
+ * Add new tunable values here instead of writing literals in the code. Database operating parameters live
+ * in the ipn_settings table (V038); fixed wire-contract limits live in {@link ProtocolLimits}.
+ */
+public final class Settings {
+    private Settings() {}
+
+    public enum Key {
+        DB_CONNECT_TIMEOUT_SECONDS(5, 1, 60, "Seconds to wait when opening a database connection."),
+        DB_SOCKET_TIMEOUT_SECONDS(10, 1, 300, "Seconds a database read may block before the connection is dropped."),
+        DB_LOCK_TIMEOUT_MS(3000, 100, 60000, "Milliseconds a transaction waits for a row or advisory lock before failing (SET LOCAL lock_timeout)."),
+        DB_STATEMENT_TIMEOUT_MS(5000, 100, 60000, "Milliseconds a single statement may run (SET LOCAL statement_timeout)."),
+        MONITOR_LOCK_TIMEOUT_MS(2000, 100, 60000, "Lock timeout for the security monitor and risk worker, kept shorter so telemetry never queues behind payments."),
+        RECOVERY_STATEMENT_TIMEOUT_MS(120000, 1000, 3600000, "Statement timeout for the recovery checkpoint, which reads whole tables."),
+        POOL_CLEARING(16, 1, 64, "Connection pool size of the clearing runtime."),
+        POOL_AUTHORITY(4, 1, 8, "Connection pool size of the independent authority. Must not exceed its login connection limit (1 to 8)."),
+        POOL_FINALITY(2, 1, 8, "Connection pool size of the finality service. Must not exceed its login connection limit."),
+        POOL_SECURITY_MONITOR(2, 1, 8, "Connection pool size of the security monitor. Must not exceed its login connection limit."),
+        POOL_RISK(2, 1, 8, "Connection pool size of the financial risk worker. Must not exceed its login connection limit."),
+        GATEWAY_WORKERS(4, 1, 32, "Worker threads per participant gateway; also its connection pool size. The bank's gateway login limit must be at least this."),
+        GATEWAY_QUEUE(32, 1, 256, "Requests a participant gateway queues while all workers are busy; beyond this it refuses."),
+        GATEWAY_REQUESTS_PER_SECOND(200, 1, 10000, "Requests per second a participant gateway accepts before answering 429."),
+        CIRCUIT_FAILURES(3, 1, 100, "Consecutive database failures that open a gateway's or ingress listener's circuit breaker."),
+        CIRCUIT_OPEN_MS(5000, 100, 600000, "Milliseconds an open circuit breaker refuses work before trying again."),
+        INGRESS_READ_TIMEOUT_MS(3000, 100, 60000, "Milliseconds the development ingress listener waits for each read."),
+        INGRESS_CONNECTION_DEADLINE_MS(5000, 500, 60000, "Milliseconds the development ingress listener allows for a whole connection."),
+        AUTHORITY_POLL_MS(250, 10, 60000, "Milliseconds the independent authority sleeps between polls when idle."),
+        OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per run of the operator overdue sweep.");
+
+        private final long defaultValue, min, max;
+        private final String description;
+        Key(long defaultValue, long min, long max, String description) {
+            this.defaultValue = defaultValue; this.min = min; this.max = max; this.description = description;
+        }
+        public String env() { return "IPN_" + name(); }
+        public long defaultValue() { return defaultValue; }
+        public long min() { return min; }
+        public long max() { return max; }
+        public String description() { return description; }
+    }
+
+    private static volatile Map<Key,Long> values;
+
+    /** Value of a setting: its environment override if set, else its default. */
+    public static long get(Key key) { return loaded().get(key); }
+    public static int getInt(Key key) { return Math.toIntExact(get(key)); }
+
+    /** Validates every setting now. Call at process start so a bad value stops the process immediately. */
+    public static void validate() { loaded(); }
+
+    /** Applies the standard transaction timeouts to the current transaction. */
+    public static void applyTransactionTimeouts(Connection c) throws SQLException {
+        applyTransactionTimeouts(c, Key.DB_LOCK_TIMEOUT_MS, Key.DB_STATEMENT_TIMEOUT_MS);
+    }
+    public static void applyTransactionTimeouts(Connection c, Key lock, Key statement) throws SQLException {
+        try (var s = c.createStatement()) {
+            s.execute("SET LOCAL lock_timeout='" + get(lock) + "ms'");
+            s.execute("SET LOCAL statement_timeout='" + get(statement) + "ms'");
+        }
+    }
+
+    /** Parses and validates settings from the given environment. Public for tests. */
+    public static Map<Key,Long> load(Function<String,String> environment) {
+        var result = new EnumMap<Key,Long>(Key.class);
+        var errors = new StringBuilder();
+        for (var key : Key.values()) {
+            String raw = environment.apply(key.env());
+            long value = key.defaultValue;
+            if (raw != null && !raw.isBlank()) {
+                try { value = Long.parseLong(raw.trim()); }
+                catch (NumberFormatException e) { errors.append("\n  ").append(key.env()).append("='").append(raw).append("' is not a whole number"); continue; }
+            }
+            if (value < key.min || value > key.max)
+                errors.append("\n  ").append(key.env()).append('=').append(value).append(" is outside ").append(key.min).append("..").append(key.max);
+            result.put(key, value);
+        }
+        if (!errors.isEmpty()) throw new IllegalStateException("Invalid IPN settings:" + errors);
+        return result;
+    }
+
+    private static Map<Key,Long> loaded() {
+        var v = values;
+        if (v == null) synchronized (Settings.class) { if ((v = values) == null) values = v = load(System::getenv); }
+        return v;
+    }
+
+    /** The configuration reference table in docs/CONFIGURATION.md. */
+    public static String markdown() {
+        var b = new StringBuilder("| Environment variable | Default | Allowed | Meaning |\n| --- | --- | --- | --- |\n");
+        for (var k : Key.values())
+            b.append("| `").append(k.env()).append("` | ").append(k.defaultValue).append(" | ").append(k.min).append("–").append(k.max)
+             .append(" | ").append(k.description).append(" |\n");
+        return b.toString();
+    }
+}

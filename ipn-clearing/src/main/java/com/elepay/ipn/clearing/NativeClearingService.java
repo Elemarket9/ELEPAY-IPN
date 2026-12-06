@@ -1,5 +1,6 @@
 package com.elepay.ipn.clearing;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.kernel.ParticipantProtocol;
@@ -15,7 +16,7 @@ public final class NativeClearingService {
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         if(args.length!=1)throw new IllegalArgumentException("Usage: NativeClearingService PARTICIPANT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
-        var db=Database.pooled("IPN_DB","clearing",16);RuntimeIsolation.check(db);
+        var db=Database.pooled("IPN_DB","clearing",Settings.getInt(Settings.Key.POOL_CLEARING));RuntimeIsolation.check(db);
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
         var reviews=new CustomerReviewDispatch(db);

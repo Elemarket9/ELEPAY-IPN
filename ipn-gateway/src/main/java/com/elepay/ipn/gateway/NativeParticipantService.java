@@ -1,5 +1,6 @@
 package com.elepay.ipn.gateway;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.kernel.NativeResponseSigner;
 import com.elepay.ipn.kernel.ParticipantProtocol;
@@ -17,18 +18,17 @@ import javax.net.ssl.TrustManagerFactory;
 
 /** One isolated development participant listener. No clearing credentials or worker in this process. */
 public final class NativeParticipantService {
-    private static final int WORKERS=4;
     private NativeParticipantService(){}
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
-        var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,WORKERS);GatewayIsolation.check(db,actor,WORKERS);
+        var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS));GatewayIsolation.check(db,actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS));
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db),signer(db,actor),port,WORKERS,32)){
+                new NativeParticipantApi(db),signer(db,actor),port,Settings.getInt(Settings.Key.GATEWAY_WORKERS),Settings.getInt(Settings.Key.GATEWAY_QUEUE))){
             System.out.println("Native isolated gateway "+actor+" listening on loopback port "+gate.port());
             stop.await();
         }

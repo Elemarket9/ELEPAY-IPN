@@ -20,7 +20,7 @@ public final class ParticipantProtocol {
     }
     public static void validateBody(String op,byte[] body){
         if(NATIVE.contains(op))return;
-        if(body.length>1024)throw new IllegalArgumentException("body");
+        if(body.length>ProtocolLimits.MAX_COMMAND_BYTES)throw new IllegalArgumentException("body");
         for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
         String value=new String(body,StandardCharsets.US_ASCII);
         switch(op){

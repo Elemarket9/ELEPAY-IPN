@@ -1,5 +1,6 @@
 package com.elepay.ipn.monitoring;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.Database;
 
 import java.sql.SQLException;
@@ -15,7 +16,7 @@ public final class FinancialRiskService {
     private FinancialRiskService(){}
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
-        var db=Database.pooled("IPN_RISK_DB","risk",2);
+        var db=Database.pooled("IPN_RISK_DB","risk",Settings.getInt(Settings.Key.POOL_RISK));
         checkReady(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
@@ -71,7 +72,7 @@ public final class FinancialRiskService {
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='2s'");s.execute("SET LOCAL statement_timeout='5s'");}
+                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.MONITOR_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
                 try(var p=c.prepareStatement("SELECT risk_evaluate(?)")){
                     p.setString(1,actor);try(var r=p.executeQuery()){r.next();int score=r.getInt(1);c.commit();return score;}
                 }

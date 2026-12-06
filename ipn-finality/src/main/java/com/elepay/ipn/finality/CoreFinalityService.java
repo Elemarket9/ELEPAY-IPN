@@ -1,5 +1,6 @@
 package com.elepay.ipn.finality;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.kernel.ResponseSigningBackend;
 import com.elepay.ipn.kernel.SecretFiles;
@@ -14,7 +15,7 @@ public final class CoreFinalityService {
     private CoreFinalityService(){}
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only; no arguments");
-        var db=Database.pooled("IPN_FINALITY_DB","finality",2);
+        var db=Database.pooled("IPN_FINALITY_DB","finality",Settings.getInt(Settings.Key.POOL_FINALITY));
         String kid=required("IPN_FINALITY_KEY_ID");
         var backend=switch(required("IPN_FINALITY_BACKEND")){
             case "development-file" -> ResponseSigningBackend.software(

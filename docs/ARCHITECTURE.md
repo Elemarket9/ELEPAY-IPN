@@ -42,7 +42,8 @@ graph TD
 2. **Only `ipn-clearing` and `ipn-operations` depend on `ipn-ledger`.** New money paths go through `JdbcClearingStore` and the V034+ database functions.
 3. **The kernel depends on nothing in the project.** Keep it small: a type belongs there only when two or more modules that may not depend on each other both need it.
 4. **No cycles.** Maven refuses them.
-5. **Changing a boundary is a reviewed change.** Edit the module's build file, the table in `ArchitectureChecks`, and this document in the same pull request.
+5. **No hard-coded operational values.** Tunables go in `Settings` or `ipn_settings`; wire limits in `ProtocolLimits`. See [Configuration](CONFIGURATION.md).
+6. **Changing a boundary is a reviewed change.** Edit the module's build file, the table in `ArchitectureChecks`, and this document in the same pull request.
 
 ## Database ownership
 
