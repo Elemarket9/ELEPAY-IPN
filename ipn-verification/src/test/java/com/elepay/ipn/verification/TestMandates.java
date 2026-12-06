@@ -53,6 +53,9 @@ final class TestMandates {
     }
 
     private IndependentAuthority authority;
+    private com.elepay.ipn.proof.TrustAnchor identityAnchor;
+    /** Scheme authority keys the test authority uses to check identity providers' Ghana Card results. */
+    synchronized void identityAnchor(com.elepay.ipn.proof.TrustAnchor anchor){identityAnchor=anchor;authority=null;}
     private synchronized IndependentAuthority authority()throws Exception{
         if(authority==null){
             try(var c=admin.getConnection();var s=c.createStatement()){
@@ -64,7 +67,7 @@ final class TestMandates {
             }
             var db=new PGSimpleDataSource();db.setURL(admin.getURL());db.setUser("test_independent_authority");
             db.setPassword("disposable-authority-password");db.setConnectTimeout(5);db.setSocketTimeout(10);
-            authority=new IndependentAuthority(db,new IsoProfile(),true);authority.checkReady();
+            authority=new IndependentAuthority(db,new IsoProfile(),true,identityAnchor);authority.checkReady();
         }
         return authority;
     }

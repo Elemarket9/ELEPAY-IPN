@@ -12,7 +12,7 @@ Exact GHS prefunding, reserve, settle, reject, late inquiry, participant event s
 - Participant gateway: promote development mTLS ingress to approved HTTP/JWS profile, operation-specific status policies, durable inbox dispatch/recovery, distributed quotas, absolute deadlines and independent resource pools; measure isolation.
 - Cryptography: integrate internal hybrid verifier with approved JWS profile, remaining dual-control provisioning, physical HSM validation, outbound authentication and independent test vectors.
 - Fraud: velocity, graph and risk-mark rules, fail-safe controls and distributed state; independently validated ML.
-- Alias directory and Ghana Card: claim-only identity payments, biometric attestations, ownership controls and privacy tests. No Direct-to-ID routing.
+- Alias directory and Ghana Card: provider-signed branch biometric matches and holder-change holds are built (V045); remaining: real NIA/IVSP adapter, provider onboarding, joint-account holder registration and privacy review. No Direct-to-ID routing.
 - ISO 20022: development credit/status/inquiry/return and camt.056 case intake implemented; camt.029 resolution and linked return evidence implemented; camt.052/053 sequence-window account reports implemented; remaining case delivery, reopen and partial case resolution, calendar close and durable statement delivery, external BAH transport/signing, Request to Pay delivery and customer consent integration, bank-approved wire profiles; adversarial interoperability tests.
 - Infrastructure: durable delivery workers, multi-site failover, external audit anchors, realistic throughput and fault-injection tests.
 

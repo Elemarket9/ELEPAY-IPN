@@ -21,8 +21,13 @@ public final class IndependentAuthority {
     private final DataSource db;
     private final IsoEnvelope envelope;
     private final boolean fixtureOperations;
+    /** Scheme authority keys used to check identity providers' signed Ghana Card results; null = cannot check. */
+    private final com.elepay.ipn.proof.TrustAnchor identityAnchor;
     public IndependentAuthority(DataSource db,IsoProfile profile){this(db,profile,false);}
-    public IndependentAuthority(DataSource db,IsoProfile profile,boolean fixtureOperations){this.db=db;this.envelope=new IsoEnvelope(profile);this.fixtureOperations=fixtureOperations;}
+    public IndependentAuthority(DataSource db,IsoProfile profile,boolean fixtureOperations){this(db,profile,fixtureOperations,null);}
+    public IndependentAuthority(DataSource db,IsoProfile profile,boolean fixtureOperations,com.elepay.ipn.proof.TrustAnchor identityAnchor){
+        this.db=db;this.envelope=new IsoEnvelope(profile);this.fixtureOperations=fixtureOperations;this.identityAnchor=identityAnchor;
+    }
     public void checkReady()throws SQLException{
         try(var c=db.getConnection();var s=c.createStatement();var r=s.executeQuery("""
             SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
@@ -64,6 +69,7 @@ public final class IndependentAuthority {
                             f.put("digest",IsoProfile.digest(m.body()));f.put("message",x.messageId());f.put("end",x.endToEnd());f.put("transaction",x.transactionId());
                             var ctx=x.customerContext();f.put("payer",x.debtorAccount());f.put("payee",x.creditorAccount());f.put("channel",ctx.channel());
                             f.put("added",str(ctx.payeeAdded()));f.put("verification",str(ctx.verificationRef()));f.put("verified",str(ctx.verifiedAt()));
+                            if("BRANCH".equals(ctx.channel()))identity(f,actor,x,ctx);
                         }else if(parsed instanceof IsoProfile.PaymentReturn x){
                             kind="DEBIT";f.put("receiver",x.receiver());f.put("amount",x.amount().toPlainString());f.put("digest",IsoProfile.digest(m.body()));
                             f.put("message",x.messageId());f.put("returnId",x.returnId());f.put("original",x.uetr().toString());
@@ -86,6 +92,29 @@ public final class IndependentAuthority {
             }catch(SQLException|RuntimeException|Error bad){try{c.rollback();}catch(SQLException rollback){bad.addSuppressed(rollback);}throw bad;}
         }
     }
+    /**
+     * Branch payments: the identity provider's signed result must verify against the scheme authority, be issued
+     * to this sending bank, match the supplement's reference, time and document, and be bound to exactly this
+     * payment. The outcome goes into the authorization terms; the database refuses anything but VERIFIED
+     * (branch_identity_attestation_required) and uses the subject for account-holder checks.
+     */
+    private void identity(Map<String,String> f,String actor,IsoProfile.Credit x,com.elepay.ipn.iso.CustomerPaymentControl.Context ctx){
+        String encoded=ctx.identityAttestation();
+        if(encoded==null){f.put("identity","ABSENT");return;}
+        if(identityAnchor==null){f.put("identity","UNCHECKED");return;}
+        String why;com.elepay.ipn.proof.IdentityVerification v=null;
+        try{
+            v=com.elepay.ipn.proof.IdentityVerification.decode(encoded);
+            why=v.verify(identityAnchor);
+            if(why==null&&!v.bank().equals(actor))why="issued to another bank";
+            if(why==null&&(!v.reference().equals(ctx.verificationRef())||!v.verifiedAt().equals(ctx.verifiedAt())||!v.document().equals(ctx.document())))
+                why="does not match the payment's verification reference, time or document";
+            if(why==null&&!v.challenge().equals(com.elepay.ipn.proof.IdentityVerification.challenge(actor,x.uetr(),x.amount(),x.receiver(),x.debtorAccount(),x.creditorAccount())))
+                why="was made for a different payment";
+        }catch(RuntimeException e){why="unreadable";}
+        if(why==null){f.put("identity","VERIFIED");f.put("identityProvider",v.provider());f.put("identitySubject",v.subject());}
+        else{f.put("identity","INVALID");f.put("identityError",why);}
+    }
     private static String str(Object v){return v==null?null:v.toString();}
     private static String json(Map<String,String> fields){
         var b=new StringBuilder("{");
@@ -100,7 +129,13 @@ public final class IndependentAuthority {
     }
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
-        var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));var service=new IndependentAuthority(db,new IsoProfile());service.checkReady();
+        var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));
+        // Optional: without the scheme authority's public keys, branch (Ghana Card) payments cannot be verified and are refused.
+        String anchorId=System.getenv("IPN_AUTHORITY_ANCHOR_KEY_ID");
+        var anchor=anchorId==null||anchorId.isBlank()?null:com.elepay.ipn.proof.TrustAnchor.load(anchorId,
+            java.nio.file.Path.of(System.getenv("IPN_AUTHORITY_ANCHOR_PQ")),java.nio.file.Path.of(System.getenv("IPN_AUTHORITY_ANCHOR_EC")));
+        if(anchor==null)System.err.println("Authority: no IPN_AUTHORITY_ANCHOR_KEY_ID; branch identity verifications cannot be checked and branch payments will be refused");
+        var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
         while(!Thread.currentThread().isInterrupted()){
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){

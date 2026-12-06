@@ -63,6 +63,18 @@ V032 supersedes the V031 alert-only limitation: owner may explicitly enable requ
 
 V033 supersedes optional multi-bank review: every fraud alert triggers mandatory sending-bank authorization. The receiving bank only sees ADVISORY and cannot approve. APPROVE body is UETR|APPROVE|unique-review-UUID|REGISTERED_CONTACT_CALLBACK (or IN_PERSON_NIA_BIOMETRIC or TRUSTED_DEVICE_CONFIRMATION)|canonical-UTC-Instant|original-payment-digest. Sender alert feed supplies paymentDigest. Confirmation must occur after the alert, within five minutes of core processing; callback uses independently maintained registered contact, trusted device confirmation uses previously enrolled device and explicit transaction details, in-person biometric uses authorized NIA verification. Bank must actually verify identity and exact amount/beneficiary independently of the compromised session. DENY retains three-field format. IPN verifies the bank's attestation, not the phone call or biometric operation itself. Existing pending legacy review decisions must be resolved before migration. No default opt-out.
 
+## Ghana Card branch payments (V045)
+A BRANCH pacs.008 adds one element to CustomerSecurity: `IdentityAttestation`, the identity provider's signed result (`IdentityVerification.encode()`, one line). The flow at the branch:
+
+1. Bank A builds the payment, then computes the challenge `IdentityVerification.challenge(sender, UETR, amount, receiver, debtor account, creditor account)`, with accounts as `LOCAL:<id>` or `IBAN:<iban>`.
+2. Bank A sends the challenge to its NIA-licensed identity verification provider (IVSP) with the customer's live biometric capture and card. The provider runs the NIA match.
+3. On a match the provider returns a signed `IdentityVerification`: reference, provider (`IVSP-...`), sending bank, document type, `MATCH`, time, the challenge, and `subject`, the provider's per-bank pseudonym of the card holder. It never contains the card number, photo or biometric.
+4. Bank A puts the reference, time, document type and the attestation in the supplement and signs the pacs.008 as usual.
+
+The independent authority verifies the provider's signature against the pinned scheme authority, checks the result was issued to this bank, matches the supplement and is bound to this exact payment, and records the verdict. The payment is refused with `branch_identity_verification_required` unless it is VERIFIED, fresh (`branch_verification_max_age_seconds`) and unused. Once an account has a verified holder (a settled branch payment), a branch payment from it by a different card holder raises `BRANCH_IDENTITY_HOLDER_CHANGE` in the sending bank's alert feed and is held for its mandatory review (V033); the receiving bank never sees that alert.
+
+Tooling: `ipn-app.jar identity-provider keygen | verify` is a development stand-in for the provider's adapter; the scheme authority attests its keys with `scheme-authority attest ... IVSP-<NAME> ...`; the authority process needs `IPN_AUTHORITY_ANCHOR_KEY_ID`, `IPN_AUTHORITY_ANCHOR_PQ`, `IPN_AUTHORITY_ANCHOR_EC`.
+
 ## Account name enquiry for customers (V040, V041)
 
 The flow behind "enter the receiver's account number, choose the receiving bank or wallet, see the name":
