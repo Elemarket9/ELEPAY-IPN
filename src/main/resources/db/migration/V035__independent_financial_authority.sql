@@ -46,14 +46,14 @@ BEGIN
  INSERT INTO public.financial_authorizations(participant,request_id,kind,terms) VALUES(actor,req,k,data) ON CONFLICT DO NOTHING;
 END $$;
 CREATE FUNCTION authority_ignore(actor text,req uuid) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  IF NOT public.authority_role_ok() THEN RAISE EXCEPTION 'independent authority required' USING ERRCODE='42501'; END IF;
  INSERT INTO public.financial_authorizations(participant,request_id,kind,terms)
  SELECT a.participant,a.request_id,'IGNORED',jsonb_build_object('operation',a.operation)
  FROM public.authenticated_requests a JOIN public.ingress_inbox i USING(participant,request_id)
  WHERE a.participant=actor AND a.request_id=req ON CONFLICT DO NOTHING;
-END $;
+END $$;
 REVOKE ALL ON FUNCTION authority_ignore(text,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION authority_ignore(text,uuid) TO ipn_authority;
 CREATE FUNCTION financial_assert_credential(actor text,req uuid) RETURNS void
