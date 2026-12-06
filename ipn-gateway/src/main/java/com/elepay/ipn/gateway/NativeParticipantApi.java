@@ -9,7 +9,6 @@ import java.util.Base64;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import javax.sql.DataSource;
 
 /** Shared participant API contract. Invoke only after transport authentication and durable replay claim. */

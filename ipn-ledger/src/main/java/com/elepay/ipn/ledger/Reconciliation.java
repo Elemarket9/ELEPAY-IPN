@@ -1,0 +1,126 @@
+package com.elepay.ipn.ledger;
+
+import com.elepay.ipn.kernel.JournalDigest;
+import java.math.BigDecimal;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.UUID;
+
+import static com.elepay.ipn.ledger.LedgerSql.one;
+
+/**
+ * Independent consistency audit over one snapshot: recomputes the journal hash chain from genesis, checks the
+ * chain head, then checks in one query that positions, holds, transfers, references, returns, mandates,
+ * event streams and daily usage all agree. Returns false on the first inconsistency.
+ */
+final class Reconciliation {
+    private Reconciliation(){}
+    record JournalRow(long sequence, UUID transfer, String debit, String credit,
+                              BigDecimal amount, byte[] previous, byte[] hash) {}
+    record Head(long sequence, byte[] hash) {}
+
+    static boolean check(Connection c) throws SQLException {
+            long seen = 0;
+            byte[] previous = new byte[32];
+            try (var statement = c.prepareStatement("SELECT * FROM journal ORDER BY seq")) {
+                statement.setFetchSize(512);
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        var row = new JournalRow(rows.getLong("seq"),rows.getObject("transfer",UUID.class),
+                            rows.getString("debit"),rows.getString("credit"),rows.getBigDecimal("amount"),
+                            rows.getBytes("prev_hash"),rows.getBytes("entry_hash"));
+                        seen++;
+                        byte[] computed = JournalDigest.hash(previous,seen,row.transfer(),row.debit(),row.credit(),row.amount());
+                        if (row.sequence()!=seen || !MessageDigest.isEqual(row.previous(),previous)
+                                || !MessageDigest.isEqual(row.hash(),computed)) return false;
+                        previous = computed;
+                    }
+                }
+            }
+            Head head = one(c,"SELECT seq,hash FROM chain_head WHERE singleton",rs -> new Head(rs.getLong(1),rs.getBytes(2)));
+            if (head == null || head.sequence()!=seen || !MessageDigest.isEqual(head.hash(),previous)) return false;
+            return !Boolean.TRUE.equals(one(c, """
+                WITH legs AS (
+                   SELECT debit AS participant,-amount AS delta FROM journal UNION ALL SELECT credit,amount FROM journal
+                ), booked AS (SELECT participant,sum(delta) AS delta FROM legs GROUP BY participant),
+                   holds AS (SELECT sender,sum(amount) AS amount FROM transfers WHERE state IN ('AWAITING','PENDING_INQUIRY')
+                             GROUP BY sender),
+                   streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient),
+                   admissions AS (SELECT sender AS participant,admission_day AS business_day,sum(amount) AS admitted FROM transfers GROUP BY sender,admission_day)
+                SELECT EXISTS (
+                   SELECT 1 FROM positions p LEFT JOIN booked b USING(participant)
+                   LEFT JOIN holds h ON h.sender=p.participant
+                   WHERE p.available+p.reserved<>p.opening+coalesce(b.delta,0) OR p.reserved<>coalesce(h.amount,0)
+                ) OR EXISTS (
+                   SELECT 1 FROM transfers t LEFT JOIN journal j ON j.transfer=t.id
+                   WHERE (t.state='SETTLED_FINAL')<>(j.transfer IS NOT NULL)
+                   OR (j.transfer IS NOT NULL AND (t.amount<>j.amount OR t.sender<>j.debit OR t.receiver<>j.credit))
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_payment_returns r JOIN transfers o ON o.id=r.original_uetr
+                   JOIN transfers t ON t.id=r.reverse_transfer
+                   WHERE o.state<>'SETTLED_FINAL' OR t.sender<>o.receiver OR t.receiver<>o.sender
+                   OR EXISTS(SELECT 1 FROM iso_transfer_reference f WHERE f.uetr=t.id)
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_payment_returns r JOIN transfers o ON o.id=r.original_uetr
+                   JOIN transfers t ON t.id=r.reverse_transfer WHERE t.state<>'REJECTED'
+                   GROUP BY o.id,o.amount HAVING sum(t.amount)>o.amount
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_recall_cases c JOIN transfers t ON t.id=c.original_uetr
+                   WHERE c.requester<>t.sender OR c.recipient<>t.receiver
+                   OR (c.original_state='SETTLED_FINAL' AND t.state<>'SETTLED_FINAL')
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_recall_return_links l JOIN iso_payment_returns r ON r.reverse_transfer=l.reverse_transfer
+                   JOIN iso_recall_cases c ON c.original_uetr=l.original_uetr JOIN transfers t ON t.id=l.reverse_transfer
+                   WHERE r.original_uetr<>l.original_uetr OR r.reason<>'FOCR' OR t.sender<>c.recipient OR t.receiver<>c.requester
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_recall_resolutions r JOIN iso_recall_cases c ON c.original_uetr=r.original_uetr
+                   JOIN transfers t ON t.id=r.original_uetr
+                   WHERE r.responder<>c.recipient OR (r.outcome='CNCL' AND t.state<>'REJECTED'
+                    AND (t.state<>'SETTLED_FINAL' OR t.amount<>(SELECT coalesce(sum(v.amount),0)
+                    FROM iso_recall_return_links l JOIN transfers v ON v.id=l.reverse_transfer
+                    WHERE l.original_uetr=t.id AND v.state='SETTLED_FINAL')))
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_rtp_requests r JOIN transfers t ON t.id=r.uetr
+                   LEFT JOIN iso_rtp_payment_links l ON l.uetr=r.uetr
+                   LEFT JOIN iso_rtp_decisions d ON d.uetr=r.uetr
+                   LEFT JOIN iso_transfer_reference f ON f.uetr=t.id
+                   WHERE l.uetr IS NULL OR d.outcome IS DISTINCT FROM 'ACCP' OR d.payer<>r.payer
+                     OR t.sender<>r.payer OR t.receiver<>r.creditor OR t.amount<>r.amount
+                     OR l.party_digest<>r.party_digest OR f.end_to_end_id IS DISTINCT FROM r.end_to_end_id
+                     OR t.created_at<r.execution_at OR t.created_at>=r.expires_at
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_rtp_decisions d JOIN iso_rtp_requests r USING(uetr)
+                   WHERE d.payer<>r.payer OR d.decided_at>=r.expires_at
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_transfer_reference f JOIN transfers t ON t.id=f.uetr
+                   WHERE f.sender<>t.sender
+                   OR resolve_transaction_identity(f.sender,'ISO20022_UETR','*',f.uetr::text) IS DISTINCT FROM f.uetr
+                   OR resolve_transaction_identity(f.sender,'ISO20022_MSGID',f.sender,f.original_message_id) IS DISTINCT FROM f.uetr
+                   OR resolve_transaction_identity(f.sender,'ISO20022_TXID',f.sender,f.transaction_id) IS DISTINCT FROM f.uetr
+                ) OR EXISTS (
+                   SELECT 1 FROM iso_payment_returns r JOIN transfers t ON t.id=r.reverse_transfer
+                   WHERE resolve_transaction_identity(t.sender,'ISO20022_RTRID',t.sender,r.return_id) IS DISTINCT FROM t.id
+                ) OR EXISTS (
+                   SELECT 1 FROM transfers t LEFT JOIN debit_mandates m
+                     ON m.participant=t.sender AND m.request_id=t.source_request
+                   WHERE m.participant IS NULL OR m.receiver<>t.receiver OR m.amount<>t.amount
+                     OR (m.transfer_id IS NOT NULL AND m.transfer_id<>t.id)
+                ) OR EXISTS (
+                   SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
+                   WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
+                ) OR EXISTS (
+                   SELECT 1 FROM participant_daily_usage u FULL JOIN admissions a USING(participant,business_day)
+                   WHERE u.admitted IS DISTINCT FROM a.admitted
+                ) OR EXISTS (
+                   SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM participant_event e WHERE e.transfer=t.id AND e.recipient=p.party
+                     AND e.kind=CASE t.state WHEN 'AWAITING' THEN 'TRANSFER_RESERVED'
+                       WHEN 'PENDING_INQUIRY' THEN 'INQUIRY_REQUIRED'
+                       WHEN 'SETTLED_FINAL' THEN 'TRANSFER_SETTLED' WHEN 'REJECTED' THEN 'TRANSFER_REJECTED' END
+                   )
+                )
+                """,rs -> rs.getBoolean(1)));
+    }
+}
