@@ -47,36 +47,45 @@ public final class IsoClearingProcessor {
                 catch(ClearingException e){ /* malformed requests never reach the ledger */
                     answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();return answer;
                 }
-                String hash=IsoProfile.digest(inbox.body());
-                lock(c,"message:"+actor+":"+message.messageId());
-                Receipt receipt=one(c,"SELECT operation,body_hash,uetr,status,error_code FROM iso_message_receipts WHERE participant=? AND message_id=?",
-                    r->new Receipt(r.getString("operation"),r.getString("body_hash"),result(r)),actor,message.messageId());
-                if(receipt!=null){
-                    answer=receipt.operation().equals(inbox.operation())&&receipt.hash().equals(hash)?
-                        receipt.result():new Result(null,null,"iso_message_id_conflict");
-                }else{
-                    if(message.uetr()!=null)lock(c,"uetr:"+message.uetr());
-                    else {
-                        var original=message instanceof IsoProfile.Status s?s.original():((IsoProfile.Inquiry)message).original();
-                        lock(c,"return:"+original.transactionId());
-                    }
-                    var savepoint=c.setSavepoint();
-                    try{
-                        answer=apply(c,actor,message,hash);
-                    }catch(ClearingException e){
-                        c.rollback(savepoint);
-                        answer=new Result(null,null,e.code());
-                    }
-                    c.releaseSavepoint(savepoint);
-                    update(c,"INSERT INTO iso_message_receipts(participant,message_id,operation,body_hash,uetr,status,error_code) VALUES(?,?,?,?,?,?,?)",
-                        actor,message.messageId(),inbox.operation(),hash,answer.uetr(),answer.status(),answer.error());
-                }
+                answer=handle(c,actor,inbox.operation(),message,inbox.body());
                 insertResult(c,actor,requestId,answer);
                 c.commit();return answer;
             }catch(SQLException|IOException|ParserConfigurationException|RuntimeException|Error e){
                 try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;
             }
         }
+    }
+
+
+    /** Receipt-bound processing inside the caller's transaction. Shared by the signed ISO 20022 inbox
+     * and the authenticated ISO 8583 translation bridge, so both protocols use one idempotency path. */
+    Result handle(Connection c,String actor,String operation,IsoProfile.Message message,byte[] body)throws SQLException{
+        Result answer;
+        String hash=IsoProfile.digest(body);
+        lock(c,"message:"+actor+":"+message.messageId());
+        Receipt receipt=one(c,"SELECT operation,body_hash,uetr,status,error_code FROM iso_message_receipts WHERE participant=? AND message_id=?",
+            r->new Receipt(r.getString("operation"),r.getString("body_hash"),result(r)),actor,message.messageId());
+        if(receipt!=null){
+            answer=receipt.operation().equals(operation)&&receipt.hash().equals(hash)?
+                receipt.result():new Result(null,null,"iso_message_id_conflict");
+        }else{
+            if(message.uetr()!=null)lock(c,"uetr:"+message.uetr());
+            else {
+                var original=message instanceof IsoProfile.Status s?s.original():((IsoProfile.Inquiry)message).original();
+                lock(c,"return:"+original.transactionId());
+            }
+            var savepoint=c.setSavepoint();
+            try{
+                answer=apply(c,actor,message,hash);
+            }catch(ClearingException e){
+                c.rollback(savepoint);
+                answer=new Result(null,null,e.code());
+            }
+            c.releaseSavepoint(savepoint);
+            update(c,"INSERT INTO iso_message_receipts(participant,message_id,operation,body_hash,uetr,status,error_code) VALUES(?,?,?,?,?,?,?)",
+                actor,message.messageId(),operation,hash,answer.uetr(),answer.status(),answer.error());
+        }
+        return answer;
     }
 
     private Result apply(Connection c,String actor,IsoProfile.Message message,String hash)throws SQLException{
@@ -132,6 +141,9 @@ public final class IsoClearingProcessor {
             var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash);
             update(c,"INSERT INTO iso_transfer_reference(uetr,sender,original_message_id,end_to_end_id,transaction_id) VALUES(?,?,?,?,?)",
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
+            TransactionIdentity.claim(c,actor,credit.uetr(),java.util.List.of(TransactionIdentity.Key.uetr(credit.uetr()),
+                TransactionIdentity.Key.messageId(actor,credit.messageId()),TransactionIdentity.Key.transactionId(actor,credit.transactionId())));
+            TransactionIdentity.endToEnd(c,actor,credit.uetr(),credit.endToEnd());
             if(request!=null)update(c,"INSERT INTO iso_rtp_payment_links(uetr,transfer,party_digest) VALUES(?,?,?)",credit.uetr(),credit.uetr(),credit.partyDigest());
             return state(transfer);
         }
@@ -184,6 +196,7 @@ public final class IsoClearingProcessor {
             if(one(c,"SELECT original_uetr FROM iso_recall_cases WHERE original_uetr=?",
                     r->r.getObject(1,UUID.class),request.uetr())!=null)
                 throw new ClearingException("recall_case_exists");
+            TransactionIdentity.claim(c,actor,request.uetr(),java.util.List.of(TransactionIdentity.Key.cancellationId(actor,request.cancellationId())));
             String kind=payment.state()==JdbcClearingStore.State.SETTLED_FINAL?"RECALL":"CANCELLATION";
             update(c,"INSERT INTO iso_recall_cases(original_uetr,requester,recipient,assignment_id,cancellation_id,reason,kind,original_state,body_hash) VALUES(?,?,?,?,?,?,?,?,?)",
                     request.uetr(),actor,request.receiver(),request.messageId(),request.cancellationId(),request.reason(),kind,payment.state().name(),hash);
@@ -218,6 +231,7 @@ public final class IsoClearingProcessor {
             var reserved=ledger.reserve(actor,ret.receiver(),reverse,ret.amount().toPlainString(),hash);
             update(c,"INSERT INTO iso_payment_returns(reverse_transfer,original_uetr,return_id,message_id,reason) VALUES(?,?,?,?,?)",
                     reverse,ret.uetr(),ret.returnId(),ret.messageId(),ret.reason());
+            TransactionIdentity.claim(c,actor,reverse,java.util.List.of(TransactionIdentity.Key.returnId(actor,ret.returnId())));
             if(linked)update(c,"INSERT INTO iso_recall_return_links(reverse_transfer,original_uetr) VALUES(?,?)",reverse,ret.uetr());
             return state(reserved);
         }
