@@ -88,7 +88,10 @@ public final class IngressChecks {
     }
     private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b)throws Exception{
         var api=new NativeParticipantApi(runtime);
-        try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(runtime),api,0,2,8);
+        Signing outbound=signing();
+        var responseSigner=new NativeResponseSigner("switch-test",outbound.pq().getPrivate(),outbound.ec().getPrivate());
+        try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(runtime),api,responseSigner,0,2,8);
+            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(runtime),api,responseSigner,0,2,8);
             var client=java.net.http.HttpClient.newBuilder().sslContext(clientA).version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(java.time.Duration.ofSeconds(5)).build();
             var wrong=java.net.http.HttpClient.newBuilder().sslContext(clientB).version(java.net.http.HttpClient.Version.HTTP_1_1)
@@ -96,6 +99,7 @@ public final class IngressChecks {
             Signed submit=signed("BANK-A",a);
             var accepted=client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(accepted.statusCode()==202&&accepted.body().contains(submit.m().requestId().toString()),"HTTPS durable admission");
+            verifyReply(outbound,submit,accepted);
             check(client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS replay denied");
             Signed foreign=signed("BANK-B",b);
             check(wrong.send(http(gateway.port(),"/v1/messages",foreign),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS wrong participant");
@@ -104,8 +108,61 @@ public final class IngressChecks {
             check(client.send(http(gateway.port(),"/v1/messages",read),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"path operation binding");
             var directory=client.send(http(gateway.port(),"/v1/participants/resolve",read),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(directory.statusCode()==200&&directory.body().contains("\"available\":true"),"signed HTTPS directory");
+            verifyReply(outbound,read,directory);
+            var lookup=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567890");
+            var requested=client.send(http(gateway.port(),"/v1/cop/request",lookup),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(requested.statusCode()==202&&requested.body().contains("PENDING"),"routed payee lookup");
+            verifyReply(outbound,lookup,requested);
+            var pending=command("BANK-B",b,"ipn.cop.pending","0");
+            var inbox=wrong.send(http(gatewayB.port(),"/v1/cop/pending",pending),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(inbox.statusCode()==200&&inbox.body().contains("1234567890"),"receiver lookup queue");
+            verifyReply(outbound,pending,inbox);
+            UUID lookupId;
+            try(var c=owner.getConnection();var p=c.prepareStatement("SELECT lookup_id FROM native_cop_queries WHERE requester='BANK-A' AND request_id=?")){
+                p.setObject(1,lookup.m().requestId());try(var result=p.executeQuery()){result.next();lookupId=result.getObject(1,UUID.class);}
+            }
+            var wrongAnswer=command("BANK-A",a,"ipn.cop.answer",lookupId+"|NOT_FOUND|-");
+            check(client.send(http(gateway.port(),"/v1/cop/answer",wrongAnswer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"foreign lookup answer denied");
+            var answer=command("BANK-B",b,"ipn.cop.answer",lookupId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Synthetic Customer".getBytes(StandardCharsets.UTF_8)));
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",answer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==200,"payee answered by owning participant");
+            var checkStatus=command("BANK-A",a,"ipn.cop.status",lookup.m().requestId().toString());
+            var status=client.send(http(gateway.port(),"/v1/cop/status",checkStatus),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(status.statusCode()==200&&status.body().contains("Synthetic Customer"),"requester receives payee name");
+            verifyReply(outbound,checkStatus,status);
+            var foreignRead=command("BANK-B",b,"ipn.cop.status",lookup.m().requestId().toString());
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/status",foreignRead),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==404,"name not visible to foreign requester");
+            var conflict=command("BANK-B",b,"ipn.cop.answer",lookupId+"|NOT_FOUND|-");
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",conflict),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"immutable answer");
+            execute("INSERT INTO native_request_limits VALUES('BANK-A',200,1)");
+            try{
+                var denied=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567891");
+                // Seed the current minute so the test is deterministic across minute rollover.
+                execute("INSERT INTO native_request_budget VALUES('BANK-A','COP',floor(extract(epoch FROM clock_timestamp())/60)::bigint,1),('BANK-A','COP',floor(extract(epoch FROM clock_timestamp())/60)::bigint+1,1) ON CONFLICT DO NOTHING");
+                check(client.send(http(gateway.port(),"/v1/cop/request",denied),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==429,"database payee rate limit");
+                check(claimCount(denied.m().requestId())==0,"quota denial rolls back replay claim");
+            }finally{execute("DELETE FROM native_request_limits WHERE participant='BANK-A'");}
+            var liq=command("BANK-A",a,"ipn.liquidity","0");
+            var balances=client.send(http(gateway.port(),"/v1/liquidity",liq),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(balances.statusCode()==200&&balances.body().contains("reserved"),"own liquidity view");
+            verifyReply(outbound,liq,balances);
         }
         System.out.println("PASS: native HTTPS mTLS, signed admission, replay, path binding and directory");
+    }
+    private static Signed command(String actor,Signing keys,String operation,String body)throws Exception{
+        var m=new HybridVerifier.Message(actor,"tls-test",operation,UUID.randomUUID(),Instant.now(),body.getBytes(StandardCharsets.US_ASCII));
+        return new Signed(m,sign("ML-DSA-65",keys.pq(),m),sign("SHA256withECDSA",keys.ec(),m));
+    }
+    private static void verifyReply(Signing keys,Signed request,java.net.http.HttpResponse<String> reply)throws Exception{
+        var headers=reply.headers();var b64=java.util.Base64.getDecoder();
+        var proof=new NativeResponseSigner.Proof(headers.firstValue("X-IPN-Response-Key").orElseThrow(),
+            Instant.parse(headers.firstValue("X-IPN-Response-Time").orElseThrow()),
+            b64.decode(headers.firstValue("X-IPN-Response-PQ").orElseThrow()),
+            b64.decode(headers.firstValue("X-IPN-Response-EC").orElseThrow()));
+        var m=request.m();
+        byte[] input=NativeResponseSigner.input(m.participant(),m.requestId(),m.operation(),reply.statusCode(),proof.keyId(),proof.time(),reply.body().getBytes(StandardCharsets.UTF_8));
+        check(NativeResponseSigner.verify(keys.pq().getPublic(),keys.ec().getPublic(),input,proof),"dual signed reply");
+        input[input.length-1]^=1;
+        check(!NativeResponseSigner.verify(keys.pq().getPublic(),keys.ec().getPublic(),input,proof),"tampered reply rejected");
     }
     private static java.net.http.HttpRequest http(int port,String path,Signed s){
         var m=s.m();var b64=java.util.Base64.getEncoder();

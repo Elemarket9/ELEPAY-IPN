@@ -33,3 +33,5 @@ Development camt.052/053 reporting: participant-scoped booked/available balances
 ## Native interoperability increment
 
 A development-only shared HTTPS participant gateway, native ISO 20022 inbox dispatcher and receiver pull delivery are available without invoking ISO 8583 translation. See [native API](docs/NATIVE_PARTICIPANT_API.md). This is not a live or certified bank API. Translation remains optional and unchanged.
+
+V017 adds signed outbound development replies, routed confirmation of payee (destination participant resolves its own account), per-participant request quotas, configurable velocity controls and read-only liquidity indicators. See [native API contract](docs/NATIVE_PARTICIPANT_API.md). Live mode remains disabled.

@@ -37,6 +37,7 @@ public final class IsoChecks {
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
         allSchemasRejectMalformed();
         nativeNetwork(a,b);
+        nativeRisk(a,b);
         bahChecks(a,b);
         rtpChecks(a,b,c);
         iso8583Routing(a,b,c);
@@ -143,6 +144,23 @@ public final class IsoChecks {
         accountReports();
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void nativeRisk(Keys a,Keys b)throws Exception{
+        execute("INSERT INTO native_velocity_policy VALUES('BANK-A',1)");
+        try{
+            execute("INSERT INTO native_velocity_usage VALUES('BANK-A',floor(extract(epoch FROM clock_timestamp())/60)::bigint,1),('BANK-A',floor(extract(epoch FROM clock_timestamp())/60)::bigint+1,1)");
+            var p=payment();UUID request=admit(a,"pacs.008",p.at(),credit(p,"1.00"));
+            error(processor.process(A,request),"velocity_limit");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"velocity rejects before reservation");
+            check(ledger.reconcile(),"risk rejection has zero drift");
+        }finally{execute("DELETE FROM native_velocity_policy WHERE participant='BANK-A'");}
+        var p=payment();
+        expect(processor.process(A,admit(a,"pacs.008",p.at(),credit(p,"1.00"))),"PDNG");
+        expect(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"RJCT");
+        execute("INSERT INTO native_liquidity_threshold VALUES('BANK-A',100000)");
+        try{check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.liquidity","0").json().contains("\"lowLiquidity\":true"),"liquidity threshold");}
+        finally{execute("DELETE FROM native_liquidity_threshold WHERE participant='BANK-A'");}
+        System.out.println("PASS: velocity control atomic rollback and own liquidity threshold");
     }
     private void nativeNetwork(Keys a,Keys b)throws Exception{
         var dispatch=new NativeDispatch(runtime,profile);

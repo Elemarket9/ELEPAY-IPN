@@ -24,3 +24,5 @@ Keep live mode disabled. Use disposable test databases until a reviewed data mig
 ## Native-first sequencing
 
 Native common-protocol interoperability is the first path: HTTPS mTLS admission, signed read operations, restart-safe dispatch, participant routability and receiver-scoped pull delivery. See [native participant API](NATIVE_PARTICIPANT_API.md). Translation is optional and does not gate native operation. Remaining: account resolution, signed outbound responses, approved JWS/transport profile, durable case/RTP delivery, production resource isolation, settlement integration and certification.
+
+V017 extends native development interoperability with routed Confirmation of Payee, participant-specific database admission quotas, local circuit breaking, optional atomic velocity controls, own-position liquidity monitoring and dual-signed application responses. Remaining: certified signing profile/HSM, privacy lifecycle, alias ownership and portability, bank certification and actual settlement/RTGS adapter, supervised fraud model validation, distributed resource fencing, fault/load and multi-site proof.

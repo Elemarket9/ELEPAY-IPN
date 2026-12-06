@@ -22,3 +22,23 @@ Apply migrations, provision existing participant credentials, and use restricted
 
 ## Limits
 No production mode, bank approval, JWS, outbound application signatures or HSM proof. No account-name resolution, external settlement, delivered case/RTP flow, persistent client acknowledgement, external monitoring, dedicated per-bank database pool or measured isolation. JDK development HTTP listener has bounded workers but no proven absolute slow-client deadline or distributed quota. A caller must not treat the payload as an instruction after the payment is already final or rely on transport admission as confirmation. Independent financial, security and fault-injection review is required. Tests are integrated into existing disposable PostgreSQL and TLS verification programs; CI results must be checked before merge.
+
+## Payee confirmation, liquidity and response authentication (V017)
+
+The destination participant resolves its own accounts. IPN does not maintain a copy of bank account records. Use new transport UUIDs for each signed operation. The requester must persist the original request UUID. Account confirmation is informational, not proof of payment or permission to debit.
+
+| POST path | Signed operation | Body (ASCII) |
+|---|---|---|
+| /v1/cop/request | ipn.cop.request | destination participant ID, pipe, account identifier |
+| /v1/cop/pending | ipn.cop.pending | 0 |
+| /v1/cop/answer | ipn.cop.answer | lookup UUID, pipe, FOUND, pipe, base64 UTF-8 name; or UUID, pipe, NOT_FOUND, pipe, hyphen |
+| /v1/cop/status | ipn.cop.status | original request UUID |
+| /v1/liquidity | ipn.liquidity | 0 |
+
+The lookup and its replay claim are atomic. Only the destination participant sees the pending request, and only the requester can read the answer; the answer expires five minutes after creation. A conflicting answer is rejected, not overwritten. Pending polling returns at most twenty oldest unanswered requests. Account data is retained in the private development database and immutable inbox; production encryption, retention, minimisation, anti-enumeration rules and customer consent are release blockers.
+
+Every authenticated API result is signed with distinct outbound ML-DSA-65 and ECDSA keys. Response headers X-IPN-Response-Key, X-IPN-Response-Time, X-IPN-Response-PQ and X-IPN-Response-EC carry the proof. Verify both signatures against pre-provisioned trusted switch public keys using NativeResponseSigner.input, binding participant, request ID, operation, HTTP status, key ID, timestamp, exact body and development domain. Clients must validate freshness and correlate the outstanding request; unsigned errors are transport failures, never authoritative financial outcomes. The development service requires IPN_RESPONSE_PQ_PKCS8 and IPN_RESPONSE_EC_PKCS8 (protected DER private key files), and IPN_RESPONSE_KEY_ID. Use unique development keys, never participant signing keys; no physical HSM or certified JWS is claimed.
+
+Owner-provisioned native_request_limits overrides 200 accepted requests per second and 20 confirmation-of-payee requests per minute. Local per-listener request caps and circuit breaker complement atomic database quotas across processes. Counters use fixed windows, not a sliding window; quota limits are development defaults. Owner-provisioned native_velocity_policy optionally limits gross admitted transfers per minute, including returns, with atomic rollback on rejection. This is deterministic risk control, not a trained model. Owner-provisioned native_liquidity_threshold exposes own available/reserved GHS, pending count and oldest pending time. It is not an external settlement or funding instruction.
+
+No live settlement, account registry, bank contract, production-grade distributed isolation or model validation is implied.
