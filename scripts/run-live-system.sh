@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Live system check: starts the real ipn-app.jar roles as separate processes on a disposable local PostgreSQL,
+# then drives signed payments end to end over mTLS HTTPS. Run "mvn -B clean package" first.
+# Settings: IPN_LIVE_DB_PORT, IPN_LIVE_PORT_A, IPN_LIVE_PORT_B, IPN_LIVE_PAYMENTS, and any IPN_* process setting.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+: "${IPN_LIBS:=ipn-app/target/lib}" "${IPN_LIVE_DB_PORT:=55520}" "${IPN_LIVE_PORT_A:=9443}" "${IPN_LIVE_PORT_B:=9444}" "${IPN_LIVE_PAYMENTS:=3}"
+ws=$(mktemp -d); port=$IPN_LIVE_DB_PORT; d=$ws/live
+pids=()
+cleanup(){ for p in "${pids[@]}"; do kill $p 2>/dev/null; done; pg_ctl -D $ws/db -m immediate stop >/dev/null 2>&1; rm -rf "$ws"; }
+trap cleanup EXIT
+initdb -D $ws/db -A trust -U ipn_owner --no-locale -E UTF8 >/dev/null
+pg_ctl -D $ws/db -l $ws/pg.log -o "-h 127.0.0.1 -k '' -p $port" -w start >/dev/null
+export PGHOST=127.0.0.1 PGPORT=$port PGUSER=ipn_owner
+createdb elepay_ipn_e2e
+psql -qX -d elepay_ipn_e2e -c "CREATE ROLE ipn_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE; CREATE ROLE ipn_maker NOLOGIN; CREATE ROLE ipn_checker NOLOGIN; CREATE ROLE ipn_emergency NOLOGIN"
+for m in ipn-schema/src/main/resources/db/migration/V*.sql; do psql -qX -v ON_ERROR_STOP=1 --single-transaction -d elepay_ipn_e2e -f $m >/dev/null || exit 1; done
+psql -qX -v ON_ERROR_STOP=1 -d elepay_ipn_e2e -f scripts/bootstrap-development.sql >/dev/null
+URL=jdbc:postgresql://127.0.0.1:$port/elepay_ipn_e2e
+export IPN_ENV=development IPN_OWNER_URL=$URL IPN_OWNER_USER=ipn_owner
+mkdir -p "$ws/classes"
+mapfile -t SOURCES < <(find ipn-*/src -name '*.java' | sort)
+javac --release 25 -Xlint:all -Werror -cp "$IPN_LIBS/*" -d "$ws/classes" "${SOURCES[@]}" || exit 1
+CP="$ws/classes:$IPN_LIBS/*:ipn-iso20022/src/main/resources"
+java -cp "$CP" com.elepay.ipn.verification.LiveSystemCheck setup $d 2>&1 | grep -v "Picked up" || exit 1
+JAR=ipn-app/target/ipn-app.jar
+start(){ local name=$1; shift; ( env "$@" ) > $ws/$name.log 2>&1 & pids+=($!); }
+start authority  IPN_AUTHORITY_DB_URL=$URL IPN_AUTHORITY_DB_USER=e2e_authority IPN_AUTHORITY_DB_PASSWORD=x java -jar $JAR authority
+start clearing-a IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR clearing E2E-A
+start clearing-b IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR clearing E2E-B
+for b in a b; do
+  P=$([ $b = a ] && echo $IPN_LIVE_PORT_A || echo $IPN_LIVE_PORT_B); BANK=E2E-$(echo $b | tr a-z A-Z)
+  start gateway-$b IPN_GATEWAY_DB_URL=$URL IPN_GATEWAY_DB_USER=e2e_gw_$b IPN_GATEWAY_DB_PASSWORD=x \
+    IPN_TLS_KEYSTORE=$d/server.p12 IPN_TLS_TRUSTSTORE=$d/gateway-trust-$b.p12 IPN_TLS_KEY_PASSWORD_FILE=$d/store.pass IPN_TLS_TRUST_PASSWORD_FILE=$d/store.pass \
+    IPN_RESPONSE_BACKEND=development-file IPN_RESPONSE_PQ_PKCS8=$d/resp-$b-pq.pk8 IPN_RESPONSE_EC_PKCS8=$d/resp-$b-ec.pk8 IPN_RESPONSE_KEY_ID=resp \
+    java -jar $JAR gateway $BANK $P
+done
+for i in $(seq 1 60); do (exec 3<>/dev/tcp/127.0.0.1/$IPN_LIVE_PORT_B) 2>/dev/null && break; sleep 0.5; done
+echo "--- roles running as separate processes from one jar:"; ps -eo args | grep "ipn-app.jar [a-z]" | grep -v grep | sed -E 's/.*ipn-app.jar/  ipn-app.jar/'
+java -cp "$CP" com.elepay.ipn.verification.LiveSystemCheck run $d $IPN_LIVE_PORT_A $IPN_LIVE_PORT_B $IPN_LIVE_PAYMENTS 2>&1 | grep -v "Picked up"; rc=${PIPESTATUS[0]}
+echo "--- operator audit (separate process, restricted role):"
+IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR operator audit 2>&1 | grep -v "Picked up"
+echo "--- process logs (errors only):"; grep -hiE "exception|error|deferred" $ws/*.log | grep -v "Picked up" | sort | uniq -c | head -10
+exit $rc

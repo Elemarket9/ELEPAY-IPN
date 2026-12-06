@@ -36,7 +36,7 @@ public final class FinancialRiskService {
                     }
                     if(observeNetwork(db))System.err.println("IPN cross-member cryptographic correlation review");
                 }catch(SQLException failure){System.err.println("Risk service unavailable: "+failure.getSQLState());}
-            },0,1,TimeUnit.SECONDS);
+            },0,Settings.get(Settings.Key.RISK_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
         }
     }

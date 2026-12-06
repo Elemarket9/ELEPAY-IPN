@@ -38,6 +38,14 @@ public final class Settings {
         INGRESS_READ_TIMEOUT_MS(3000, 100, 60000, "Milliseconds the development ingress listener waits for each read."),
         INGRESS_CONNECTION_DEADLINE_MS(5000, 500, 60000, "Milliseconds the development ingress listener allows for a whole connection."),
         AUTHORITY_POLL_MS(250, 10, 60000, "Milliseconds the independent authority sleeps between polls when idle."),
+        CLEARING_POLL_MS(250, 10, 60000, "Milliseconds between clearing worker passes over a participant's queues."),
+        CLEARING_PAYMENT_BATCH(32, 1, 1000, "Payment messages a clearing worker processes per pass."),
+        CLEARING_REVIEW_BATCH(16, 1, 1000, "Customer review messages a clearing worker processes per pass."),
+        CLEARING_COP_BATCH(16, 1, 1000, "Confirmation-of-payee messages a clearing worker processes per pass."),
+        FINALITY_POLL_MS(250, 10, 60000, "Milliseconds between finality evidence passes."),
+        FINALITY_BATCH(16, 1, 1000, "Finality evidence items signed per pass."),
+        SECURITY_MONITOR_POLL_MS(1000, 100, 60000, "Milliseconds between security monitor evaluations."),
+        RISK_POLL_MS(1000, 100, 60000, "Milliseconds between financial risk worker passes."),
         OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per run of the operator overdue sweep.");
 
         private final long defaultValue, min, max;

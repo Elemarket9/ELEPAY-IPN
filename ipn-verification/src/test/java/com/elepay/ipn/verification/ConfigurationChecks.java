@@ -17,7 +17,9 @@ public final class ConfigurationChecks {
         Pattern.compile("lock_timeout='\\d"),Pattern.compile("statement_timeout='\\d"),
         Pattern.compile("pooled\\([^)]*,\\s*\\d+\\s*\\)"),Pattern.compile("Thread\\.sleep\\(\\s*\\d"),
         Pattern.compile("setSoTimeout\\(\\s*\\d"),Pattern.compile("set(Connect|Socket)Timeout\\(\\s*\\d"),
-        Pattern.compile("markOverdue\\(\\s*\\d")};
+        Pattern.compile("markOverdue\\(\\s*\\d"),
+        Pattern.compile("},\\s*\\d+\\s*,\\s*\\d+\\s*,\\s*TimeUnit"),       // scheduleWithFixedDelay(..., 0, 250, unit)
+        Pattern.compile("[a-z]\\s*<\\s*\\d+\\s*&&\\s*\\w+\\.runOnce")}; // for(i<16&&worker.runOnce(...))
 
     public static void main(String[] args)throws Exception{
         Path root=Path.of(args.length>0?args[0]:".");
@@ -40,7 +42,7 @@ public final class ConfigurationChecks {
             }
         }
         check(found.isEmpty(),"hard-coded operational values; add them to Settings instead:"+found);
-        System.out.println("PASS: settings documented, validated and overridable; no hard-coded timeouts, pool sizes or sleeps in main sources");
+        System.out.println("PASS: settings documented, validated and overridable; no hard-coded timeouts, pool sizes, sleeps, poll intervals or batch sizes in main sources");
     }
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
 }

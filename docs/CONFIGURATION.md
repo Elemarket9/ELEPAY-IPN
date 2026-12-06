@@ -33,6 +33,14 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_INGRESS_READ_TIMEOUT_MS` | 3000 | 100–60000 | Milliseconds the development ingress listener waits for each read. |
 | `IPN_INGRESS_CONNECTION_DEADLINE_MS` | 5000 | 500–60000 | Milliseconds the development ingress listener allows for a whole connection. |
 | `IPN_AUTHORITY_POLL_MS` | 250 | 10–60000 | Milliseconds the independent authority sleeps between polls when idle. |
+| `IPN_CLEARING_POLL_MS` | 250 | 10–60000 | Milliseconds between clearing worker passes over a participant's queues. |
+| `IPN_CLEARING_PAYMENT_BATCH` | 32 | 1–1000 | Payment messages a clearing worker processes per pass. |
+| `IPN_CLEARING_REVIEW_BATCH` | 16 | 1–1000 | Customer review messages a clearing worker processes per pass. |
+| `IPN_CLEARING_COP_BATCH` | 16 | 1–1000 | Confirmation-of-payee messages a clearing worker processes per pass. |
+| `IPN_FINALITY_POLL_MS` | 250 | 10–60000 | Milliseconds between finality evidence passes. |
+| `IPN_FINALITY_BATCH` | 16 | 1–1000 | Finality evidence items signed per pass. |
+| `IPN_SECURITY_MONITOR_POLL_MS` | 1000 | 100–60000 | Milliseconds between security monitor evaluations. |
+| `IPN_RISK_POLL_MS` | 1000 | 100–60000 | Milliseconds between financial risk worker passes. |
 | `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per run of the operator overdue sweep. |
 
 Pool sizes must not exceed the connection limit of the role's database login. `GatewayIsolation` refuses to start a gateway whose login allows fewer connections than `IPN_GATEWAY_WORKERS`.
