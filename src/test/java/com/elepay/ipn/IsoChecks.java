@@ -139,6 +139,7 @@ public final class IsoChecks {
         execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");
         customerControls(a,b);
         customerReviewGate(a,b);
+        defaultFloodHold(a,b);
         ordinaryCustomerFixtures();
         queuedSecurity(a,b);
         check(ledger.reconcile(),"independent ledger reconciliation");
@@ -200,12 +201,22 @@ public final class IsoChecks {
             """)){
             p.setBytes(1,review.pq().getPublic().getEncoded());p.setBytes(2,review.ec().getPublic().getEncoded());p.executeUpdate();
         }
-        execute("INSERT INTO customer_review_authorities VALUES('BANK-A','review-test')");
+        var receivingReview=new Keys(B,b.cert(),KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),ec.generateKeyPair());
+        try(var c=admin.getConnection();var p=c.prepareStatement("""
+            INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until)
+            VALUES('BANK-B','review-test',?,?,now()-interval '1 hour',now()+interval '1 hour')
+            """)){
+            p.setBytes(1,receivingReview.pq().getPublic().getEncoded());p.setBytes(2,receivingReview.ec().getPublic().getEncoded());p.executeUpdate();
+        }
+        execute("INSERT INTO customer_review_authorities VALUES('BANK-A','review-test'),('BANK-B','review-test')");
+        execute("INSERT INTO customer_risk_policy VALUES('BANK-B',5000,1000,24,5,60,20,true)");
         execute("INSERT INTO customer_risk_policy VALUES('BANK-A',20,10,24,5,60,10000,true)");
         try{
             var payment=payment();String xml=credit(payment,"25.00").replace("TEST2","HOLD-REVIEW");
             expect(processor.process(A,admit(a,"pacs.008",payment.at(),xml)),"PDNG");
-            check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=?",payment.id())==1,"one mandatory review despite multiple alerts");
+            check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-A'",payment.id())==1,"one sender mandatory review");
+            check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-B'",payment.id())==0,"receiver has no review authority");
+            check(nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.alerts","0").json().contains("ADVISORY"),"receiver alert advisory");
             UUID acceptance=admit(b,"pacs.002",payment.at(),status(payment,B,"ACSP",null));
             try{processor.process(B,acceptance);throw new AssertionError("settled before review");}
             catch(SQLException denied){check("P3102".equals(denied.getSQLState()),denied.toString());}
@@ -217,6 +228,10 @@ public final class IsoChecks {
             try{reviewAdmit(review,"review-test","ipn.liquidity","0");throw new AssertionError("review key used as normal key");}
             catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
             var worker=new CustomerReviewDispatch(runtime);
+            UUID foreign=reviewAdmit(receivingReview,"review-test","ipn.customer.review",body);
+            check(worker.runOnce(B),"recipient review attempt inspected");
+            check(nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.review.status",foreign.toString()).json().contains("DENIED"),"receiving bank cannot approve");
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",payment.id())==0,"recipient approval cannot settle");
             UUID missing=reviewAdmit(review,"review-test","ipn.customer.review",payment.id()+"|APPROVE|"+UUID.randomUUID());
             check(worker.runOnce(A),"missing verification inspected");
             check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",missing.toString()).json().contains("DENIED"),"no customer evidence denied");
@@ -240,8 +255,24 @@ public final class IsoChecks {
             check(count("SELECT count(*) FROM journal WHERE transfer=?",deny.id())==0,"denial cannot post");
             expect(processor.process(B,admit(b,"pacs.002",deny.at(),status(deny,B,"RJCT","AC01"))),"RJCT");
             check(ledger.reconcile(),"mandatory review preserves ledger");
-        }finally{execute("DELETE FROM customer_risk_policy WHERE participant='BANK-A'");}
+        }finally{execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");}
         System.out.println("PASS: mandatory sender bank review hold, separate review-key authority, independent signed decision, no premature settlement, denied review and zero drift");
+    }
+    private void defaultFloodHold(Keys a,Keys b)throws Exception{
+        Payment last=null;
+        for(int i=0;i<5;i++){
+            last=payment();
+            expect(processor.process(A,admit(a,"pacs.008",last.at(),credit(last,"1.00").replace("TEST2","DEFAULT-FLOOD").replace("TEST1","PAYER-"+i))),"PDNG");
+            if(i<4)expect(processor.process(B,admit(b,"pacs.002",last.at(),status(last,B,"RJCT","AC01"))),"RJCT");
+        }
+        if(last==null)throw new AssertionError("missing flood fixture");
+        check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-A'",last.id())==1,"default flood requires sender review");
+        UUID acceptance=admit(b,"pacs.002",last.at(),status(last,B,"ACSP",null));
+        try{processor.process(B,acceptance);throw new AssertionError("default fraud alert settled");}
+        catch(SQLException denied){check("P3102".equals(denied.getSQLState()),denied.toString());}
+        expect(processor.process(B,admit(b,"pacs.002",last.at(),status(last,B,"RJCT","AC01"))),"RJCT");
+        check(ledger.reconcile(),"default fraud hold reconciles");
+        System.out.println("PASS: default mandatory fraud hold without participant policy");
     }
     private UUID reviewAdmit(Keys key,String kid,String operation,String body)throws Exception{
         var m=new HybridVerifier.Message(key.actor(),kid,operation,UUID.randomUUID(),Instant.now(),bytes(body));
