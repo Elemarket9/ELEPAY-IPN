@@ -25,3 +25,6 @@ The software still refuses production mode. Do not expose its loopback listeners
 - Independently exercise hardware token support for ML-DSA-65 and ECDSA, recovery, failover, performance, secret distribution and revocation. No certification or deployment proof exists until evidence is recorded.
 
 These controls require environment-specific implementation and validation. Do not copy CI passwords or test authentication into a deployment.
+
+## Security monitor zone (V026)
+Run SecurityMonitorService separately with IPN_SECURITY_DB_URL/USER/PASSWORD; grant its dedicated login only ipn_security_monitor membership and connection limit 1–8. No public listener, private keys or ledger table privileges. Owner may opt in per member via security_policy. Poll security_incident_feed(participant,cursor) in an authorized collector and retain the cursor and anchor hash outside the database. Default alert-only. External durable log storage, alert delivery, network-level signals and measured response times must be tested in the deployed environment.
