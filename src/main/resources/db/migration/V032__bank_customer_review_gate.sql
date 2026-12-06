@@ -176,3 +176,21 @@ ALTER TABLE authenticated_requests DROP CONSTRAINT native_operation_allowlist;
 ALTER TABLE authenticated_requests ADD CONSTRAINT native_operation_allowlist CHECK(operation IN
  ('pacs.008','pacs.002','pacs.028','pacs.004','camt.056','camt.029','pain.013','pain.014','ipn.status','ipn.events',
  'ipn.delivery','ipn.directory','ipn.cop.request','ipn.cop.pending','ipn.cop.answer','ipn.cop.status','ipn.liquidity','ipn.finality','ipn.customer.alerts','ipn.customer.review','ipn.customer.review.status'));
+
+-- Review status in the existing alert feed is scoped to the authenticated bank.
+DROP FUNCTION gateway_customer_alerts(text,bigint);
+CREATE FUNCTION gateway_customer_alerts(actor text,after_seq bigint)
+RETURNS TABLE(sequence bigint,transfer uuid,reason text,amount numeric,review_state text)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ PERFORM public.gateway_assert_actor(actor);
+ IF after_seq IS NULL OR after_seq<0 THEN RAISE EXCEPTION 'invalid cursor' USING ERRCODE='22023'; END IF;
+ RETURN QUERY SELECT a.sequence,a.transfer,a.reason,a.amount,
+ CASE WHEN q.transfer IS NULL THEN 'ADVISORY' ELSE coalesce(d.decision,'PENDING') END
+ FROM public.customer_review_alerts a
+ LEFT JOIN public.customer_review_requirements q USING(recipient,transfer)
+ LEFT JOIN public.customer_review_decisions d USING(recipient,transfer)
+ WHERE a.recipient=actor AND a.sequence>after_seq ORDER BY a.sequence LIMIT 100;
+END $$;
+REVOKE ALL ON FUNCTION gateway_customer_alerts(text,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION gateway_customer_alerts(text,bigint) TO ipn_gateway,ipn_app;

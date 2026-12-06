@@ -197,7 +197,7 @@ public final class NativeParticipantApi {
                     out.append("{\"sequence\":").append(next).append(",\"transferId\":").append(quote(r.getString("transfer")))
                         .append(",\"reason\":").append(quote(r.getString("reason")))
                         .append(",\"amount\":").append(quote(r.getBigDecimal("amount").toPlainString()))
-                        .append(",\"currency\":\"GHS\",\"action\":\"BANK_REVIEW\"}");
+                        .append(",\"currency\":\"GHS\",\"action\":\"BANK_REVIEW\",\"reviewState\":").append(quote(r.getString("review_state"))).append("}");
                 }
             }
         }
