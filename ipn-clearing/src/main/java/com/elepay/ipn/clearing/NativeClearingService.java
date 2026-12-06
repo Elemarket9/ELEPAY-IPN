@@ -15,7 +15,7 @@ public final class NativeClearingService {
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         if(args.length!=1)throw new IllegalArgumentException("Usage: NativeClearingService PARTICIPANT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
-        var db=Database.dataSource("IPN_DB");RuntimeIsolation.check(db);
+        var db=Database.pooled("IPN_DB","clearing",16);RuntimeIsolation.check(db);
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
         var reviews=new CustomerReviewDispatch(db);

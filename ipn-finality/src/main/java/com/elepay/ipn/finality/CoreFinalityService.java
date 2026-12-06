@@ -14,7 +14,7 @@ public final class CoreFinalityService {
     private CoreFinalityService(){}
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only; no arguments");
-        var db=Database.dataSource("IPN_FINALITY_DB");
+        var db=Database.pooled("IPN_FINALITY_DB","finality",2);
         String kid=required("IPN_FINALITY_KEY_ID");
         var backend=switch(required("IPN_FINALITY_BACKEND")){
             case "development-file" -> ResponseSigningBackend.software(

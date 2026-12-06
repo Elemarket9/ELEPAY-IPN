@@ -1,0 +1,100 @@
+package com.elepay.ipn.verification;
+
+import com.elepay.ipn.kernel.Database;
+import com.elepay.ipn.ledger.JdbcClearingStore;
+import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+
+/**
+ * Clearing-core load test (manual; scripts/run-load-test.sh). Each round first prepares signed, admitted
+ * and independently authorized payments and receiver acceptances, untimed, then times only the clearing
+ * work: reserve, then settle, per payment, from N concurrent workers. Rounds keep every mandate inside
+ * its 120-second window.
+ *
+ * What it measures: the database-enforced clearing path on one PostgreSQL instance and one host.
+ * What it does not: network gateways, TLS, the authority's own throughput, multi-site replication.
+ */
+public final class ClearingLoadTest {
+    record Payment(String sender,String receiver,UUID id,String amount){}
+
+    public static void main(String[] args)throws Exception{
+        int banks=arg(args,0,8),rounds=arg(args,1,5),perRound=arg(args,2,600),workers=arg(args,3,16),preparers=arg(args,4,8);
+        var owner=Database.dataSource("IPN_OWNER");
+        javax.sql.DataSource runtime=System.getenv("IPN_LOAD_UNPOOLED")!=null?Database.dataSource("IPN_DB"):Database.pooled("IPN_DB","load",workers+2);
+        List<String> ids=new ArrayList<>();
+        for(int i=0;i<banks;i++)ids.add("LOAD-"+(char)('A'+i));
+        try(var c=owner.getConnection();var s=c.createStatement()){
+            s.execute("INSERT INTO participants(id,daily_limit,per_transfer) SELECT x,1000000000,10000 FROM unnest(ARRAY['"+String.join("','",ids)+"']) x");
+            s.execute("INSERT INTO positions(participant,opening,available) SELECT id,100000000,100000000 FROM participants WHERE id LIKE 'LOAD-%'");
+        }
+        var ledger=new JdbcClearingStore(runtime);
+        BigDecimal total0=sum(owner);
+        List<Long> latencies=Collections.synchronizedList(new ArrayList<>());
+        AtomicInteger failures=new AtomicInteger();var failureKinds=new ConcurrentLinkedQueue<String>();
+        long clearingNanos=0,prepNanos=0;int settled=0;
+        var fixtures=new ArrayList<TestMandates>();for(int i=0;i<preparers;i++)fixtures.add(new TestMandates(owner));
+        for(int round=1;round<=rounds;round++){
+            // Prepare (untimed for the clearing figure): signed debit + signed receiver acceptance, both verified.
+            var batch=new ConcurrentLinkedQueue<Payment>();
+            var prep=Executors.newFixedThreadPool(preparers);AtomicInteger next=new AtomicInteger();
+            long p0=System.nanoTime();
+            for(int t=0;t<preparers;t++){var fx=fixtures.get(t);prep.submit(()->{
+                var r=ThreadLocalRandom.current();
+                while(next.getAndIncrement()<perRound){
+                    String s=ids.get(r.nextInt(banks)),d;do{d=ids.get(r.nextInt(banks));}while(d.equals(s));
+                    var p=new Payment(s,d,UUID.randomUUID(),r.nextInt(1,900)+"."+String.format("%02d",r.nextInt(100)));
+                    try{if(fx.authorize(p.sender(),p.receiver(),p.id(),p.amount())
+                            &&fx.authorizeDecision(p.receiver(),p.id(),JdbcClearingStore.Decision.ACCEPT))batch.add(p);}
+                    catch(Exception e){failureKinds.add("prepare:"+e.getClass().getSimpleName());}
+                }
+                return null;
+            });}
+            prep.shutdown();prep.awaitTermination(10,TimeUnit.MINUTES);
+            long prepRound=System.nanoTime()-p0;prepNanos+=prepRound;
+            // Timed clearing: reserve then settle each payment.
+            var work=Executors.newFixedThreadPool(workers);AtomicInteger done=new AtomicInteger();
+            int size=batch.size();
+            long c0=System.nanoTime();
+            for(int t=0;t<workers;t++)work.submit(()->{
+                Payment p;
+                while((p=batch.poll())!=null){
+                    long t0=System.nanoTime();
+                    try{
+                        ledger.reserve(p.sender(),p.receiver(),p.id(),p.amount());
+                        ledger.decide(p.receiver(),p.id(),JdbcClearingStore.Decision.ACCEPT);
+                        latencies.add(System.nanoTime()-t0);done.incrementAndGet();
+                    }catch(Exception e){failures.incrementAndGet();failureKinds.add("clear:"+e.getClass().getSimpleName()+":"+e.getMessage());}
+                }
+                return null;
+            });
+            work.shutdown();work.awaitTermination(10,TimeUnit.MINUTES);
+            long clearRound=System.nanoTime()-c0;clearingNanos+=clearRound;settled+=done.get();
+            System.out.printf("round %d: prepared %d in %.1fs; settled %d in %.2fs (%.0f payments/s)%n",
+                round,size,prepRound/1e9,done.get(),clearRound/1e9,done.get()/(clearRound/1e9));
+        }
+        var sorted=new ArrayList<>(latencies);Collections.sort(sorted);
+        System.out.println("---");
+        System.out.printf("clearing throughput: %.0f settled payments/s (reserve + settle), %d workers, %d banks%n",settled/(clearingNanos/1e9),workers,banks);
+        System.out.printf("clearing latency per payment: p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, max %.1f ms%n",
+            pct(sorted,50),pct(sorted,95),pct(sorted,99),sorted.isEmpty()?0:sorted.getLast()/1e6);
+        System.out.printf("preparation (signing, admission, independent authority; test harness): %.0f payments/s%n",settled/(prepNanos/1e9));
+        System.out.println("failures: "+failures.get()+" "+failureKinds.stream().distinct().limit(5).toList());
+        BigDecimal total1=sum(owner);
+        System.out.println("conservation: "+(total0.compareTo(total1)==0?"OK":"BROKEN "+total0+" -> "+total1)+"; reconcile: "+ledger.reconcile());
+    }
+    private static int arg(String[] a,int i,int d){return a.length>i?Integer.parseInt(a[i]):d;}
+    private static double pct(List<Long> s,int p){return s.isEmpty()?0:s.get(Math.min(s.size()-1,(int)Math.ceil(p/100.0*s.size())-1))/1e6;}
+    private static BigDecimal sum(DataSource ds)throws SQLException{
+        try(var c=ds.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT sum(available+reserved) FROM positions WHERE participant LIKE 'LOAD-%'")){r.next();return r.getBigDecimal(1);}
+    }
+}

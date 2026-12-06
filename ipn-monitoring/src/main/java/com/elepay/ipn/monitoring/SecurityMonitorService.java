@@ -15,7 +15,7 @@ public final class SecurityMonitorService {
     private SecurityMonitorService(){}
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
-        var db=Database.dataSource("IPN_SECURITY_DB");
+        var db=Database.pooled("IPN_SECURITY_DB","security-monitor",2);
         checkReady(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));

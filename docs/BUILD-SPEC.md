@@ -15,7 +15,7 @@
 | §1 Money invariants: exact GHS, prefunding, no release on timeout, idempotency | **Built** | `NUMERIC(20,4)` / `BigDecimal`; holds retained until a definitive decision; payload-bound idempotency. Tested. |
 | §1 Single fenced writer with synchronous replication | **Not started** | One PostgreSQL instance; no replication, fencing or failover. |
 | §2 Service layout (`services/`, `packages/`, `infra/`, `tests/chaos`, `tests/load`) | **Replaced / not started** | One modular-monolith deployable. No Terraform, Kubernetes, load or chaos suites. |
-| §3 Latency budgets, 500/2,500 TPS, RPO 0, RTO < 5 min | **Not measured** | No load test exists. A 60 s concurrency soak ran at about 20 payments/s, including test-harness signing; that is not a capacity figure. |
+| §3 Latency budgets, 500/2,500 TPS, RPO 0, RTO < 5 min | **Measured on a laptop-class box only** | Clearing core (reserve + settle, signatures pre-admitted): **157 settled payments/s** (195/s warm), p50 45 ms, p95 93 ms, p99 128 ms, on a 2-core host running PostgreSQL 16 and the JVM together (`scripts/run-load-test.sh`). Not a capacity figure: no dedicated database host, no network gateways or TLS in the path, no replication. Far below the 2,500 TPS target. |
 | §4 `pacs.008` clearing state machine | **Built (development)** | Reserve, receiver accept/reject, pending inquiry, late finality. |
 | §5 Hash-chained double-entry ledger | **Built** | Append-only journal, hash chain, independent reconciliation. |
 | §6 Participant gateway | **Partial** | Per-participant HTTPS gateway: client certificates, rate limit, circuit breaker, signed responses. Loopback-only, development-only. Internal hybrid ML-DSA-65 + ECDSA header encoding, not JWS. Paths differ from the table in §6 (`/v1/messages`, …). |

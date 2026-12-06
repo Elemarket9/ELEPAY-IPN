@@ -24,7 +24,7 @@ public final class NativeParticipantService {
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
-        var db=Database.dataSource("IPN_GATEWAY_DB");GatewayIsolation.check(db,actor,WORKERS);
+        var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,WORKERS);GatewayIsolation.check(db,actor,WORKERS);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),

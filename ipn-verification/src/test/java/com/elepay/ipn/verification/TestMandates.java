@@ -75,22 +75,29 @@ final class TestMandates {
     }
     /** Internal canonical test decision, never available through the network profile. */
     JdbcClearingStore.Transfer decide(JdbcClearingStore ledger,String receiver,UUID id,JdbcClearingStore.Decision decision)throws SQLException{
-        try{
-            var signer=signer(receiver);
-            var m=sign(signer,"ipn.decision",UUID.randomUUID(),Instant.now(),
-                (id+"|"+decision.name()).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            try(var c=gatewayLogin(receiver).getConnection()){
-                c.setAutoCommit(false);
-                try(var p=c.prepareStatement("SELECT gateway_claim(?,?,?,?,?,?,?,?,?,?,?)")){
-                    p.setString(1,receiver);p.setObject(2,m.message().requestId());p.setString(3,signer.keyId());p.setString(4,signer.cert());
-                    p.setString(5,m.message().operation());p.setBytes(6,MessageDigest.getInstance("SHA-256").digest(HybridVerifier.signingInput(m.message())));
-                    p.setString(7,m.message().timestamp().toString());p.setObject(8,java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC));
-                    p.setBytes(9,m.message().body());p.setBytes(10,m.pq());p.setBytes(11,m.ec());
-                    try(var r=p.executeQuery()){r.next();if(r.getBoolean(1)){c.commit();verify(receiver,m.message().requestId());}else c.rollback();}
-                }
-            }
-        }catch(Exception e){System.err.println("Fixture decision authorization failed: "+e);}
+        try{authorizeDecision(receiver,id,decision);}
+        catch(Exception e){System.err.println("Fixture decision authorization failed: "+e);}
         return ledger.decide(receiver,id,decision);
+    }
+
+    /** Signs, admits and independently verifies the receiver's decision for a transfer, without executing it. */
+    boolean authorizeDecision(String receiver,UUID id,JdbcClearingStore.Decision decision)throws Exception{
+        var signer=signer(receiver);
+        var m=sign(signer,"ipn.decision",UUID.randomUUID(),Instant.now(),
+            (id+"|"+decision.name()).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        try(var c=gatewayLogin(receiver).getConnection()){
+            c.setAutoCommit(false);
+            try(var p=c.prepareStatement("SELECT gateway_claim(?,?,?,?,?,?,?,?,?,?,?)")){
+                p.setString(1,receiver);p.setObject(2,m.message().requestId());p.setString(3,signer.keyId());p.setString(4,signer.cert());
+                p.setString(5,m.message().operation());p.setBytes(6,MessageDigest.getInstance("SHA-256").digest(HybridVerifier.signingInput(m.message())));
+                p.setString(7,m.message().timestamp().toString());p.setObject(8,java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC));
+                p.setBytes(9,m.message().body());p.setBytes(10,m.pq());p.setBytes(11,m.ec());
+                try(var r=p.executeQuery()){r.next();if(!r.getBoolean(1)){c.rollback();return false;}}
+            }
+            c.commit();
+        }
+        verify(receiver,m.message().requestId());
+        return true;
     }
 
     /** The participant's gateway, for the network operations (ISO 20022 mandates via the real authenticator). */
