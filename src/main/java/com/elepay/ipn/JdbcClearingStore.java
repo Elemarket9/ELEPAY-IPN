@@ -76,6 +76,7 @@ public final class JdbcClearingStore {
             Transfer existing = one(c, "SELECT " + TRANSFER_FIELDS + " FROM transfers WHERE id=?",
                     JdbcClearingStore::readTransfer, id);
             if (existing != null) return replay(c,existing,sender,receiver,amount,digest);
+            assertOpen(c,sender,receiver);
 
             var people = query(c, "SELECT * FROM lock_ipn_participants(?,?)", rs ->
                 new ParticipantRow(rs.getString("id"), rs.getString("status"), rs.getBigDecimal("per_transfer")),
@@ -124,6 +125,7 @@ public final class JdbcClearingStore {
             if (row.state() != State.AWAITING && row.state() != State.PENDING_INQUIRY)
                 throw new ClearingException("decision_conflict");
 
+            assertOpen(c,row.sender(),row.receiver());
             lockPositions(c, row.sender(), row.receiver());
             if (desired == State.SETTLED_FINAL) {
                 int debited = update(c, """
@@ -321,6 +323,9 @@ public final class JdbcClearingStore {
             throw new ClearingException("invalid_participant");
     }
 
+    private static void assertOpen(Connection c,String a,String b)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_assert_open(?,?)")){p.setString(1,a);p.setString(2,b);p.execute();}
+    }
     private static void lockPositions(Connection c,String a,String b) throws SQLException {
         int rows = query(c,"SELECT participant FROM positions WHERE participant IN (?,?) ORDER BY participant FOR NO KEY UPDATE",
                 rs -> rs.getString(1),a,b).size();

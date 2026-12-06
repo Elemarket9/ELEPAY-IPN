@@ -12,6 +12,7 @@ pg_ctl -D "$workspace/db" -l "$workspace/postgres.log" -o "-h 127.0.0.1 -k '' -p
 export PGHOST=127.0.0.1 PGPORT=$port PGUSER=ipn_owner
 createdb elepay_ipn_java_test
 psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_java_test -c 'CREATE ROLE ipn_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE'
+psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_java_test -c "CREATE ROLE ipn_maker NOLOGIN; CREATE ROLE ipn_checker NOLOGIN; CREATE ROLE ipn_emergency NOLOGIN"
 for migration in src/main/resources/db/migration/V*.sql; do
   psql -X -v ON_ERROR_STOP=1 --single-transaction -d elepay_ipn_java_test -f "$migration" >/dev/null
 done
@@ -28,6 +29,7 @@ java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.PostgresChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.ParticipantAuthChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.IngressChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:src/main/resources" com.elepay.ipn.IsoChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.GovernanceChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit
 if IPN_ENV=production java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit; then
   echo 'Unexpected acceptance of production mode' >&2
