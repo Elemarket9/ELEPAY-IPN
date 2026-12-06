@@ -45,6 +45,17 @@ BEGIN
  THEN RAISE EXCEPTION 'invalid independent evidence' USING ERRCODE='22023'; END IF;
  INSERT INTO public.financial_authorizations(participant,request_id,kind,terms) VALUES(actor,req,k,data) ON CONFLICT DO NOTHING;
 END $$;
+CREATE FUNCTION authority_ignore(actor text,req uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $
+BEGIN
+ IF NOT public.authority_role_ok() THEN RAISE EXCEPTION 'independent authority required' USING ERRCODE='42501'; END IF;
+ INSERT INTO public.financial_authorizations(participant,request_id,kind,terms)
+ SELECT a.participant,a.request_id,'IGNORED',jsonb_build_object('operation',a.operation)
+ FROM public.authenticated_requests a JOIN public.ingress_inbox i USING(participant,request_id)
+ WHERE a.participant=actor AND a.request_id=req ON CONFLICT DO NOTHING;
+END $;
+REVOKE ALL ON FUNCTION authority_ignore(text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION authority_ignore(text,uuid) TO ipn_authority;
 CREATE FUNCTION financial_assert_credential(actor text,req uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
@@ -74,10 +85,27 @@ BEGIN
  OR (v->>'digest' IS NOT NULL AND v->>'digest' IS DISTINCT FROM p_payload_hash)
  THEN RAISE EXCEPTION 'authorization terms mismatch' USING ERRCODE='P3402'; END IF;
  PERFORM public.financial_assert_credential(p_sender,p_source);
+ -- Existing ids are immutable; never create another risk observation on retry.
+ IF EXISTS(SELECT 1 FROM public.transfers WHERE id=p_id) THEN
+   IF NOT EXISTS(SELECT 1 FROM public.transfers WHERE id=p_id AND sender=p_sender AND receiver=p_receiver AND amount=p_amount AND payload_hash=p_payload_hash AND source_request=p_source)
+   THEN RAISE EXCEPTION 'transfer identity conflict' USING ERRCODE='P3402'; END IF;
+   RETURN;
+ END IF;
+ -- Protect logical payment identifiers even when the normal Java ISO path is bypassed.
  IF v->>'operation'='pacs.008' THEN
+   PERFORM pg_advisory_xact_lock(hashtextextended('authority-message:'||p_sender||':'||(v->>'message'),350035));
+   PERFORM pg_advisory_xact_lock(hashtextextended('authority-transaction:'||p_sender||':'||(v->>'transaction'),350035));
+   IF EXISTS(SELECT 1 FROM public.transfers t JOIN public.financial_authorizations f ON f.participant=t.sender AND f.request_id=t.source_request
+     WHERE t.sender=p_sender AND f.terms->>'operation'='pacs.008'
+     AND (f.terms->>'message'=v->>'message' OR f.terms->>'transaction'=v->>'transaction'))
+   THEN RAISE EXCEPTION 'duplicate signed payment identity' USING ERRCODE='P3402'; END IF;
    PERFORM public.customer_observe(p_sender,p_receiver,p_id,p_amount,v->>'payer',v->>'payee',v->>'channel',
       (v->>'added')::timestamptz,(v->>'verification')::uuid,(v->>'verified')::timestamptz);
  ELSIF v->>'operation'='pacs.004' THEN
+   PERFORM pg_advisory_xact_lock(hashtextextended('authority-return:'||p_sender||':'||(v->>'returnId'),350035));
+   IF EXISTS(SELECT 1 FROM public.transfers t JOIN public.financial_authorizations f ON f.participant=t.sender AND f.request_id=t.source_request
+     WHERE t.sender=p_sender AND f.terms->>'operation'='pacs.004' AND f.terms->>'returnId'=v->>'returnId')
+   THEN RAISE EXCEPTION 'duplicate return identifier' USING ERRCODE='P3402'; END IF;
    SELECT * INTO original FROM public.transfers WHERE id=(v->>'original')::uuid FOR UPDATE;
    IF NOT FOUND OR original.state<>'SETTLED_FINAL' OR original.sender<>p_receiver OR original.receiver<>p_sender
    OR original.amount IS DISTINCT FROM (v->>'originalAmount')::numeric
@@ -163,6 +191,8 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS
 DECLARE parts text[]; tid uuid; ref uuid; confirmed timestamptz; method text; digest text; payment public.transfers%ROWTYPE; existing public.customer_review_decisions%ROWTYPE;
 BEGIN
  IF session_user<>'ipn_app' THEN RAISE EXCEPTION 'trusted core required' USING ERRCODE='42501'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.financial_authorizations WHERE participant=actor AND request_id=req)
+ THEN RAISE EXCEPTION 'independent review pending' USING ERRCODE='P3501'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.financial_authorizations WHERE participant=actor AND request_id=req AND kind='REVIEW')
  THEN RAISE EXCEPTION 'independent review verification required' USING ERRCODE='P3103'; END IF;
  PERFORM public.financial_assert_credential(actor,req);

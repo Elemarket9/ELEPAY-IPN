@@ -54,7 +54,7 @@ final class TestMandates {
             }
             var db=new PGSimpleDataSource();db.setURL(admin.getURL());db.setUser("test_independent_authority");
             db.setPassword("disposable-authority-password");db.setConnectTimeout(5);db.setSocketTimeout(10);
-            authority=new IndependentAuthority(db,new IsoProfile());authority.checkReady();
+            authority=new IndependentAuthority(db,new IsoProfile(),true);authority.checkReady();
         }
         return authority;
     }

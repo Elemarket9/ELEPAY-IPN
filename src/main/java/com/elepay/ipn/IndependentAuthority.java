@@ -12,7 +12,9 @@ import javax.sql.DataSource;
 public final class IndependentAuthority {
     private final DataSource db;
     private final IsoEnvelope envelope;
-    IndependentAuthority(DataSource db,IsoProfile profile){this.db=db;this.envelope=new IsoEnvelope(profile);}
+    private final boolean fixtureOperations;
+    IndependentAuthority(DataSource db,IsoProfile profile){this(db,profile,false);}
+    IndependentAuthority(DataSource db,IsoProfile profile,boolean fixtureOperations){this.db=db;this.envelope=new IsoEnvelope(profile);this.fixtureOperations=fixtureOperations;}
     void checkReady()throws SQLException{
         try(var c=db.getConnection();var s=c.createStatement();var r=s.executeQuery("""
             SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
@@ -30,16 +32,19 @@ public final class IndependentAuthority {
             try{
                 try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='3s'");s.execute("SET LOCAL statement_timeout='5s'");}
                 var e=VerifiedInbox.read(c,actor,request);
-                if(!e.valid()){c.rollback();return;}
+                if(!e.valid()){
+                    try(var p=c.prepareStatement("SELECT authority_ignore(?,?)")){p.setString(1,actor);p.setObject(2,request);p.execute();}
+                    c.commit();return;
+                }
                 var m=e.message();Map<String,String> f=new LinkedHashMap<>();f.put("operation",m.operation());
                 String kind="IGNORED";
                 try{
                     if("ipn.customer.review".equals(m.operation())){
                         NativeParticipantApi.validateBody(m.operation(),m.body());kind="REVIEW";
-                    }else if("ipn.transfer".equals(m.operation())){
+                    }else if(fixtureOperations&&"ipn.transfer".equals(m.operation())){
                         var t=DebitMandates.parseTransfer(m.body());
                         if(t!=null&&actor.equals(t.sender())){kind="DEBIT";f.put("receiver",t.receiver());f.put("transfer",t.id().toString());f.put("amount",t.amount().toPlainString());}
-                    }else if("ipn.decision".equals(m.operation())){
+                    }else if(fixtureOperations&&"ipn.decision".equals(m.operation())){
                         String[] p=new String(m.body(),StandardCharsets.US_ASCII).split("\\|",-1);
                         if(p.length==2&&UUID.fromString(p[0]).toString().equals(p[0])&&java.util.Set.of("ACCEPT","REJECT").contains(p[1])){
                             kind=p[1];f.put("transfer",p[0]);
