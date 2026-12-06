@@ -56,7 +56,9 @@ public final class HardenedXml {
             @Override public void error(SAXParseException e) throws SAXException { throw e; }
             @Override public void fatalError(SAXParseException e) throws SAXException { throw e; }
         });
-        Document doc=parser.parse(new ByteArrayInputStream(raw.clone()));
+        Document doc;
+        try{doc=parser.parse(new ByteArrayInputStream(raw.clone()));}
+        catch(IOException e){throw new SAXException("invalid XML byte encoding",e);}
         if (doc.getElementsByTagNameNS("http://www.w3.org/2001/XInclude","*").getLength()!=0)
             throw new SAXException("XInclude forbidden");
         return doc;

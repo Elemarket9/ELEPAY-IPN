@@ -66,6 +66,13 @@ public final class Iso8583Codec {
         });
         this.definitions=Map.copyOf(copy);this.maxBytes=maxBytes;
     }
+    /** Encode only representable text. Never replace characters or truncate. */
+    public byte[] encodeText(int id,String value){
+        Field f=definition(id);
+        if(f.kind()==Kind.BINARY)throw bad("invalid_field_definition");
+        byte[] encoded=WireValues.ascii(value,f.size(),f.length()==Length.FIXED);
+        validate(f,encoded);return encoded;
+    }
     public byte[] encode(Message m){
         Objects.requireNonNull(m);
         if(m.mti.length()!=mtiWidth)throw bad("invalid_mti");
