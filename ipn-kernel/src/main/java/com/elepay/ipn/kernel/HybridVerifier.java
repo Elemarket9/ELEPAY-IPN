@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 
 /** Internal verification primitive. Not a JWS decoder or an authentication gateway. */
 public final class HybridVerifier {
-    private static final Pattern ACTOR = Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern ACTOR = ParticipantProtocol.ID;
     private static final Pattern KEY_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final Pattern OPERATION = Pattern.compile("[a-z0-9.]{1,64}");
     private static final int MAX_BODY = 65536;

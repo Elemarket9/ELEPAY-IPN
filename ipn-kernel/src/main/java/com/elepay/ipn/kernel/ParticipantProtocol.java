@@ -9,7 +9,10 @@ import java.util.regex.Pattern;
 /** Participant identifiers and the shape of each participant operation's body. Shared by every module. */
 public final class ParticipantProtocol {
     private ParticipantProtocol(){}
-    private static final Pattern ACTOR=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    /** The one participant identifier rule. The database enforces the same rule on participants.id (V037). */
+    public static final Pattern ID=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern ACTOR=ID;
+    public static boolean isParticipantId(String value){return value!=null&&ID.matcher(value).matches();}
     /** ISO 20022 operations; their bodies are validated by the ISO profile, not here. */
     public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
     public static void validateActor(String actor){

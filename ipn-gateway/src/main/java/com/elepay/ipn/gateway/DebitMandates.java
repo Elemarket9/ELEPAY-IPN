@@ -1,5 +1,6 @@
 package com.elepay.ipn.gateway;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.iso.IsoEnvelope;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.ClearingException;
@@ -23,7 +24,7 @@ import javax.xml.parsers.ParserConfigurationException;
  * only when it matches an unconsumed mandate of its sender. The clearing runtime cannot record mandates.
  */
 public final class DebitMandates {
-    private static final Pattern PARTICIPANT=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern PARTICIPANT=ParticipantProtocol.ID;
     private DebitMandates(){}
 
     /** receiver and amount are mandatory; transferId is null when the switch assigns it (payment returns). */

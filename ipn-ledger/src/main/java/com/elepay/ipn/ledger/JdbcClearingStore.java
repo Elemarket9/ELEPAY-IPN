@@ -1,5 +1,6 @@
 package com.elepay.ipn.ledger;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.JournalDigest;
 import com.elepay.ipn.kernel.Money;
@@ -25,7 +26,7 @@ import javax.sql.DataSource;
  * the authenticated participant; this class is not a client authentication boundary.
  */
 public final class JdbcClearingStore {
-    private static final Pattern PARTICIPANT = Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern PARTICIPANT = ParticipantProtocol.ID;
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final String TRANSFER_FIELDS = "id,sender,receiver,amount,state";
     private final DataSource source;

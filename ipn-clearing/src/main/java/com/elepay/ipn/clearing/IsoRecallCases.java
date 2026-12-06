@@ -1,5 +1,6 @@
 package com.elepay.ipn.clearing;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 
 import java.sql.ResultSet;
@@ -14,7 +15,7 @@ import javax.sql.DataSource;
 
 /** Participant-scoped internal retrieval; payment state is not a case resolution. */
 public final class IsoRecallCases {
-    private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern MEMBER=ParticipantProtocol.ID;
     private static final String FIELDS="""
         SELECT c.original_uetr,c.requester,c.recipient,c.assignment_id,c.cancellation_id,c.reason,
                c.kind,c.original_state,c.opened_at,t.state AS current_state,

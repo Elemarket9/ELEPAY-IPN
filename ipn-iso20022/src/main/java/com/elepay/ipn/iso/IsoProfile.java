@@ -1,5 +1,6 @@
 package com.elepay.ipn.iso;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.HardenedXml;
 import com.elepay.ipn.kernel.Money;
@@ -34,7 +35,7 @@ public final class IsoProfile {
     private static final String PREFIX="urn:iso:std:iso:20022:tech:xsd:";
     private static final ZoneId GHANA=ZoneId.of("Africa/Accra");
     private static final Pattern ID=Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,34}");
-    private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern MEMBER=ParticipantProtocol.ID;
     private static final Map<String,String> HASHES=Map.ofEntries(
         Map.entry("pacs.008.001.08","cf048155f70cacd03f1f1dfadf66cba8752be93c249c267351782fd6adb023f7"),
         Map.entry("pacs.002.001.10","d14da6304db5178b1afc7d8ed6cc6073e6e1a143fc79d9ba66d3246d4a654e90"),

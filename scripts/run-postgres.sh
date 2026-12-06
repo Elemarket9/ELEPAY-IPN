@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${PGJDBC_JAR:?Set PGJDBC_JAR to a PostgreSQL JDBC 42.7.11 JAR}"
+: "${PGJDBC_JAR:?Set PGJDBC_JAR to a PostgreSQL JDBC 42.7.15 JAR}"
 workspace=$(mktemp -d)
 port=${IPN_TEST_PORT:-55471}
 cleanup() { pg_ctl -D "$workspace/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$workspace"; }
