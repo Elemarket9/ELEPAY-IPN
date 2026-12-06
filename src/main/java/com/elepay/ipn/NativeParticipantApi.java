@@ -14,10 +14,9 @@ public final class NativeParticipantApi {
     private static final Pattern ACTOR=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
     private static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
     private final DataSource source;
-    private final JdbcClearingStore ledger;
     public record Reply(int status,String json){}
     public NativeParticipantApi(DataSource source){
-        this.source=Objects.requireNonNull(source);ledger=new JdbcClearingStore(source);
+        this.source=Objects.requireNonNull(source);
     }
     static void validateActor(String actor){
         if(actor==null||!ACTOR.matcher(actor).matches())throw new IllegalArgumentException("participant");
@@ -92,13 +91,8 @@ public final class NativeParticipantApi {
         };
     }
     private Reply status(String actor,UUID id)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("""
-            SELECT r.uetr,r.status,r.error_code,
-                   EXISTS(SELECT 1 FROM read_iso_inbox(?,?) i
-                     WHERE i.operation IN ('pacs.008','pacs.002','pacs.028','pacs.004')) AS admitted
-            FROM (SELECT 1) x LEFT JOIN iso_processing_results r ON r.participant=? AND r.request_id=?
-            """)){
-            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,id);p.setString(3,actor);p.setObject(4,id);
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_status(?,?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,id);
             try(var r=p.executeQuery()){
                 r.next();
                 if(!r.getBoolean("admitted"))return missing();
@@ -112,17 +106,22 @@ public final class NativeParticipantApi {
     }
     private Reply events(String actor,long cursor)throws SQLException{
         var out=new StringBuilder("{\"events\":[");long next=cursor;boolean first=true;
-        for(var e:ledger.events(actor,cursor,100)){
-            if(!first)out.append(',');first=false;next=e.sequence();
-            out.append("{\"sequence\":").append(e.sequence()).append(",\"transferId\":").append(quote(e.transferId().toString()))
-                .append(",\"kind\":").append(quote(e.kind())).append(",\"sender\":").append(quote(e.sender()))
-                .append(",\"receiver\":").append(quote(e.receiver())).append(",\"amount\":").append(quote(e.amount().toPlainString()))
-                .append(",\"currency\":\"GHS\"}");
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_events(?,?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);p.setLong(2,cursor);
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    if(!first)out.append(',');first=false;next=r.getLong("sequence");
+                    out.append("{\"sequence\":").append(next).append(",\"transferId\":").append(quote(r.getString("transfer")))
+                        .append(",\"kind\":").append(quote(r.getString("kind"))).append(",\"sender\":").append(quote(r.getString("sender")))
+                        .append(",\"receiver\":").append(quote(r.getString("receiver"))).append(",\"amount\":").append(quote(r.getBigDecimal("amount").toPlainString()))
+                        .append(",\"currency\":\"GHS\"}");
+                }
+            }
         }
         return new Reply(200,out.append("],\"nextCursor\":").append(next).append('}').toString());
     }
     private Reply delivery(String actor,UUID transfer)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM native_payment_delivery(?,?)")){
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_delivery(?,?)")){
             p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,transfer);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
@@ -133,13 +132,13 @@ public final class NativeParticipantApi {
         }
     }
     private Reply directory(String actor,String target)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT native_participant_available(?,?)")){
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_directory(?,?)")){
             p.setQueryTimeout(5);p.setString(1,actor);p.setString(2,target);
             try(var r=p.executeQuery()){r.next();return new Reply(200,"{\"participant\":"+quote(target)+",\"available\":"+r.getBoolean(1)+"}");}
         }
     }
     private Reply copStatus(String actor,UUID request)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM native_cop_status(?,?)")){
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_cop_status(?,?)")){
             p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,request);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
@@ -150,7 +149,7 @@ public final class NativeParticipantApi {
         }
     }
     private Reply copPending(String actor)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM native_cop_pending(?)")){
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_cop_pending(?)")){
             p.setQueryTimeout(5);p.setString(1,actor);
             try(var r=p.executeQuery()){
                 var out=new StringBuilder("{\"lookups\":[");boolean first=true;
@@ -165,7 +164,7 @@ public final class NativeParticipantApi {
         }
     }
     private Reply liquidity(String actor)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM native_liquidity(?)")){
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_liquidity(?)")){
             p.setQueryTimeout(5);p.setString(1,actor);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();

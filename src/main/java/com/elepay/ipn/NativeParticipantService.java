@@ -5,13 +5,11 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
-/** One isolated development participant listener and dispatcher per process. */
+/** One isolated development participant listener. No clearing credentials or worker in this process. */
 public final class NativeParticipantService {
     private NativeParticipantService(){}
     public static void main(String[] args)throws Exception{
@@ -19,24 +17,13 @@ public final class NativeParticipantService {
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];NativeParticipantApi.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
-        var db=Main.dataSource("IPN_DB");Main.checkIsolation(db);
-        var profile=new IsoProfile();
-        var dispatch=new NativeDispatch(db,profile);
+        var db=Main.dataSource("IPN_GATEWAY_DB");GatewayIsolation.check(db,actor);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db),signer(),port,4,32);
-            var worker=Executors.newSingleThreadScheduledExecutor()){
-            worker.scheduleWithFixedDelay(()->{
-                try{
-                    for(int i=0;i<32&&dispatch.runOnce(actor);i++){/* bounded batch */}
-                }catch(Exception failure){
-                    // No payload, account number, credentials or stack trace in operator logs.
-                    System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());
-                }
-            },0,250,TimeUnit.MILLISECONDS);
-            System.out.println("Native development participant "+actor+" listening on loopback port "+gate.port());
-            try{stop.await();}finally{worker.shutdownNow();}
+                new NativeParticipantApi(db),signer(),port,4,32)){
+            System.out.println("Native isolated gateway "+actor+" listening on loopback port "+gate.port());
+            stop.await();
         }
     }
     private static NativeResponseSigner signer()throws Exception{
