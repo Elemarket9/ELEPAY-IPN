@@ -23,19 +23,39 @@ public final class RecoveryChecks {
         try(var c=reader.getConnection();var s=c.createStatement()){
             expect("42501",()->s.execute("UPDATE positions SET available=0"));
             expect("42501",()->s.execute("SELECT recovery_begin('forbidden')"));
-            expect("42501",()->s.execute("SELECT claim_native_dispatch('BANK-B')"));
+            expect("42501",()->s.execute("SELECT claim_native_dispatch('RISK-B')"));
         }
+        // Terminate a real backend after an uncommitted reservation. A fresh connection
+        // must see no partial posting and may safely retry the same transfer identifier.
+        UUID interrupted=UUID.randomUUID();
+        try(var dead=core.getConnection()){
+            dead.setAutoCommit(false);
+            int pid;
+            try(var st=dead.createStatement();var rows=st.executeQuery("SELECT pg_backend_pid()")){rows.next();pid=rows.getInt(1);}
+            new JdbcClearingStore(core).boundTo(dead).reserve("RISK-B","RISK-C",interrupted,"1.00");
+            try(var admin=owner.getConnection();var p=admin.prepareStatement("SELECT pg_terminate_backend(?,5000)")){
+                p.setInt(1,pid);try(var rows=p.executeQuery()){rows.next();check(rows.getBoolean(1),"backend terminated");}
+            }
+            try{dead.commit();throw new AssertionError("dead backend committed");}
+            catch(SQLException expected){/* connection terminated before commit */}
+        }
+        check(ledger.reconcile(),"terminated transaction rolled back");
+        var retried=ledger.reserve("RISK-B","RISK-C",interrupted,"1.00");
+        check(retried.state()==JdbcClearingStore.State.AWAITING,"retry after crash");
+        ledger.decide("RISK-C",interrupted,JdbcClearingStore.Decision.ACCEPT);
+        check(ledger.reserve("RISK-B","RISK-C",interrupted,"1.00").state()==JdbcClearingStore.State.SETTLED_FINAL,"lost acknowledgement replay");
+        check(ledger.reconcile(),"one settlement after retry");
         UUID held=UUID.randomUUID();
-        ledger.reserve("BANK-B","BANK-C",held,"1.00");
+        ledger.reserve("RISK-B","RISK-C",held,"1.00");
         check(!initial.digest().equals(RecoveryCheckpoint.capture(reader).digest()),"reservation changes checkpoint");
         try(var emergency=session("test_recovery_emergency");var maker=session("test_recovery_maker");var checker=session("test_recovery_checker");var app=core.getConnection()){
             expect("42501",()->call(app,"SELECT recovery_begin('forbidden')"));
             long epoch=begin(emergency);
             var frozen=RecoveryCheckpoint.capture(reader);
-            expect("P3001",()->ledger.decide("BANK-C",held,JdbcClearingStore.Decision.ACCEPT));
-            expect("P3001",()->ledger.decide("BANK-C",held,JdbcClearingStore.Decision.REJECT));
-            expect("P3001",()->ledger.reserve("BANK-C","BANK-B",UUID.randomUUID(),"1.00"));
-            check(ledger.inquiry("BANK-B",held).state()==JdbcClearingStore.State.AWAITING,"reservation preserved");
+            expect("P3001",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
+            expect("P3001",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.REJECT));
+            expect("P3001",()->ledger.reserve("RISK-C","RISK-B",UUID.randomUUID(),"1.00"));
+            check(ledger.inquiry("RISK-B",held).state()==JdbcClearingStore.State.AWAITING,"reservation preserved");
             var premature=Governance.resume(maker,UUID.randomUUID(),"*","premature resume");
             expect("P3001",()->Governance.approve(checker,premature.id(),premature.digest()));
             expect("42501",()->review(checker,epoch,frozen.digest()));
@@ -44,15 +64,15 @@ public final class RecoveryChecks {
             expect("P3001",()->approve(checker,epoch,"a".repeat(64)));
             approve(checker,epoch,frozen.digest());
             expect("P1403",()->Governance.approve(checker,premature.id(),premature.digest()));
-            expect("P1401",()->ledger.decide("BANK-C",held,JdbcClearingStore.Decision.ACCEPT));
+            expect("P1401",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
             var proper=Governance.resume(maker,UUID.randomUUID(),"*","independent recovery verified");
             Governance.approve(checker,proper.id(),proper.digest());
-            ledger.decide("BANK-C",held,JdbcClearingStore.Decision.ACCEPT);
+            ledger.decide("RISK-C",held,JdbcClearingStore.Decision.ACCEPT);
             expect("P3001",()->approve(checker,epoch,frozen.digest()));
         }
         check(ledger.reconcile(),"recovery preserves money");
         check(!initial.digest().equals(RecoveryCheckpoint.capture(reader).digest()),"post-recovery checkpoint changed");
-        System.out.println("PASS: recovery fence, pending funds preserved, independent review, stale approval denial, logical checkpoint and reconciliation");
+        System.out.println("PASS: recovery fence, pending funds preserved, independent review, stale approval denial, logical checkpoint, backend-loss replay and reconciliation");
     }
     private static long begin(Connection c)throws SQLException{
         try(var s=c.createStatement();var r=s.executeQuery("SELECT recovery_begin('synthetic recovery drill')")){
