@@ -57,8 +57,7 @@ public final class IsoClearingProcessor {
     }
 
 
-    /** Receipt-bound processing inside the caller's transaction. Shared by the signed ISO 20022 inbox
-     * and the authenticated ISO 8583 translation bridge, so both protocols use one idempotency path. */
+    /** Receipt-bound processing inside the caller's transaction. Shared by the native ISO 20022 inbox processing path. */
     Result handle(Connection c,String actor,String operation,IsoProfile.Message message,byte[] body)throws SQLException{
         Result answer;
         String hash=IsoProfile.digest(body);

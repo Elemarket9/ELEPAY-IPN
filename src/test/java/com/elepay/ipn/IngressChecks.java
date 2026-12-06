@@ -61,6 +61,9 @@ public final class IngressChecks {
             check(send(clientA,gateA.port(),first)==1,"TLS admission");
             check(send(clientA,gateA.port(),first)==0,"replay");
             check(count(first.m().requestId())==1,"durable exact inbox");
+            Signed unsupported=command("BANK-A",a,"iso8583.reserve","synthetic");
+            check(send(clientA,gateA.port(),unsupported)==0,"retired protocol rejected at signed admission");
+            check(claimCount(unsupported.m().requestId())==0,"retired protocol never enters inbox");
             check(denied(clientB,gateA.port(),signed("BANK-B",b)),"wrong participant certificate");
             check(denied(foreign,gateA.port(),signed("BANK-A",a)),"untrusted certificate");
             check(denied(anonymous,gateA.port(),signed("BANK-A",a)),"missing certificate");
@@ -100,6 +103,9 @@ public final class IngressChecks {
             var accepted=client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(accepted.statusCode()==202&&accepted.body().contains(submit.m().requestId().toString()),"HTTPS durable admission");
             verifyReply(outbound,submit,accepted);
+            Signed retired=command("BANK-A",a,"iso8583.reserve","synthetic");
+            check(client.send(http(gateway.port(),"/v1/messages",retired),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"retired protocol rejected on HTTPS");
+            check(claimCount(retired.m().requestId())==0,"retired HTTPS request not admitted");
             check(client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS replay denied");
             Signed foreign=signed("BANK-B",b);
             check(wrong.send(http(gateway.port(),"/v1/messages",foreign),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS wrong participant");

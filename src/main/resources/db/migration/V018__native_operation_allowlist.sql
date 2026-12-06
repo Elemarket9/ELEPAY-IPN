@@ -1,0 +1,2 @@
+-- Fresh development baseline: refuse any operation outside the native scheme.
+ALTER TABLE authenticated_requests ADD CONSTRAINT native_operation_allowlist CHECK(operation IN ('pacs.008','pacs.002','pacs.028','pacs.004','camt.056','camt.029','pain.013','pain.014','ipn.status','ipn.events','ipn.delivery','ipn.directory','ipn.cop.request','ipn.cop.pending','ipn.cop.answer','ipn.cop.status','ipn.liquidity'));

@@ -8,16 +8,14 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-/** Durable cross-protocol identity correlation. All operations run inside the caller's
+/** Durable ISO 20022 identity correlation. All operations run inside the caller's
  * financial transaction, so identities, reservations and receipts commit or roll back together. */
 public final class TransactionIdentity {
     private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
     private static final Pattern VALUE=Pattern.compile("[\\x21-\\x7e]{1,64}");
-    private static final Pattern INSTITUTION=Pattern.compile("[0-9]{1,11}");
     private TransactionIdentity(){}
 
-    public enum Namespace { ISO20022_UETR, ISO20022_MSGID, ISO20022_TXID, ISO20022_RTRID, ISO20022_CXLID,
-        ISO8583_STAN, ISO8583_RRN, ISO8583_LIFECYCLE }
+    public enum Namespace { ISO20022_UETR, ISO20022_MSGID, ISO20022_TXID, ISO20022_RTRID, ISO20022_CXLID }
 
     /** A unique key. Scope always begins with the asserting participant, except the global UETR. */
     public record Key(Namespace namespace,String scope,String value){
@@ -32,19 +30,6 @@ public final class TransactionIdentity {
         public static Key transactionId(String instructing,String txId){return scoped(Namespace.ISO20022_TXID,instructing,txId);}
         public static Key returnId(String instructing,String rtrId){return scoped(Namespace.ISO20022_RTRID,instructing,rtrId);}
         public static Key cancellationId(String instructing,String cxlId){return scoped(Namespace.ISO20022_CXLID,instructing,cxlId);}
-        /** Annex F: STAN identifies one exchange, scoped by acquirer and the full transmission instant. */
-        public static Key stan(String participant,String acquirer,java.time.Instant transmitted,String stan){
-            institution(acquirer);
-            if(transmitted==null||stan==null||!stan.matches("[0-9]{1,12}"))throw new ClearingException("identity_invalid");
-            return new Key(Namespace.ISO8583_STAN,member(participant)+"|"+acquirer+"|"+transmitted,stan);
-        }
-        /** RRN is permanent per acquirer here. Bilateral rollover windows are not assumed. */
-        public static Key rrn(String participant,String acquirer,String rrn){
-            institution(acquirer);return new Key(Namespace.ISO8583_RRN,member(participant)+"|"+acquirer,rrn);
-        }
-        public static Key lifecycle(String participant,String acquirer,String lifecycle){
-            institution(acquirer);return new Key(Namespace.ISO8583_LIFECYCLE,member(participant)+"|"+acquirer,lifecycle);
-        }
         private static Key scoped(Namespace ns,String instructing,String value){return new Key(ns,member(instructing),value);}
     }
     public record Listed(String namespace,String scope,String value,String owner){}
@@ -105,8 +90,5 @@ public final class TransactionIdentity {
     }
     private static String member(String id){
         if(id==null||!MEMBER.matcher(id).matches())throw new ClearingException("identity_invalid");return id;
-    }
-    private static void institution(String id){
-        if(id==null||!INSTITUTION.matcher(id).matches())throw new ClearingException("identity_invalid");
     }
 }

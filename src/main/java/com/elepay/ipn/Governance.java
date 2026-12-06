@@ -21,13 +21,6 @@ public final class Governance {
     public static Proposal resume(Connection c,UUID id,String scope,String reason)throws SQLException{
         return propose(c,id,"RESUME",scope,null,null,null,null,reason);
     }
-    public static Proposal provisionMac(Connection c,UUID id,String participant,String keyId,String handle,
-                                        OffsetDateTime from,OffsetDateTime until,String reason)throws SQLException{
-        return propose(c,id,"MAC_PROVISION",participant,keyId,handle,from,until,reason);
-    }
-    public static Proposal revokeMac(Connection c,UUID id,String participant,String keyId,String handle,String reason)throws SQLException{
-        return propose(c,id,"MAC_REVOKE",participant,keyId,handle,null,null,reason);
-    }
     private static Proposal propose(Connection c,UUID id,String action,String target,String keyId,String handle,
                                      OffsetDateTime from,OffsetDateTime until,String reason)throws SQLException{
         try(var p=c.prepareStatement("SELECT gov_propose(?,?,?,?,?,?,? ,?)")){

@@ -41,10 +41,6 @@ jobs:
         run: mvn -B clean package dependency:copy-dependencies
       - name: Verify hybrid signatures and XML rejection
         run: java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.SecurityChecks
-      - name: Verify ISO 8583 codec and development echo
-        env:
-          IPN_ENV: development
-        run: java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.Iso8583Checks
       - name: Verify migrations, settlement and event delivery
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -68,8 +64,6 @@ jobs:
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.ParticipantAuthChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.IngressChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.IsoChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.InteropChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.InteropPostgresChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.GovernanceChecks
           java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit
           if IPN_ENV=production java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit; then

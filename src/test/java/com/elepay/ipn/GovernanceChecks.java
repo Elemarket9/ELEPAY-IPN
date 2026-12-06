@@ -2,7 +2,6 @@ package com.elepay.ipn;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.time.OffsetDateTime;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -64,31 +63,17 @@ public final class GovernanceChecks {
             check(ledger.reconcile(),"global freeze reconciliation");
             var all=Governance.resume(maker,UUID.randomUUID(),"*","global recovery");
             Governance.approve(checker,all.id(),Governance.review(checker,all.id()).digest());
-            var from=OffsetDateTime.now().minusMinutes(1);var until=from.plusHours(1);
-            var key=Governance.provisionMac(maker,UUID.randomUUID(),"BANK-C","gov-test","test-hsm-reference",from,until,"key rotation");
-            check(Governance.review(checker,key.id()).handle().equals("test-hsm-reference"),"key exact reference");
-            check(!keyAvailable(app,"gov-test"),"proposal alone not active");
-            Governance.approve(checker,key.id(),key.digest());
-            check(keyAvailable(app,"gov-test"),"approved key active");
-            var revoke=Governance.revokeMac(maker,UUID.randomUUID(),"BANK-C","gov-test","test-hsm-reference","key retired");
-            Governance.approve(checker,revoke.id(),revoke.digest());
-            check(!keyAvailable(app,"gov-test"),"approved revoke effective");
             expect("42501",()->{try(var s=app.createStatement()){s.executeUpdate("UPDATE governance_controls SET paused=false");}});
             expect("42501",()->{try(var s=maker.createStatement()){s.executeUpdate("DELETE FROM governance_audit");}});
             check(ledger.reconcile(),"governance leaves ledger reconciled");
         }
-        System.out.println("PASS: maker-checker exact action, stale revision, role separation, one-shot approval, participant/global freeze, retained holds, concurrent drain and MAC provisioning/revocation");
+        System.out.println("PASS: maker-checker exact action, stale revision, role separation, one-shot approval, participant/global freeze, retained holds, concurrent drain");
     }
     private Connection session(String role)throws SQLException{
         var c=owner.getConnection();
         try(var s=c.createStatement()){s.execute("SET SESSION AUTHORIZATION "+role);s.execute("SET lock_timeout='5s'");}
         catch(SQLException e){c.close();throw e;}
         return c;
-    }
-    private static boolean keyAvailable(Connection c,String key)throws SQLException{
-        try(var p=c.prepareStatement("SELECT handle FROM locked_iso8583_mac_key('BANK-C',?,clock_timestamp())")){
-            p.setString(1,key);try(var r=p.executeQuery()){return r.next();}
-        }
     }
     private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
     private static void expect(String state,Action a)throws Exception{

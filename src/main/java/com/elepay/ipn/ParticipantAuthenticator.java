@@ -22,6 +22,7 @@ import javax.sql.DataSource;
  */
 public final class ParticipantAuthenticator {
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
+    private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014","ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status","ipn.liquidity");
     private final DataSource source;
 
     public ParticipantAuthenticator(DataSource source) { this.source=Objects.requireNonNull(source); }
@@ -41,7 +42,7 @@ public final class ParticipantAuthenticator {
     // Package-private transport seam for integration tests with synthetic fingerprints.
     boolean authenticateTrustedFingerprint(String actor,String cert,HybridVerifier.Message message,
                                            byte[] pq,byte[] classical) throws SQLException {
-        if (message==null || actor==null || !actor.equals(message.participant()) ||
+        if (message==null || !ALLOWED_OPERATIONS.contains(message.operation()) || actor==null || !actor.equals(message.participant()) ||
                 cert==null || !FINGERPRINT.matcher(cert).matches() || pq==null || classical==null ||
                 pq.length!=3309 || classical.length<8 || classical.length>72) return false;
         byte[] pqCopy=pq.clone(), ecCopy=classical.clone();

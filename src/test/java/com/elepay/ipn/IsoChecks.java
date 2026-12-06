@@ -23,11 +23,6 @@ public final class IsoChecks {
     private final IsoClearingProcessor processor;
     private final ParticipantAuthenticator auth=new ParticipantAuthenticator(runtime);
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
-    private final java.util.Map<String,javax.crypto.SecretKey> macKeys=new java.util.HashMap<>();
-    private final ParticipantMac mac=new ParticipantMac((handle,input,tag)->{
-        if(!macKeys.containsKey(handle))throw new java.security.GeneralSecurityException("test token missing");
-        return java.security.MessageDigest.isEqual(testMac(handle,input),tag);
-    });
     private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
     private record Payment(UUID id,String msg,String end,String tx,Instant at){}
     private IsoChecks()throws Exception{profile=new IsoProfile();processor=new IsoClearingProcessor(runtime,profile);}
@@ -40,7 +35,6 @@ public final class IsoChecks {
         nativeRisk(a,b);
         bahChecks(a,b);
         rtpChecks(a,b,c);
-        iso8583Routing(a,b,c);
         Payment p=payment();
         String xml=credit(p,"10.25");
         check(profile.parse("pacs.008",A,p.at(),bytes(xml)) instanceof IsoProfile.Credit,"schema and business validation");
@@ -63,6 +57,11 @@ public final class IsoChecks {
         expect(processor.process(A,req),"PDNG");
         expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
         check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.AWAITING,"reserved");
+        try(var c=runtime.getConnection()){
+            check(p.id().equals(TransactionIdentity.resolve(c,A,TransactionIdentity.Key.uetr(p.id()))),"native UETR identity");
+            check(p.id().equals(TransactionIdentity.resolve(c,B,TransactionIdentity.Key.messageId(A,p.msg()))),"receiver identity correlation");
+            check(TransactionIdentity.resolve(c,C,TransactionIdentity.Key.uetr(p.id()))==null,"foreign identity hidden");
+        }
         error(processor.process(A,admit(a,"pacs.008",p.at(),xml.replace("10.25","11.25"))),"iso_message_id_conflict");
         Payment duplicate=new Payment(p.id(),shortId(),p.end(),shortId(),p.at());
         error(processor.process(A,admit(a,"pacs.008",p.at(),credit(duplicate,"10.25"))),"iso_uetr_conflict");
@@ -93,16 +92,10 @@ public final class IsoChecks {
         expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
         expect(processor.process(A,admit(a,"pacs.028",p.at(),inquiry(p,A))),"ACSC");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"original receipt replay after settlement");
-        Instant bridgeAt=Instant.now();
-        var bridgeRouter=new Iso8583Router(runtime,mac);
-        byte[] collision=wire8583("0200",p.id(),B,"000000001025","CROSS0000001","TERMA001",null,bridgeAt,Iso8583Codec.Bitmap.BINARY);
-        UUID cross=admitMac(a,Iso8583Router.RESERVE,bridgeAt,collision,"v2","test-a-2",false);
-        check("iso8583_duplicate_conflict".equals(bridgeRouter.process(A,cross).error()),"8583 cannot adopt a 20022 UUID");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"cross-protocol conflict no double post");
         Payment insufficient=payment();
         error(processor.process(A,admit(a,"pacs.008",insufficient.at(),credit(insufficient,"2000.00"))),"insufficient_prefund");
         check(count("SELECT count(*) FROM transfers WHERE id=?",insufficient.id())==0,"actual insufficient prefund rolls back");
-        System.out.println("PASS: post-finality original receipt replay, cross-protocol UUID exclusion and real insufficient prefund");
+        System.out.println("PASS: post-finality original receipt replay, real insufficient prefund");
         byte[] finalReport=reports.report(B,decision);
         check(new String(finalReport,StandardCharsets.UTF_8).contains("<TxSts>ACSC</TxSts>"),"final report");
         check(java.util.Arrays.equals(finalReport,reports.report(B,decision)),"stable report");
@@ -217,183 +210,6 @@ public final class IsoChecks {
             }
         }
         System.out.println("PASS: all eleven pinned XML schemas reject XXE, invalid structures, malformed bytes and oversized documents");
-    }
-    private void iso8583Routing(Keys a,Keys b,Keys c)throws Exception{
-        execute("INSERT INTO iso8583_dev_profiles VALUES ('BANK-A','BINARY','TERMA001'),('BANK-B','HEX_ASCII','TERMB001')");
-        provisionMac(A,"v1","test-a-1","now()-interval '1 hour'","now()+interval '1 hour'");
-        provisionMac(B,"v1","test-b-1","now()-interval '1 hour'","now()+interval '1 hour'");
-        var router=new Iso8583Router(runtime,mac);
-        UUID id=UUID.randomUUID();Instant at=Instant.now();
-        String rrn="TEST00000001";
-        byte[] raw=wire8583("0200",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
-        UUID q1=admit8583(a,Iso8583Router.RESERVE,at,raw),q2=admit8583(a,Iso8583Router.RESERVE,at,raw);
-        try(var pool=Executors.newFixedThreadPool(2)){
-            var x=pool.submit(()->router.process(A,q1));var y=pool.submit(()->router.process(A,q2));
-            response8583(x.get(),Iso8583Codec.Bitmap.BINARY,"0210","09");
-            response8583(y.get(),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        }
-        check(java.util.Arrays.equals(router.process(A,q1).response(),router.process(A,q2).response()),"exact duplicate response");
-        check(count("SELECT count(*) FROM transfers WHERE id=?",id)==1,"one reserve");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==0,"no premature settlement");
-        check(ledger.inquiry(A,id).amount().toPlainString().equals("10.2500"),"GHS minor units");
-        UUID conflicting=admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",id,B,"000000001026",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY));
-        check("iso8583_duplicate_conflict".equals(router.process(A,conflicting).error()),"conflicting amount");
-        UUID unauth=admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",id,B,"000000001025",rrn,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY));
-        check("iso8583_transfer_not_found".equals(router.process(A,unauth).error()),"sender cannot settle");
-        UUID noProfile=admit8583(c,Iso8583Router.INQUIRE,at,raw);
-        check("iso8583_profile_not_enabled".equals(router.process(C,noProfile).error()),"not enrolled");
-        byte[] wrong=wire8583("0220",id,A,"000000001026",rrn,"TERMB001","00",at,Iso8583Codec.Bitmap.HEX_ASCII);
-        check("iso8583_original_reference_mismatch".equals(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wrong)).error()),"exact original amount");
-        byte[] accept=wire8583("0220",id,A,"000000001025",rrn,"TERMB001","00",at,Iso8583Codec.Bitmap.HEX_ASCII);
-        UUID r1=admit8583(b,Iso8583Router.DECIDE,at,accept),r2=admit8583(b,Iso8583Router.DECIDE,at,accept);
-        try(var pool=Executors.newFixedThreadPool(2)){
-            var x=pool.submit(()->router.process(B,r1));var y=pool.submit(()->router.process(B,r2));
-            response8583(x.get(),Iso8583Codec.Bitmap.HEX_ASCII,"0230","00");
-            response8583(y.get(),Iso8583Codec.Bitmap.HEX_ASCII,"0230","00");
-        }
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"one final posting");
-        Payment cross=new Payment(id,shortId(),shortId(),shortId(),Instant.now());
-        error(processor.process(A,admit(a,"pacs.008",cross.at(),credit(cross,"10.25"))),"iso_uetr_conflict");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"20022 cannot adopt 8583 UUID");
-        response8583(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,raw)),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        byte[] inquiry=wire8583("0600",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
-        response8583(router.process(A,admit8583(a,Iso8583Router.INQUIRE,at,inquiry)),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        byte[] reject=wire8583("0220",id,A,"000000001025",rrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII);
-        check("decision_conflict".equals(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,reject)).error()),"finality preserved");
-        UUID rejectId=UUID.randomUUID();String rejectRrn="TEST00000002";
-        response8583(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",rejectId,B,"000000000100",rejectRrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",rejectId,A,"000000000100",rejectRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",rejectId)==0,"rejected reserve released without posting");
-        UUID other=UUID.randomUUID();
-        check("iso8583_duplicate_conflict".equals(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",other,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY))).error()),"RRN collision");
-        check(count("SELECT count(*) FROM transfers WHERE id=?",other)==0,"duplicate no reserve");
-        UUID failed=UUID.randomUUID();String failedRrn="TEST00000003";
-        UUID retry=admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",failed,B,"000000000100",failedRrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY));
-        execute("CREATE FUNCTION fixture_8583_failure() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN RAISE EXCEPTION 'fixture'; END; $fixture$");
-        execute("CREATE TRIGGER fixture_8583_failure BEFORE INSERT ON iso8583_results FOR EACH ROW EXECUTE FUNCTION fixture_8583_failure()");
-        try{
-            try{router.process(A,retry);throw new AssertionError("expected failure");}catch(SQLException e){check("P0001".equals(e.getSQLState()),e.toString());}
-            check(count("SELECT count(*) FROM transfers WHERE id=?",failed)==0,"receipt failure rolls back reserve");
-        }finally{execute("DROP TRIGGER fixture_8583_failure ON iso8583_results");execute("DROP FUNCTION fixture_8583_failure()");}
-        response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",failed,A,"000000000100",failedRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
-        iso8583Reversals(a,b,id,rrn);
-        macChecks(a,id,rrn);
-        check(ledger.reconcile(),"8583 journal reconciles");
-        System.out.println("PASS: ISO8583 signed routing, binary/hex participant profiles, replay, receiver authority, finality, rejection and atomic rollback");
-    }
-    private void iso8583Reversals(Keys a,Keys b,UUID original,String originalRrn)throws Exception{
-        var router=new Iso8583Router(runtime,mac);
-        Instant at=Instant.now();
-        UUID v1=UUID.randomUUID(),v2=UUID.randomUUID();
-        String r1="REV000000001",r2="REV000000002";
-        byte[] one=reverse8583(v1,original,originalRrn,"000000000600",r1,at);
-        byte[] two=reverse8583(v2,original,originalRrn,"000000000600",r2,at);
-        UUID q1=admit8583(b,Iso8583Router.REVERSE,at,one),q2=admit8583(b,Iso8583Router.REVERSE,at,two);
-        Iso8583Router.Result x,y;
-        try(var pool=Executors.newFixedThreadPool(2)){
-            var f=pool.submit(()->router.process(B,q1));var g=pool.submit(()->router.process(B,q2));
-            x=f.get();y=g.get();
-        }
-        boolean first=x.error()==null;
-        response8583(first?x:y,Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        check("iso8583_reversal_limit".equals((first?y:x).error()),"concurrent cap");
-        UUID winner=first?v1:v2;String rrn=first?r1:r2;
-        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,first?one:two)),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        check(count("SELECT count(*) FROM iso8583_reversals WHERE original_transfer=?",original)==1,"single immutable link");
-        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",winner,B,"000000000600",rrn,"TERMA001","05",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","05");
-        UUID partial=UUID.randomUUID();String pr="REV000000003";
-        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(partial,original,originalRrn,"000000000425",pr,at))),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",partial,B,"000000000425",pr,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","00");
-        UUID remaining=UUID.randomUUID();String rem="REV000000004";
-        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(remaining,original,originalRrn,"000000000600",rem,at))),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",remaining,B,"000000000600",rem,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","00");
-        UUID excess=UUID.randomUUID();
-        check("iso8583_reversal_limit".equals(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(excess,original,originalRrn,"000000000001","REV000000005",at))).error()),"cap exhausted");
-        check("iso8583_original_reference_mismatch".equals(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(UUID.randomUUID(),original,"WRONG0000000","000000000001","REV000000006",at))).error()),"exact original reference");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",original)==1&&ledger.inquiry(A,original).state()==JdbcClearingStore.State.SETTLED_FINAL,"original unchanged");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",partial)==1&&count("SELECT count(*) FROM journal WHERE transfer=?",remaining)==1,"two compensating postings");
-        System.out.println("PASS: ISO8583 synthetic reversals, concurrent cap, replay, rejection recovery, exact original reference and immutable finality");
-    }
-    private static byte[] reverse8583(UUID id,UUID original,String originalRrn,String amount,String rrn,Instant at){
-        var codec=Iso8583Router.codec(Iso8583Codec.Bitmap.HEX_ASCII);
-        var fields=new java.util.TreeMap<>(codec.decode(wire8583("0420",id,A,amount,rrn,"TERMB001",null,at,Iso8583Codec.Bitmap.HEX_ASCII)).fields());
-        fields.put(61,bytes("123456"+originalRrn));fields.put(63,bytes(original.toString()));
-        return codec.encode(new Iso8583Codec.Message("0420",fields));
-    }
-    private void macChecks(Keys a,UUID original,String rrn)throws Exception{
-        var router=new Iso8583Router(runtime,mac);
-        Instant at=Instant.now();
-        byte[] inquiry=wire8583("0600",original,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
-        UUID old=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",false);
-        response8583(router.process(A,old),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        check("iso8583_mac_frame_invalid".equals(router.process(A,admitMacRaw(a,Iso8583Router.INQUIRE,at,UUID.randomUUID(),inquiry)).error()),"bare signed ISO cannot bypass MAC");
-        check("iso8583_mac_invalid".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",true)).error()),"tampered MAC");
-        check("iso8583_mac_invalid".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-b-1",false)).error()),"cross-participant key");
-        check("iso8583_mac_key_unavailable".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"missing","test-a-1",false)).error()),"unknown key");
-        UUID replayId=UUID.randomUUID();
-        byte[] tag=testMac("test-a-1",ParticipantMac.input(A,Iso8583Router.INQUIRE,replayId,"v1",inquiry));
-        byte[] frame=ParticipantMac.pack(new ParticipantMac.Frame("v1",inquiry,tag));
-        check("iso8583_mac_invalid".equals(router.process(A,admitMacRaw(a,Iso8583Router.INQUIRE,at,UUID.randomUUID(),frame)).error()),"MAC binds request UUID");
-        provisionMac(A,"v2","test-a-2","now()-interval '1 hour'","now()+interval '1 hour'");
-        response8583(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false)),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        UUID beforeRevoke=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",false);
-        execute("UPDATE iso8583_mac_keys SET revoked_at=now() WHERE participant='BANK-A' AND key_id='v1'");
-        check("iso8583_mac_key_unavailable".equals(router.process(A,beforeRevoke).error()),"revocation blocks admitted unprocessed message");
-        response8583(router.process(A,old),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        response8583(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false)),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        try{execute("UPDATE iso8583_mac_keys SET revoked_at=NULL WHERE participant='BANK-A' AND key_id='v1'");throw new AssertionError("unrevoked key");}
-        catch(SQLException e){check("23514".equals(e.getSQLState()),e.toString());}
-        provisionMac(A,"expired","test-a-expired","now()-interval '2 hours'","now()-interval '1 hour'");
-        check("iso8583_mac_key_unavailable".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"expired","test-a-expired",false)).error()),"expired key");
-        try(var c=runtime.getConnection();var s=c.createStatement()){
-            try{s.executeQuery("SELECT * FROM iso8583_mac_keys");throw new AssertionError("registry exposed");}
-            catch(SQLException e){check("42501".equals(e.getSQLState()),e.toString());}
-        }
-        UUID retry=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false);
-        var outage=new Iso8583Router(runtime,new ParticipantMac((handle,input,t)->{throw new java.security.GeneralSecurityException("test outage");}));
-        try{outage.process(A,retry);throw new AssertionError("outage accepted");}
-        catch(java.sql.SQLTransientException e){check("08006".equals(e.getSQLState()),e.toString());}
-        check(count("SELECT count(*) FROM iso8583_results WHERE request_id=?",retry)==0,"outage no terminal receipt");
-        response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        System.out.println("PASS: mandatory ISO8583 MAC, participant/request binding, rotation, revocation, expiry, registry isolation and outage retry");
-    }
-    private byte[] testMac(String handle,byte[] input)throws java.security.GeneralSecurityException{
-        var h=javax.crypto.Mac.getInstance("HmacSHA256");h.init(macKeys.get(handle));return h.doFinal(input);
-    }
-    private void provisionMac(String actor,String kid,String handle,String from,String until)throws Exception{
-        var generator=javax.crypto.KeyGenerator.getInstance("HmacSHA256");generator.init(256);
-        macKeys.put(handle,generator.generateKey());
-        execute("INSERT INTO iso8583_mac_keys(participant,key_id,handle,valid_from,valid_until) VALUES ('"+actor+"','"+kid+"','"+handle+"',"+from+","+until+")");
-    }
-    private UUID admit8583(Keys k,String op,Instant at,byte[] body)throws Exception{
-        if(k.actor().equals(C))return admitMacRaw(k,op,at,UUID.randomUUID(),body);
-        return admitMac(k,op,at,body,"v1",k.actor().equals(A)?"test-a-1":"test-b-1",false);
-    }
-    private UUID admitMac(Keys k,String op,Instant at,byte[] body,String kid,String handle,boolean tamper)throws Exception{
-        UUID id=UUID.randomUUID();
-        byte[] tag=testMac(handle,ParticipantMac.input(k.actor(),op,id,kid,body));
-        if(tamper)tag[0]^=1;
-        return admitMacRaw(k,op,at,id,ParticipantMac.pack(new ParticipantMac.Frame(kid,body,tag)));
-    }
-    private UUID admitMacRaw(Keys k,String op,Instant at,UUID requestId,byte[] body)throws Exception{
-        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,requestId,at,body);
-        check(auth.authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"8583 signed admission");
-        return m.requestId();
-    }
-    private static byte[] wire8583(String mti,UUID id,String peer,String amount,String rrn,String terminal,String code,Instant at,Iso8583Codec.Bitmap bitmap){
-        var fields=new java.util.TreeMap<Integer,byte[]>();
-        fields.put(3,bytes("400000"));fields.put(4,bytes(amount));
-        fields.put(7,bytes(java.time.format.DateTimeFormatter.ofPattern("MMddHHmmss").withZone(java.time.ZoneOffset.UTC).format(at)));
-        fields.put(11,bytes("123456"));fields.put(37,bytes(rrn));fields.put(41,bytes(terminal));
-        fields.put(48,bytes(peer));fields.put(49,bytes("936"));fields.put(62,bytes(id.toString()));
-        if(code!=null)fields.put(39,bytes(code));
-        return Iso8583Router.codec(bitmap).encode(new Iso8583Codec.Message(mti,fields));
-    }
-    private static void response8583(Iso8583Router.Result result,Iso8583Codec.Bitmap bitmap,String mti,String code){
-        check(result.error()==null,"8583 error: "+result.error());
-        var m=Iso8583Router.codec(bitmap).decode(result.response());
-        check(mti.equals(m.mti())&&code.equals(new String(m.field(39),StandardCharsets.US_ASCII)),"8583 response");
     }
     private void rtpChecks(Keys a,Keys b,Keys c)throws Exception{
         var view=new IsoRequestToPay(runtime);
