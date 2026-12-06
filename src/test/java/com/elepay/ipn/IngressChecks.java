@@ -53,10 +53,12 @@ public final class IngressChecks {
         SSLContext server=context(dir,"server","server-trust");
         SSLContext clientA=context(dir,"a","client-trust"),clientB=context(dir,"b","client-trust");
         SSLContext foreign=context(dir,"foreign","client-trust"),anonymous=context(dir,null,"client-trust");
-        nativeHttps(server,clientA,clientB,a,b);
-        var auth=new ParticipantAuthenticator(runtime);
-        try(var gateA=new ParticipantIngress(server,"BANK-A",auth,0,1,1,100);
-            var gateB=new ParticipantIngress(server,"BANK-B",auth,0,1,1,100)){
+        var dbA=gatewayLogin("test_gateway_a","BANK-A");
+        var dbB=gatewayLogin("test_gateway_b","BANK-B");
+        isolationChecks(dbA,dbB);
+        nativeHttps(server,clientA,clientB,a,b,dbA,dbB);
+        try(var gateA=new ParticipantIngress(server,"BANK-A",new ParticipantAuthenticator(dbA),0,1,1,100);
+            var gateB=new ParticipantIngress(server,"BANK-B",new ParticipantAuthenticator(dbB),0,1,1,100)){
             Signed first=signed("BANK-A",a);
             check(send(clientA,gateA.port(),first)==1,"TLS admission");
             check(send(clientA,gateA.port(),first)==0,"replay");
@@ -89,12 +91,63 @@ public final class IngressChecks {
             System.out.println("PASS: replay claim and inbox commit or roll back together");
         }
     }
-    private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b)throws Exception{
-        var api=new NativeParticipantApi(runtime);
+    private PGSimpleDataSource gatewayLogin(String login,String actor)throws Exception{
+        // Disposable roles only; production credentials are supplied by the deployment secret manager.
+        if(!login.matches("test_gateway_[ab]"))throw new IllegalArgumentException("fixture");
+        execute("CREATE ROLE "+login+" LOGIN IN ROLE ipn_gateway NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 6 PASSWORD 'disposable-gateway-test-password'");
+        try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO gateway_principals VALUES(?::name,?)")){
+            p.setString(1,login);p.setString(2,actor);p.executeUpdate();
+        }
+        var db=new PGSimpleDataSource();db.setURL(owner.getURL());db.setUser(login);
+        db.setPassword("disposable-gateway-test-password");db.setConnectTimeout(5);db.setSocketTimeout(10);
+        return db;
+    }
+    private void isolationChecks(PGSimpleDataSource dbA,PGSimpleDataSource dbB)throws Exception{
+        GatewayIsolation.check(dbA,"BANK-A");GatewayIsolation.check(dbB,"BANK-B");
+        try{GatewayIsolation.check(dbA,"BANK-B");throw new AssertionError("foreign gateway boot");}
+        catch(IllegalStateException expected){/* fail closed */}
+        try{GatewayIsolation.check(runtime,"BANK-A");throw new AssertionError("core gateway boot");}
+        catch(IllegalStateException expected){/* fail closed */}
+        UUID id=UUID.randomUUID();
+        try(var c=dbA.getConnection();var st=c.createStatement()){
+            st.execute("SET ipn.participant='BANK-B'");
+            for(String query:List.of(
+                "SELECT * FROM journal","SELECT * FROM positions","SELECT * FROM participant_certificates",
+                "SELECT * FROM participant_signing_keys","SELECT * FROM ingress_inbox","SELECT * FROM gateway_principals",
+                "SELECT * FROM iso_processing_results","SELECT * FROM participant_event","SELECT * FROM native_cop_answers",
+                "UPDATE positions SET available=available","SET ROLE ipn_app","CREATE TABLE public.gateway_escape(id int)",
+                "SELECT * FROM native_locked_dispatch('BANK-A','"+id+"')",
+                "SELECT claim_native_dispatch('BANK-A')",
+                "SELECT * FROM gateway_status('BANK-B','"+id+"')",
+                "SELECT * FROM gateway_events('BANK-B',0)",
+                "SELECT * FROM gateway_delivery('BANK-B','"+id+"')",
+                "SELECT * FROM gateway_cop_status('BANK-B','"+id+"')",
+                "SELECT * FROM gateway_cop_pending('BANK-B')",
+                "SELECT * FROM gateway_liquidity('BANK-B')",
+                "SELECT gateway_directory('BANK-B','BANK-C')",
+                "SELECT * FROM gateway_credentials('BANK-B','tls-test','"+"0".repeat(64)+"')",
+                "SELECT gateway_claim('BANK-B','"+id+"','tls-test','"+"0".repeat(64)+"','pacs.008',decode('00','hex'),now()::text,now(),decode('00','hex'),decode('00','hex'),decode('00','hex'))")){
+                try{st.execute(query);throw new AssertionError("gateway privilege escape: "+query);}
+                catch(java.sql.SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+            }
+            try(var rows=st.executeQuery("SELECT gateway_bound_actor()")){rows.next();check("BANK-A".equals(rows.getString(1)),"database identity cannot be overridden");}
+            try(var rows=st.executeQuery("SELECT * FROM gateway_liquidity('BANK-A')")){check(rows.next(),"own balance readable");}
+        }
+        // Exhaust A's database login connection budget, then verify B still has capacity.
+        var occupied=new ArrayList<java.sql.Connection>();
+        try{
+            for(int i=0;i<6;i++)occupied.add(dbA.getConnection());
+            try(var excess=dbA.getConnection()){throw new AssertionError("connection limit exceeded: "+excess);}
+            catch(java.sql.SQLException denied){check("53300".equals(denied.getSQLState()),denied.toString());}
+            GatewayIsolation.check(dbB,"BANK-B");
+        }finally{for(var connection:occupied)connection.close();}
+        System.out.println("PASS: separate participant SQL identities, cross-bank denial, no ledger access, independent login connection budgets");
+    }
+    private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b,PGSimpleDataSource dbA,PGSimpleDataSource dbB)throws Exception{
         Signing outbound=signing();
         var responseSigner=new NativeResponseSigner("switch-test",outbound.pq().getPrivate(),outbound.ec().getPrivate());
-        try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(runtime),api,responseSigner,0,2,8);
-            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(runtime),api,responseSigner,0,2,8);
+        try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(dbA),new NativeParticipantApi(dbA),responseSigner,0,2,8);
+            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(dbB),new NativeParticipantApi(dbB),responseSigner,0,2,8);
             var client=java.net.http.HttpClient.newBuilder().sslContext(clientA).version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(java.time.Duration.ofSeconds(5)).build();
             var wrong=java.net.http.HttpClient.newBuilder().sslContext(clientB).version(java.net.http.HttpClient.Version.HTTP_1_1)
