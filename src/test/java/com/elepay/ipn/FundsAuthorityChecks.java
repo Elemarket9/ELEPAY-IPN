@@ -33,6 +33,7 @@ public final class FundsAuthorityChecks {
         compromisedRuntimeCannotWriteMoney();
         compromisedRuntimeCannotRedirectOrInflate();
         compromisedGatewayCannotMoveMoney();
+        unsignedTerminalDecisionDenied();
         check(ledger.reconcile(),"reconciliation after attacks");
         System.out.println("PASS: funds authority: runtime and gateway compromise each refused, signed transfers settle");
     }
@@ -42,7 +43,7 @@ public final class FundsAuthorityChecks {
         UUID id=UUID.randomUUID();
         check(signer.authorize(A,B,id,"7.25"),"gateway admits signed instruction");
         ledger.reserve(A,B,id,"7.25");
-        check(ledger.decide(B,id,JdbcClearingStore.Decision.ACCEPT).state()==JdbcClearingStore.State.SETTLED_FINAL,"settled");
+        check(signer.decide(ledger,B,id,JdbcClearingStore.Decision.ACCEPT).state()==JdbcClearingStore.State.SETTLED_FINAL,"settled");
         check(available(A).equals(a0.subtract(new BigDecimal("7.2500"))),"sender debited exactly");
         check(available(B).equals(b0.add(new BigDecimal("7.2500"))),"receiver credited exactly");
         expectCode("debit_not_authorized",()->ledger.reserve(A,B,UUID.randomUUID(),"1.00"));
@@ -77,12 +78,12 @@ public final class FundsAuthorityChecks {
         expectSql("P3402",()->reserveFn(A,C,id,"3.00",hash,source));               // redirect to another bank
         expectSql("P3402",()->reserveFn(A,B,id,"300.00",hash,source));             // inflate
         expectSql("P3402",()->reserveFn(A,B,UUID.randomUUID(),"3.00",hash,source)); // reuse for another transfer
-        expectSql("P3402",()->reserveFn(B,A,id,"3.00",hash,source));               // someone else's mandate
-        expectSql("P3402",()->reserveFn(A,B,UUID.randomUUID(),"1.00",hash,UUID.randomUUID())); // invented
-        expectSql("P3402",()->reserveFn(A,B,UUID.randomUUID(),"1.00",hash,null));
+        expectSql("P3501",()->reserveFn(B,A,id,"3.00",hash,source));               // someone else's mandate
+        expectSql("P3501",()->reserveFn(A,B,UUID.randomUUID(),"1.00",hash,UUID.randomUUID())); // invented
+        expectSql("P3501",()->reserveFn(A,B,UUID.randomUUID(),"1.00",hash,null));
         // The genuine instruction still executes exactly once, and only to its own receiver.
         reserveFn(A,B,id,"3.00",hash,source);
-        check(ledger.decide(B,id,JdbcClearingStore.Decision.ACCEPT).state()==JdbcClearingStore.State.SETTLED_FINAL,"settles");
+        check(signer.decide(ledger,B,id,JdbcClearingStore.Decision.ACCEPT).state()==JdbcClearingStore.State.SETTLED_FINAL,"settles");
         expectSql("P3402",()->reserveFn(A,B,UUID.randomUUID(),"3.00",hash,source)); // consumed, bound to its transfer
         check(available(C).equals(c0),"third party untouched");
         System.out.println("PASS: compromised runtime: cannot redirect, inflate, reuse, borrow or invent a debit");
@@ -110,6 +111,10 @@ public final class FundsAuthorityChecks {
             c.commit();
         }
         expectCode("debit_not_authorized",()->ledger.reserve(A,C,forgedTransfer,"50"));
+        signer.verify(A,forgedRequest);
+        expectSql("P3501",()->reserveFn(A,C,forgedTransfer,"50","a".repeat(64),forgedRequest));
+        expectSql("42501",()->execute(runtime,"SELECT authority_record(\u0027FUND-A\u0027,gen_random_uuid(),\u0027DEBIT\u0027,\u0027{}\u0027::jsonb)"));
+        expectSql("42501",()->execute(gateway,"SELECT authority_record(\u0027FUND-A\u0027,gen_random_uuid(),\u0027DEBIT\u0027,\u0027{}\u0027::jsonb)"));
 
         // Inflated mandate over a genuinely signed 1.00 instruction.
         UUID realTransfer=UUID.randomUUID(),realRequest=UUID.randomUUID();
@@ -126,6 +131,16 @@ public final class FundsAuthorityChecks {
         System.out.println("PASS: compromised gateway: no money access, no other bank; forged or inflated mandates refused by clearing re-verification");
     }
 
+    private void unsignedTerminalDecisionDenied()throws Exception{
+        UUID id=UUID.randomUUID();check(signer.authorize(A,B,id,"4.00"),"signed debit");
+        ledger.reserve(A,B,id,"4.00");
+        expectSql("P3502",()->execute(runtime,"SELECT * FROM ipn_decide('FUND-B','"+id+"',true)"));
+        expectSql("P3502",()->execute(runtime,"SELECT * FROM ipn_decide('FUND-B','"+id+"',false)"));
+        check(ledger.inquiry(A,id).state()==JdbcClearingStore.State.AWAITING,"both unsigned decisions denied");
+        signer.decide(ledger,B,id,JdbcClearingStore.Decision.REJECT);
+        check(ledger.inquiry(A,id).state()==JdbcClearingStore.State.REJECTED,"signed rejection releases only sender");
+        System.out.println("PASS: compromised runtime and gateway cannot bypass independent debit or terminal authorization");
+    }
     private static boolean claim(Connection c,TestMandates.Signer s,UUID req,Instant signed,byte[] digest,byte[] body,byte[] pq,byte[] ec)
             throws SQLException{
         OffsetDateTime checked;

@@ -146,7 +146,6 @@ public final class IsoClearingProcessor {
             if(one(c,"SELECT uetr FROM iso_transfer_reference WHERE sender=? AND transaction_id=?",
                     r->r.getObject(1,UUID.class),actor,credit.transactionId())!=null)
                 throw new ClearingException("iso_transaction_id_conflict");
-            CustomerPaymentControl.observe(c,credit);
             var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash,sourceRequest);
             update(c,"INSERT INTO iso_transfer_reference(uetr,sender,original_message_id,end_to_end_id,transaction_id) VALUES(?,?,?,?,?)",
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());

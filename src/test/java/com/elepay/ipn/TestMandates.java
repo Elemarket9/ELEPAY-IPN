@@ -31,7 +31,7 @@ final class TestMandates {
     TestMandates(PGSimpleDataSource admin){this.admin=admin;}
 
     /** Signs and admits a canonical instruction to debit sender. False when the gateway refuses it. */
-    boolean authorize(String sender,String receiver,UUID id,String amount)throws Exception{
+    synchronized boolean authorize(String sender,String receiver,UUID id,String amount)throws Exception{
         BigDecimal exact;
         try{exact=Money.parse(amount);}catch(ClearingException e){return false;}
         if(sender.equals(receiver))return false;
@@ -40,6 +40,47 @@ final class TestMandates {
             DebitMandates.transferBody(sender,receiver,id,exact));
         var terms=DebitMandates.parseTransfer(signed.message().body());
         return admitCanonical(s,signed,terms.receiver(),terms.id(),terms.amount());
+    }
+
+    private IndependentAuthority authority;
+    private synchronized IndependentAuthority authority()throws Exception{
+        if(authority==null){
+            try(var c=admin.getConnection();var s=c.createStatement()){
+                s.execute("""
+                    DO $$ BEGIN
+                    CREATE ROLE test_independent_authority LOGIN IN ROLE ipn_authority CONNECTION LIMIT 8 PASSWORD 'disposable-authority-password';
+                    EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+                    """);
+            }
+            var db=new PGSimpleDataSource();db.setURL(admin.getURL());db.setUser("test_independent_authority");
+            db.setPassword("disposable-authority-password");db.setConnectTimeout(5);db.setSocketTimeout(10);
+            authority=new IndependentAuthority(db,new IsoProfile(),true);authority.checkReady();
+        }
+        return authority;
+    }
+    void verify(String actor,UUID request)throws SQLException{
+        try{authority().verify(actor,request);}
+        catch(SQLException e){throw e;}
+        catch(Exception e){throw new SQLException("test authority unavailable",e);}
+    }
+    /** Internal canonical test decision, never available through the network profile. */
+    JdbcClearingStore.Transfer decide(JdbcClearingStore ledger,String receiver,UUID id,JdbcClearingStore.Decision decision)throws SQLException{
+        try{
+            var signer=signer(receiver);
+            var m=sign(signer,"ipn.decision",UUID.randomUUID(),Instant.now(),
+                (id+"|"+decision.name()).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            try(var c=gatewayLogin(receiver).getConnection()){
+                c.setAutoCommit(false);
+                try(var p=c.prepareStatement("SELECT gateway_claim(?,?,?,?,?,?,?,?,?,?,?)")){
+                    p.setString(1,receiver);p.setObject(2,m.message().requestId());p.setString(3,signer.keyId());p.setString(4,signer.cert());
+                    p.setString(5,m.message().operation());p.setBytes(6,MessageDigest.getInstance("SHA-256").digest(HybridVerifier.signingInput(m.message())));
+                    p.setString(7,m.message().timestamp().toString());p.setObject(8,java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC));
+                    p.setBytes(9,m.message().body());p.setBytes(10,m.pq());p.setBytes(11,m.ec());
+                    try(var r=p.executeQuery()){r.next();if(r.getBoolean(1)){c.commit();verify(receiver,m.message().requestId());}else c.rollback();}
+                }
+            }
+        }catch(Exception e){System.err.println("Fixture decision authorization failed: "+e);}
+        return ledger.decide(receiver,id,decision);
     }
 
     /** The participant's gateway, for the network operations (ISO 20022 mandates via the real authenticator). */
@@ -70,7 +111,7 @@ final class TestMandates {
                     p.setString(1,s.participant());p.setObject(2,m.requestId());p.setString(3,receiver);
                     p.setObject(4,transfer);p.setBigDecimal(5,amount);p.execute();
                 }
-                c.commit();return true;
+                c.commit();verify(s.participant(),m.requestId());return true;
             }catch(SQLException|RuntimeException e){c.rollback();throw e;}
         }
     }
@@ -100,12 +141,12 @@ final class TestMandates {
     /** Authorizes, then reserves through the ordinary clearing API. */
     JdbcClearingStore.Transfer reserve(JdbcClearingStore ledger,String sender,String receiver,UUID id,String amount)
             throws SQLException{
-        try{authorize(sender,receiver,id,amount);}catch(Exception ignored){/* the clearing API reports the refusal */}
+        try{authorize(sender,receiver,id,amount);}catch(Exception failure){System.err.println("Fixture authorization failed: "+failure);}
         return ledger.reserve(sender,receiver,id,amount);
     }
     JdbcClearingStore.Transfer reserve(JdbcClearingStore ledger,String sender,String receiver,UUID id,String amount,String hash)
             throws SQLException{
-        try{authorize(sender,receiver,id,amount);}catch(Exception ignored){/* the clearing API reports the refusal */}
+        try{authorize(sender,receiver,id,amount);}catch(Exception failure){System.err.println("Fixture authorization failed: "+failure);}
         return ledger.reserve(sender,receiver,id,amount,hash);
     }
 

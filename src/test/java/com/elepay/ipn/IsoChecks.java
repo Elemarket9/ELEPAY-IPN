@@ -216,7 +216,25 @@ public final class IsoChecks {
         execute("INSERT INTO customer_risk_policy VALUES('BANK-A',20,10,24,5,60,10000,true)");
         try{
             var payment=payment();String xml=credit(payment,"25.00").replace("TEST2","HOLD-REVIEW");
-            expect(processor.process(A,admit(a,"pacs.008",payment.at(),xml)),"PDNG");
+            UUID source=admit(a,"pacs.008",payment.at(),xml);
+            String digest;
+            try(var c=admin.getConnection();var p=c.prepareStatement("SELECT body FROM ingress_inbox WHERE participant=? AND request_id=?")){
+                p.setString(1,A);p.setObject(2,source);try(var r=p.executeQuery()){r.next();digest=IsoProfile.digest(r.getBytes(1));}
+            }
+            // Bypass the Java processor and call the money procedure directly. The database still
+            // runs risk checks and refuses settlement without receiver evidence and sender review.
+            try(var c=runtime.getConnection()){
+                c.setAutoCommit(false);
+                try(var p=c.prepareStatement("SELECT * FROM ipn_reserve(?,?,?,?,?,?)")){
+                    p.setString(1,A);p.setString(2,B);p.setObject(3,payment.id());p.setBigDecimal(4,new java.math.BigDecimal("25.00"));
+                    p.setString(5,digest);p.setObject(6,source);try(var r=p.executeQuery()){check(r.next(),"direct authorized reserve");}
+                }
+                try(var p=c.prepareStatement("SELECT count(*) FROM gateway_customer_alerts('BANK-A',0) WHERE transfer=? AND review_state='PENDING'")){
+                    p.setObject(1,payment.id());try(var r=p.executeQuery()){r.next();check(r.getInt(1)>=2,"direct money call cannot skip fraud hold");}
+                }
+                c.rollback();
+            }
+            expect(processor.process(A,source),"PDNG");
             check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-A'",payment.id())==1,"one sender mandatory review");
             check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-B'",payment.id())==0,"receiver has no review authority");
             check(nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.alerts","0").json().contains("ADVISORY"),"receiver alert advisory");
@@ -280,6 +298,7 @@ public final class IsoChecks {
     private UUID reviewAdmit(Keys key,String kid,String operation,String body)throws Exception{
         var m=new HybridVerifier.Message(key.actor(),kid,operation,UUID.randomUUID(),Instant.now(),bytes(body));
         check(gatewayFor(key.actor()).authenticateTrustedFingerprint(key.actor(),key.cert(),m,sign("ML-DSA-65",key.pq(),m),sign("SHA256withECDSA",key.ec(),m)),"review admission");
+        if("ipn.customer.review".equals(operation))mandates.verify(key.actor(),m.requestId());
         return m.requestId();
     }
     private void queuedSecurity(Keys a,Keys b)throws Exception{
@@ -483,6 +502,7 @@ public final class IsoChecks {
             IsoEnvelope.pack(IsoEnvelope.header(A,C,IsoProfile.CREDIT,p.msg(),p.at()),bytes(doc)));
         check(!gatewayFor(A).authenticateTrustedFingerprint(A,a.cert(),mutated,pq,ec),"header tamper invalidates both-body signature binding");
         check(gatewayFor(A).authenticateTrustedFingerprint(A,a.cert(),signed,pq,ec),"original signed pair admitted");
+        mandates.verify(A,signed.requestId());
         expect(processor.process(A,signed.requestId()),"PDNG");
         expect(processor.process(A,admitRaw(a,"pacs.008",raw)),"PDNG");
         error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,p.msg(),p.at().plusSeconds(1)),bytes(doc)))),"iso_message_id_conflict");
@@ -506,8 +526,8 @@ public final class IsoChecks {
         check(java.util.Arrays.equals(empty.xml(),IsoEnvelope.unpack(empty.envelope()).document()),"report exact payload");
         check(empty.entries()==0&&empty.opening().toPlainString().equals("100.00")&&empty.through()==0,"empty report");
         UUID outbound=UUID.randomUUID(),inbound=UUID.randomUUID(),pending=UUID.randomUUID();
-        mandates.reserve(ledger,d,e,outbound,"10.50");ledger.decide(e,outbound,JdbcClearingStore.Decision.ACCEPT);
-        mandates.reserve(ledger,e,d,inbound,"4.25");ledger.decide(d,inbound,JdbcClearingStore.Decision.ACCEPT);
+        mandates.reserve(ledger,d,e,outbound,"10.50");mandates.decide(ledger,e,outbound,JdbcClearingStore.Decision.ACCEPT);
+        mandates.reserve(ledger,e,d,inbound,"4.25");mandates.decide(ledger,d,inbound,JdbcClearingStore.Decision.ACCEPT);
         mandates.reserve(ledger,d,e,pending,"3.00");
         var snap=reports.report(d,0);
         check(snap.entries()==2&&snap.opening().toPlainString().equals("100.00")&&snap.closing().toPlainString().equals("93.75")&&snap.available().toPlainString().equals("90.75"),"booked and available balances");
@@ -523,7 +543,7 @@ public final class IsoChecks {
         var first=reports.statement(d,0,2);
         var remainder=reports.statement(d,2,5);
         check(first.entries()==1&&remainder.entries()==1&&first.closing().compareTo(remainder.opening())==0,"adjacent window reconciliation");
-        ledger.decide(e,pending,JdbcClearingStore.Decision.ACCEPT);
+        mandates.decide(ledger,e,pending,JdbcClearingStore.Decision.ACCEPT);
         check(reports.statement(d,0,5).closing().compareTo(statement.closing())==0,"historical cursor stable");
         check(reports.report(d,5).closing().toPlainString().equals("90.75"),"next incremental report");
         var other=reports.report(e,0);
@@ -536,9 +556,9 @@ public final class IsoChecks {
         finally{execute("UPDATE positions SET available=available-1 WHERE participant='BANK-D'");}
         UUID fractional=UUID.randomUUID();mandates.reserve(ledger,d,e,fractional,"0.0001");
         try{reports.report(d,0);throw new AssertionError("fractional amount rounded");}catch(ClearingException x){check("report_currency_precision".equals(x.code()),x.code());}
-        finally{ledger.decide(e,fractional,JdbcClearingStore.Decision.REJECT);}
+        finally{mandates.decide(ledger,e,fractional,JdbcClearingStore.Decision.REJECT);}
         // Limit is fail-closed, not silent truncation.
-        for(int i=0;i<51;i++){UUID id=UUID.randomUUID();mandates.reserve(ledger,d,e,id,"0.01");ledger.decide(e,id,JdbcClearingStore.Decision.ACCEPT);}
+        for(int i=0;i<51;i++){UUID id=UUID.randomUUID();mandates.reserve(ledger,d,e,id,"0.01");mandates.decide(ledger,e,id,JdbcClearingStore.Decision.ACCEPT);}
         try{reports.report(d,0);throw new AssertionError("truncated report");}catch(ClearingException x){check("report_range_too_large".equals(x.code()),x.code());}
         check(reports.statement(d,0,6).entries()==3,"bounded statement still available");
         System.out.println("PASS: camt.052/053 booked and available balances, exact cursor windows, privacy, drift, precision and bounded entries");
@@ -724,6 +744,7 @@ public final class IsoChecks {
     private UUID admitRaw(Keys k,String op,byte[] body)throws Exception{
         var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),Instant.now(),body);
         check(gatewayFor(k.actor()).authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"signed admission");
+        if(java.util.Set.of("pacs.008","pacs.004","pacs.002").contains(op))mandates.verify(k.actor(),m.requestId());
         return m.requestId();
     }
     private static byte[] sign(String alg,KeyPair k,HybridVerifier.Message m)throws Exception{

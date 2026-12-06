@@ -37,11 +37,11 @@ public final class GovernanceChecks {
             }
             expect("P1401",()->mandates.reserve(ledger,"BANK-A","BANK-B",UUID.randomUUID(),"1.00"));
             expect("P1401",()->mandates.reserve(ledger,"BANK-B","BANK-A",UUID.randomUUID(),"1.00"));
-            expect("P1401",()->ledger.decide("BANK-B",pending,JdbcClearingStore.Decision.ACCEPT));
-            expect("P1401",()->ledger.decide("BANK-B",pending,JdbcClearingStore.Decision.REJECT));
+            expect("P1401",()->mandates.decide(ledger,"BANK-B",pending,JdbcClearingStore.Decision.ACCEPT));
+            expect("P1401",()->mandates.decide(ledger,"BANK-B",pending,JdbcClearingStore.Decision.REJECT));
             check(ledger.inquiry("BANK-A",pending).state()==JdbcClearingStore.State.AWAITING,"held funds retained");
             UUID unrelated=UUID.randomUUID();mandates.reserve(ledger,"BANK-B","BANK-C",unrelated,"1.00");
-            ledger.decide("BANK-C",unrelated,JdbcClearingStore.Decision.REJECT);
+            mandates.decide(ledger,"BANK-C",unrelated,JdbcClearingStore.Decision.REJECT);
             check(ledger.reconcile(),"reconcile while paused");
             // V034: the runtime has no direct position writes; the pause trigger still gates even the owner.
             expect("42501",()->{try(var s=app.createStatement()){s.executeUpdate("UPDATE positions SET available=available WHERE participant='BANK-A'");}});
@@ -58,7 +58,7 @@ public final class GovernanceChecks {
             expect("P1403",()->Governance.approve(checker,proposal.id(),"0".repeat(64)));
             Governance.approve(checker,proposal.id(),review.digest());
             expect("P1403",()->Governance.approve(checker,proposal.id(),review.digest()));
-            ledger.decide("BANK-B",pending,JdbcClearingStore.Decision.ACCEPT);
+            mandates.decide(ledger,"BANK-B",pending,JdbcClearingStore.Decision.ACCEPT);
             try(var active=runtime.getConnection();var pool=Executors.newVirtualThreadPerTaskExecutor()){
                 active.setAutoCommit(false);
                 try(var s=active.createStatement()){s.execute("SELECT gov_assert_open('BANK-A','BANK-B')");}
@@ -86,7 +86,7 @@ public final class GovernanceChecks {
                 AND EXISTS(SELECT 1 FROM participant_signing_keys WHERE participant='BANK-B' AND revoked_at IS NULL)
                 """)){r.next();check(r.getBoolean(1),"only target credentials revoked");}
             UUID healthy=UUID.randomUUID();mandates.reserve(ledger,"BANK-A","BANK-B",healthy,"1.00");
-            ledger.decide("BANK-B",healthy,JdbcClearingStore.Decision.REJECT);
+            mandates.decide(ledger,"BANK-B",healthy,JdbcClearingStore.Decision.REJECT);
             check(ledger.reconcile(),"governance leaves ledger reconciled");
             expect("42501",()->Governance.disableGateway(app,"BANK-A","forbidden"));
             expect("42501",()->Governance.disableGateway(maker,"BANK-A","forbidden"));

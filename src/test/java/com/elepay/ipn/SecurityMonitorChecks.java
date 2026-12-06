@@ -59,12 +59,12 @@ public final class SecurityMonitorChecks {
         check(!f1.equals(f2)&&!f3.equals(f4),"distinct evidence");
         check("SCOPED_PAUSE".equals(SecurityMonitorService.evaluate(monitor,"BANK-A")),"automatic scoped pause");
         check(paused("BANK-A")&&!paused("BANK-B")&&!paused("BANK-C")&&!paused("*"),"only attacked institution frozen");
-        expect("P1401",()->ledger.decide("BANK-B",held,JdbcClearingStore.Decision.ACCEPT));
-        expect("P1401",()->ledger.decide("BANK-B",held,JdbcClearingStore.Decision.REJECT));
+        expect("P1401",()->mandates.decide(ledger,"BANK-B",held,JdbcClearingStore.Decision.ACCEPT));
+        expect("P1401",()->mandates.decide(ledger,"BANK-B",held,JdbcClearingStore.Decision.REJECT));
         check(ledger.inquiry("BANK-A",held).state()==JdbcClearingStore.State.AWAITING,"holds preserved");
         UUID healthy=UUID.randomUUID();
         mandates.reserve(ledger,"BANK-B","BANK-C",healthy,"1.00");
-        ledger.decide("BANK-C",healthy,JdbcClearingStore.Decision.ACCEPT);
+        mandates.decide(ledger,"BANK-C",healthy,JdbcClearingStore.Decision.ACCEPT);
         check("NONE".equals(SecurityMonitorService.evaluate(monitor,"BANK-A")),"pause idempotent");
         try(var c=monitor.getConnection();var p=c.prepareStatement("SELECT * FROM security_incident_feed('BANK-A',0)")){
             try(var r=p.executeQuery()){
@@ -96,7 +96,7 @@ public final class SecurityMonitorChecks {
             var proposal=Governance.resume(maker,UUID.randomUUID(),"BANK-A","verified synthetic recovery");
             Governance.approve(checker,proposal.id(),Governance.review(checker,proposal.id()).digest());
         }
-        ledger.decide("BANK-B",held,JdbcClearingStore.Decision.REJECT);
+        mandates.decide(ledger,"BANK-B",held,JdbcClearingStore.Decision.REJECT);
         check(ledger.reconcile(),"security containment preserves ledger integrity");
         System.out.println("PASS: trusted cryptographic telemetry, hash chain, alert-only default, scoped automatic pause, healthy bank settlement, role denial and dual-control recovery");
     }
