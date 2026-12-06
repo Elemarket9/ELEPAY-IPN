@@ -373,6 +373,11 @@ public final class PostgresChecks {
         verify(count("SELECT count(*) FROM position_stripes WHERE participant LIKE 'HOT-%' AND reserved<>0")==0,"nothing left reserved on any stripe");
         verify(count("SELECT count(*) FROM position_stripes WHERE participant='HOT-A' AND available>0")>1,"funds spread across the hot participant's stripes");
         verify(store.reconcile(),"per-participant and per-stripe reconciliation");
+        // V048: settlements spread over journal shards; every shard's chain is contiguous and the root counts them all.
+        verify(count("SELECT count(DISTINCT shard) FROM journal")>1,"settlements spread across journal shards");
+        verify(count("SELECT count(*) FROM journal")==count("SELECT seq FROM chain_head WHERE singleton"),"journal root counts every entry");
+        verify(count("SELECT count(*) FROM (SELECT shard FROM journal GROUP BY shard HAVING max(shard_seq)<>count(*)) g")==0,"each shard chain is contiguous");
+        verify(count("SELECT count(*) FROM journal j JOIN journal_heads h USING(shard) WHERE j.shard_seq=h.seq AND j.entry_hash<>h.hash")==0,"each shard head is its last entry");
         // Resizing with a live reservation on a stripe being removed is refused; with none it conserves funds.
         UUID pending=UUID.randomUUID();
         verify(mandates.reserve(store,"HOT-B","HOT-C",pending,"1.00").state()==AWAITING,"pending reservation");

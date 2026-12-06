@@ -56,6 +56,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_RISK_POLL_MS` | 1000 | 100–60000 | Milliseconds between financial risk worker passes. |
 | `IPN_WITNESS_POLL_MS` | 1000 | 100–60000 | Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance. |
 | `IPN_WITNESS_JOURNAL_BATCH` | 500 | 1–10000 | Ledger entries the witness reads per query while catching up. |
+| `IPN_WITNESS_VERIFY_THREADS` | 4 | 1–64 | Threads the witness uses to check settlement proof signatures in parallel. Results are applied in ledger order. |
 | `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per run of the operator overdue sweep. |
 
 Pool sizes must not exceed the connection limit of the role's database login. `GatewayIsolation` refuses to start a gateway whose login allows fewer connections than `IPN_GATEWAY_WORKERS`.
@@ -91,6 +92,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `customer_flood_count_default` | 5 | 2–1000 | Incoming payments to one account in the window that raise a flood alert (receiving bank default). |
 | `customer_flood_window_seconds_default` | 60 | 10–600 | Flood detection window (receiving bank default). |
 | `customer_flood_amount_default` | 10000 GHS | 1–100000000 | Incoming total in the window that raises a flood alert (receiving bank default). |
+| `journal_shards` | 16 | 1–64 | Hash-chained journal shards new settlements are spread over by transfer ID; each has its own head (V048). Lowering it only stops new entries on the higher shards. |
 | `dispatch_max_attempts` | 20 | 1–1000 | Times the clearing worker takes a message before giving it a final `processing_failed` result (V046). |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
 

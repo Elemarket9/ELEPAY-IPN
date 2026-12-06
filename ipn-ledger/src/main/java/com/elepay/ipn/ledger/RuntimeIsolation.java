@@ -19,7 +19,7 @@ public final class RuntimeIsolation {
                   AND NOT has_any_column_privilege(current_user,'public.transfers','INSERT')
                   AND NOT has_any_column_privilege(current_user,'public.transfers','UPDATE')
                   AND NOT has_any_column_privilege(current_user,'public.journal','INSERT')
-                  AND NOT has_any_column_privilege(current_user,'public.chain_head','UPDATE')
+                  AND NOT has_any_column_privilege(current_user,'public.journal_heads','UPDATE')
                   AND NOT has_any_column_privilege(current_user,'public.debit_mandates','INSERT')
                   AND NOT pg_has_role(current_user,'ipn_gateway','MEMBER')
                   AND NOT pg_has_role(current_user,'ipn_authority','MEMBER')

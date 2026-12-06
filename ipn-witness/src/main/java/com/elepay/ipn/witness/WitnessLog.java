@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  */
 public final class WitnessLog {
     private static final Pattern LINE=Pattern.compile(
-        "\\{\"at\":\"([^\"]+)\",\"sequence\":(\\d+),\"head\":\"([0-9a-f]{64})\",\"fundings\":(\\d+),\"fundingsDigest\":\"([0-9a-f]{64})\",\"alarms\":(\\d+),\"previous\":\"([0-9a-f]{64})\"\\}");
+        "\\{\"at\":\"([^\"]+)\",\"sequence\":(\\d+),\"head\":\"([0-9a-f]{64})\",\"fundings\":(\\d+),\"fundingsDigest\":\"([0-9a-f]{64})\",\"alarms\":(\\d+),(?:\"shards\":\"([0-9a-f:;]*)\",)?\"previous\":\"([0-9a-f]{64})\"\\}");
     private final Path file;
     private String last;
     private Witness.Checkpoint lastCheckpoint;
@@ -32,8 +32,9 @@ public final class WitnessLog {
             List<String> lines=Files.readAllLines(file,StandardCharsets.UTF_8);
             for(int i=0;i<lines.size();i++){
                 var m=LINE.matcher(lines.get(i));
-                if(!m.matches()||!m.group(7).equals(previous))throw new IOException("witness log line "+(i+1)+" was altered or is out of order");
-                lastCheckpoint=new Witness.Checkpoint(Long.parseLong(m.group(2)),m.group(3),Integer.parseInt(m.group(4)),m.group(5));
+                if(!m.matches()||!m.group(8).equals(previous))throw new IOException("witness log line "+(i+1)+" was altered or is out of order");
+                try{lastCheckpoint=new Witness.Checkpoint(Long.parseLong(m.group(2)),m.group(3),Integer.parseInt(m.group(4)),m.group(5),m.group(7)==null?"":m.group(7));}
+                catch(IllegalArgumentException e){throw new IOException("witness log line "+(i+1)+" was altered",e);}
                 lastAlarms=Integer.parseInt(m.group(6));
                 previous=sha256(lines.get(i));
             }
@@ -47,7 +48,8 @@ public final class WitnessLog {
     public void record(Witness.Checkpoint c,int alarms)throws IOException{
         if(c.equals(lastCheckpoint)&&alarms==lastAlarms)return;
         String line="{\"at\":\""+Instant.now()+"\",\"sequence\":"+c.sequence()+",\"head\":\""+c.head()+"\",\"fundings\":"+c.fundings()
-            +",\"fundingsDigest\":\""+c.fundingsDigest()+"\",\"alarms\":"+alarms+",\"previous\":\""+last+"\"}";
+            +",\"fundingsDigest\":\""+c.fundingsDigest()+"\",\"alarms\":"+alarms
+            +(c.shards().isEmpty()?"":",\"shards\":\""+c.shards()+"\"")+",\"previous\":\""+last+"\"}";
         Files.writeString(file,line+"\n",StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.APPEND,StandardOpenOption.SYNC);
         last=sha256(line);lastCheckpoint=c;lastAlarms=alarms;
     }

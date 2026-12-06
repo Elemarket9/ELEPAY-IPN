@@ -112,7 +112,7 @@ public final class FundsAuthorityChecks {
                 "INSERT INTO transfers(id,sender,receiver,amount,payload_hash) VALUES (gen_random_uuid(),'FUND-A','FUND-C',1,repeat('a',64))",
                 "UPDATE transfers SET state='SETTLED_FINAL',decided_at=now() WHERE state='AWAITING'",
                 "INSERT INTO journal(seq,transfer,debit,credit,amount,prev_hash,entry_hash) SELECT 999999,id,sender,receiver,amount,decode(repeat('00',32),'hex'),decode(repeat('11',32),'hex') FROM transfers LIMIT 1",
-                "UPDATE chain_head SET seq=seq+1",
+                "UPDATE journal_heads SET seq=seq+1",
                 "INSERT INTO debit_mandates(participant,request_id,receiver,transfer_id,amount) VALUES ('FUND-A',gen_random_uuid(),'FUND-C',NULL,1)",
                 "SELECT gateway_mandate('FUND-A',gen_random_uuid(),'FUND-C',NULL,1)"}){
             expectSql("42501",()->execute(runtime,sql));
