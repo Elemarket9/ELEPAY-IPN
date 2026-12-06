@@ -34,6 +34,12 @@ public final class Iso8583Edition2023 {
         Map.entry(30,n(32)),Map.entry(32,varN(11)),Map.entry(33,varN(11)),Map.entry(39,n(4)),
         Map.entry(56,varN(41)),Map.entry(100,varN(11)));
     private final Iso8583Codec codec;
+    /** Annex C structural field definitions implemented from the supplied annexes. */
+    static Map<Integer,Iso8583Codec.Field> fieldDefinitions(){return FIELDS;}
+    /** Annex D table D.18 allocated message type identifiers. */
+    static boolean allocated(String mti){return mti!=null&&ALLOCATED.contains(mti);}
+    /** Annex D.3 decision subset or reversal acceptance accepted by this structural profile. */
+    static void validateMessage(Iso8583Codec.Message m){validate(m);}
     public Iso8583Edition2023(Iso8583Codec.Bitmap bitmap){codec=new Iso8583Codec(bitmap,FIELDS,8192,3);}
     public byte[] encode(Iso8583Codec.Message m){validate(m);return codec.encode(m);}
     public Iso8583Codec.Message decode(byte[] raw){var m=codec.decode(raw);validate(m);return m;}

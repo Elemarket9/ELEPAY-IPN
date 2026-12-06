@@ -56,6 +56,7 @@ public final class Iso8583Checks {
         expect(()->limited.encode(new Iso8583Codec.Message("0800",Map.of(48,b("X".repeat(40))))),"frame_too_large");
         check(!v.toString().contains("TEST"),"no field values in diagnostic string");
         edition2023();
+        losslessValues();
         var random=new Random(8583);
         int valid=0;
         for(int i=0;i<10000;i++){
@@ -72,6 +73,30 @@ public final class Iso8583Checks {
             check(Arrays.equals(encoded,variable.encode(variable.decode(encoded))),"generated round trip");
         }
         System.out.println("PASS: ISO8583 literal ASCII/binary bitmap vectors, echo, length bounds, unsupported fields, defensive copies, 10000 malformed-input probes and 1000 generated round trips; random valid="+valid);
+    }
+    private static void losslessValues(){
+        check(WireValues.minorUnits(new java.math.BigDecimal("10.2500"),2,12).equals("000000001025"),"exact GHS");
+        check(WireValues.decimal("000000001025",2,12).equals(new java.math.BigDecimal("10.25")),"exact inverse");
+        check(WireValues.minorUnits(new java.math.BigDecimal("9999999999.99"),2,12).equals("999999999999"),"maximum 12 digits");
+        wireError(()->WireValues.minorUnits(new java.math.BigDecimal("0.001"),2,12),"wire_amount_precision");
+        wireError(()->WireValues.minorUnits(new java.math.BigDecimal("10000000000.00"),2,12),"wire_amount_overflow");
+        check(WireValues.instant("2026-12-31T23:59:59-05:00").equals(java.time.Instant.parse("2027-01-01T04:59:59Z")),"year and offset normalization");
+        check(WireValues.transmissionTime(WireValues.instant("2026-12-31T23:59:59-05:00")).equals("0101045959"),"DE7 UTC");
+        wireError(()->WireValues.instant("2026-12-31T23:59:59"),"wire_timestamp_invalid");
+        var codec=new Iso8583Codec(Iso8583Codec.Bitmap.BINARY,Map.of(37,new Iso8583Codec.Field(
+                Iso8583Codec.Kind.PRINTABLE_ASCII,Iso8583Codec.Length.FIXED,12),
+                48,new Iso8583Codec.Field(Iso8583Codec.Kind.PRINTABLE_ASCII,Iso8583Codec.Length.LLLVAR,140)),8192);
+        check(Arrays.equals(codec.encodeText(37,"012345678901"),b("012345678901")),"RRN leading zeroes");
+        wireError(()->codec.encodeText(37,"0123456789012"),"wire_text_width");
+        wireError(()->codec.encodeText(37,"123"),"wire_text_width");
+        wireError(()->codec.encodeText(48,"X".repeat(141)),"wire_text_width");
+        wireError(()->codec.encodeText(48,"Café"),"wire_text_unrepresentable");
+        check(codec.encodeText(48,"X".repeat(140)).length==140,"exact boundary");
+        System.out.println("PASS: exact minor-unit conversion, UTC date boundary, fixed and variable text overflow, Unicode rejection");
+    }
+    private static void wireError(Runnable r,String code){
+        try{r.run();throw new AssertionError("accepted "+code);}
+        catch(ClearingException e){check(code.equals(e.code()),e.code());}
     }
     private static void edition2023(){
         var c=new Iso8583Edition2023(Iso8583Codec.Bitmap.HEX_ASCII);

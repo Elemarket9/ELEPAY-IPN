@@ -282,7 +282,7 @@ public final class IsoProfile {
         if(has(tx,"InstgAgt")||has(tx,"InstdAgt"))throw invalid();
         BigDecimal amount=money(one(tx,"IntrBkSttlmAmt"));
         if(has(group,"CtrlSum")&&Money.parse(text(group,"CtrlSum")).compareTo(amount)!=0)throw invalid();
-        if(has(group,"TtlIntrBkSttlmAmt")&&money(one(group,"TtlIntrBkSttlmAmt")).compareTo(amount)!=0)throw invalid();
+        if(has(group,"TtlIntrBkSttlmAmt")&&(!has(group,"IntrBkSttlmDt")||money(one(group,"TtlIntrBkSttlmAmt")).compareTo(amount)!=0))throw invalid();
         // Repository requires exactly one settlement-date level.
         if(has(group,"IntrBkSttlmDt")==has(tx,"IntrBkSttlmDt"))throw invalid();
         String day=created.atZone(GHANA).toLocalDate().toString();
@@ -375,7 +375,8 @@ public final class IsoProfile {
         if(!"GHS".equals(e.getAttribute("Ccy")))throw new ClearingException("iso_currency");
         BigDecimal amount=Money.parse(e.getTextContent());
         // GHS ISO 4217 minor unit is two; internal ledger retains four decimal places.
-        if(amount.stripTrailingZeros().scale()>2)throw new ClearingException("iso_currency_precision");
+        try{WireValues.minorUnits(amount,2,18);}
+        catch(ClearingException precision){throw new ClearingException("iso_currency_precision");}
         return amount;
     }
     private static UUID uuid(String value){

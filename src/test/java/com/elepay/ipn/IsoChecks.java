@@ -35,6 +35,7 @@ public final class IsoChecks {
 
     private void run()throws Exception{
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
+        allSchemasRejectMalformed();
         bahChecks(a,b);
         rtpChecks(a,b,c);
         iso8583Routing(a,b,c);
@@ -86,6 +87,20 @@ public final class IsoChecks {
         expect(processor.process(A,admit(a,"pacs.028",p.at(),inquiry(p,A))),"ACSC");
         error(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"decision_conflict");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"exactly one final posting");
+        expect(processor.process(A,req),"PDNG");
+        expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
+        expect(processor.process(A,admit(a,"pacs.028",p.at(),inquiry(p,A))),"ACSC");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"original receipt replay after settlement");
+        Instant bridgeAt=Instant.now();
+        var bridgeRouter=new Iso8583Router(runtime,mac);
+        byte[] collision=wire8583("0200",p.id(),B,"000000001025","CROSS0000001","TERMA001",null,bridgeAt,Iso8583Codec.Bitmap.BINARY);
+        UUID cross=admitMac(a,Iso8583Router.RESERVE,bridgeAt,collision,"v2","test-a-2",false);
+        check("iso8583_duplicate_conflict".equals(bridgeRouter.process(A,cross).error()),"8583 cannot adopt a 20022 UUID");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"cross-protocol conflict no double post");
+        Payment insufficient=payment();
+        error(processor.process(A,admit(a,"pacs.008",insufficient.at(),credit(insufficient,"2000.00"))),"insufficient_prefund");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",insufficient.id())==0,"actual insufficient prefund rolls back");
+        System.out.println("PASS: post-finality original receipt replay, cross-protocol UUID exclusion and real insufficient prefund");
         byte[] finalReport=reports.report(B,decision);
         check(new String(finalReport,StandardCharsets.UTF_8).contains("<TxSts>ACSC</TxSts>"),"final report");
         check(java.util.Arrays.equals(finalReport,reports.report(B,decision)),"stable report");
@@ -128,6 +143,20 @@ public final class IsoChecks {
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
     }
+    private void allSchemasRejectMalformed()throws Exception{
+        for(String version:java.util.List.of(IsoProfile.CREDIT,IsoProfile.STATUS,IsoProfile.INQUIRY,IsoProfile.RETURN,
+                IsoProfile.CANCELLATION,IsoProfile.RESOLUTION,IsoProfile.RTP,IsoProfile.RTP_STATUS,
+                IsoEnvelope.HEADER,IsoAccountReports.REPORT,IsoAccountReports.STATEMENT)){
+            for(byte[] bad:new byte[][]{
+                bytes("<!DOCTYPE Document [<!ENTITY ext SYSTEM 'file:///etc/passwd'>]><Document>&ext;</Document>"),
+                bytes("<Document xmlns='urn:iso:std:iso:20022:tech:xsd:"+version+"'/>"),
+                new byte[]{(byte)0xff,(byte)0xff},new byte[65537]}){
+                try{profile.validate(version,bad);throw new AssertionError("invalid XML accepted "+version);}
+                catch(org.xml.sax.SAXException expected){/* rejected */}
+            }
+        }
+        System.out.println("PASS: all eleven pinned XML schemas reject XXE, invalid structures, malformed bytes and oversized documents");
+    }
     private void iso8583Routing(Keys a,Keys b,Keys c)throws Exception{
         execute("INSERT INTO iso8583_dev_profiles VALUES ('BANK-A','BINARY','TERMA001'),('BANK-B','HEX_ASCII','TERMB001')");
         provisionMac(A,"v1","test-a-1","now()-interval '1 hour'","now()+interval '1 hour'");
@@ -162,6 +191,10 @@ public final class IsoChecks {
             response8583(y.get(),Iso8583Codec.Bitmap.HEX_ASCII,"0230","00");
         }
         check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"one final posting");
+        Payment cross=new Payment(id,shortId(),shortId(),shortId(),Instant.now());
+        error(processor.process(A,admit(a,"pacs.008",cross.at(),credit(cross,"10.25"))),"iso_uetr_conflict");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"20022 cannot adopt 8583 UUID");
+        response8583(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,raw)),Iso8583Codec.Bitmap.BINARY,"0210","09");
         byte[] inquiry=wire8583("0600",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
         response8583(router.process(A,admit8583(a,Iso8583Router.INQUIRE,at,inquiry)),Iso8583Codec.Bitmap.BINARY,"0610","00");
         byte[] reject=wire8583("0220",id,A,"000000001025",rrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII);
