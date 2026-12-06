@@ -5,6 +5,10 @@ import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.ledger.RuntimeIsolation;
+import com.elepay.ipn.ledger.JdbcClearingStore;
+import java.sql.SQLException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
 import com.elepay.ipn.kernel.DatabaseWakeups;
 
@@ -18,6 +22,7 @@ public final class NativeClearingService {
         var db=Database.pooled("IPN_DB","clearing",Settings.getInt(Settings.Key.POOL_CLEARING));RuntimeIsolation.check(db);
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
+        var ledger=new JdbcClearingStore(db);
         var reviews=new CustomerReviewDispatch(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
@@ -30,10 +35,17 @@ public final class NativeClearingService {
             catch(Exception failure){System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
         };
         // Name enquiry traffic for this participant wakes the worker at once (V042); otherwise it passes every CLEARING_POLL_MS.
-        try(var wakeups=new DatabaseWakeups("clearing-"+actor,Database.dataSource("IPN_DB"),c->{
+        try(var deadlines=Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("ipn-deadline-"+actor).factory());
+            var wakeups=new DatabaseWakeups("clearing-"+actor,Database.dataSource("IPN_DB"),c->{
                 try(var p=c.prepareStatement("SELECT clearing_notify_channel(?)")){p.setString(1,actor);
                     try(var r=p.executeQuery()){r.next();return r.getString(1);}}
             })){
+            // This pass is separate from queue dispatch, so a busy message queue does not postpone
+            // deadlines. The database clock decides eligibility and row locks serialize late replies.
+            deadlines.scheduleWithFixedDelay(()->{
+                try{ledger.markOverdue(actor,Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH));}
+                catch(SQLException failure){System.err.println("Deadline sweep deferred for "+actor+": "+failure.getSQLState());}
+            },0,Settings.get(Settings.Key.CLEARING_POLL_MS),TimeUnit.MILLISECONDS);
             var running=new java.util.concurrent.atomic.AtomicBoolean(true);
             var loop=Thread.ofPlatform().name("ipn-clearing-"+actor).start(()->{
                 while(running.get()){
@@ -43,7 +55,7 @@ public final class NativeClearingService {
                     catch(InterruptedException e){return;}
                 }
             });
-            try{stop.await();}finally{running.set(false);loop.interrupt();loop.join();}
+            try{stop.await();}finally{deadlines.shutdownNow();running.set(false);loop.interrupt();loop.join();}
         }
     }
 }

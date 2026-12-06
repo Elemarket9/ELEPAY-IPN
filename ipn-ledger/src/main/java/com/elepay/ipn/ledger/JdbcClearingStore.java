@@ -173,6 +173,13 @@ public final class JdbcClearingStore {
         return transact(false, c -> one(c,"SELECT ipn_mark_overdue(?)",rs -> rs.getInt(1),limit));
     }
 
+    /** Participant-scoped pass for an existing clearing worker. No monetary mutation. */
+    public int markOverdue(String sender, int limit) throws SQLException {
+        participant(sender);
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("expiry batch limit must be 1–1000");
+        return transact(false, c -> one(c,"SELECT ipn_mark_overdue(?,?)",rs -> rs.getInt(1),sender,limit));
+    }
+
     /** Read-side independent validation against a consistent database snapshot. See {@link Reconciliation}. */
     public boolean reconcile() throws SQLException {
         return transact(true, Reconciliation::check);
