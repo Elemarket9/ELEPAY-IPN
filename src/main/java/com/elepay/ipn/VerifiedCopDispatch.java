@@ -29,6 +29,7 @@ final class VerifiedCopDispatch {
                 }
                 var entry=VerifiedInbox.read(c,actor,id);
                 boolean accepted=false;
+                if(!entry.valid())SecurityEvents.record(c,actor,id,entry.securitySignal());
                 if(entry.valid()){
                     var save=c.setSavepoint();
                     try{
@@ -41,6 +42,7 @@ final class VerifiedCopDispatch {
                     catch(SQLException e){if(!"P1702".equals(e.getSQLState()))throw e;c.rollback(save);}
                     c.releaseSavepoint(save);
                 }
+                if(entry.valid()&&!accepted)SecurityEvents.record(c,actor,id,"MESSAGE_REJECTED");
                 try(var p=c.prepareStatement("INSERT INTO verified_cop_receipts VALUES(?,?,?)")){
                     p.setString(1,actor);p.setObject(2,id);p.setString(3,accepted?"ACCEPTED":"DENIED");p.executeUpdate();
                 }

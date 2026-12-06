@@ -40,6 +40,7 @@ public final class IsoClearingProcessor {
                 if(existing!=null){c.commit();return existing;}
                 VerifiedInbox.Entry accepted=VerifiedInbox.read(c,actor,requestId);
                 if(!accepted.valid()){
+                    SecurityEvents.record(c,actor,requestId,accepted.securitySignal());
                     Result refused=new Result(null,null,"admission_credential_invalid");
                     insertResult(c,actor,requestId,refused);c.commit();return refused;
                 }
@@ -49,9 +50,11 @@ public final class IsoClearingProcessor {
                 IsoProfile.Message message=null;
                 try{message=envelope.verify(inbox.operation(),actor,inbox.signedAt().toInstant(),inbox.body());}
                 catch(ClearingException e){ /* malformed requests never reach the ledger */
+                    SecurityEvents.record(c,actor,requestId,"MESSAGE_REJECTED");
                     answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();return answer;
                 }
                 answer=handle(c,actor,inbox.operation(),message,inbox.body());
+                if("iso_message_id_conflict".equals(answer.error()))SecurityEvents.record(c,actor,requestId,"IDENTITY_CONFLICT");
                 insertResult(c,actor,requestId,answer);
                 c.commit();return answer;
             }catch(SQLException|IOException|ParserConfigurationException|RuntimeException|Error e){
