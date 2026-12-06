@@ -73,6 +73,23 @@ public final class SecurityMonitorChecks {
             }
         }
         verifyChain();
+        execute("CREATE ROLE test_security_auditor LOGIN IN ROLE ipn_security_auditor CONNECTION LIMIT 2 PASSWORD 'disposable-auditor-password'");
+        var auditor=login("test_security_auditor","disposable-auditor-password");
+        var page=SecurityAuditExport.read(auditor,"BANK-A",0,"0".repeat(64));
+        check(page.events().size()>=4&&page.headSequence()==page.events().getLast().sequence(),"independent audit page");
+        var last=page.events().getLast();
+        check(SecurityAuditExport.read(auditor,"BANK-A",last.sequence(),last.hash()).events().isEmpty(),"external checkpoint resumes");
+        try{SecurityAuditExport.read(auditor,"BANK-A",last.sequence(),"a".repeat(64));throw new AssertionError("mismatched external anchor");}
+        catch(java.security.GeneralSecurityException expected){/* denied */}
+        try(var c=auditor.getConnection();var s=c.createStatement()){
+            expect("42501",()->s.execute("SELECT security_evaluate('BANK-A')"));
+            expect("42501",()->s.execute("SELECT * FROM security_events"));
+            expect("42501",()->s.execute("SELECT * FROM journal"));
+            try(var rows=s.executeQuery("SELECT * FROM security_incident_feed('BANK-A',0)")){check(rows.next(),"auditor can retrieve incident");}
+        }
+        try(var c=gateway.getConnection();var s=c.createStatement()){
+            expect("42501",()->s.execute("SELECT * FROM security_audit_events('BANK-A',0)"));
+        }
         // Recovery is still two-person governance, not a security monitor action.
         try(var maker=session("test_security_maker");var checker=session("test_security_checker")){
             var proposal=Governance.resume(maker,UUID.randomUUID(),"BANK-A","verified synthetic recovery");
