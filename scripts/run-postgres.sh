@@ -31,6 +31,7 @@ java -cp "$workspace/classes:$PGJDBC_JAR:src/main/resources" com.elepay.ipn.IsoC
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.FinalityChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.SecurityMonitorChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.GovernanceChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.FinancialRiskChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit
 if IPN_ENV=production java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit; then
   echo 'Unexpected acceptance of production mode' >&2
