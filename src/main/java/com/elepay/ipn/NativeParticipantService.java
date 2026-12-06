@@ -32,14 +32,14 @@ public final class NativeParticipantService {
                 ResponseSigningBackend.developmentFile(Path.of(required("IPN_RESPONSE_PQ_PKCS8")),"ML-DSA-65"),
                 ResponseSigningBackend.developmentFile(Path.of(required("IPN_RESPONSE_EC_PKCS8")),"EC"));
             case "pkcs11" -> ResponseSigningBackend.token(Path.of(required("IPN_PKCS11_CONFIG")),
-                required("IPN_PKCS11_PIN").toCharArray(),required("IPN_RESPONSE_PQ_ALIAS"),required("IPN_RESPONSE_EC_ALIAS"));
+                SecretFiles.readChars(Path.of(required("IPN_PKCS11_PIN_FILE"))),required("IPN_RESPONSE_PQ_ALIAS"),required("IPN_RESPONSE_EC_ALIAS"));
             default -> throw new IllegalArgumentException("unsupported response signing backend");
         };
         return new NativeResponseSigner(db,actor,required("IPN_RESPONSE_KEY_ID"),backend);
     }
     private static SSLContext context()throws Exception{
-        char[] password=required("IPN_TLS_KEY_PASSWORD").toCharArray();
-        char[] trustPassword=required("IPN_TLS_TRUST_PASSWORD").toCharArray();
+        char[] password=SecretFiles.readChars(Path.of(required("IPN_TLS_KEY_PASSWORD_FILE")));
+        char[] trustPassword=SecretFiles.readChars(Path.of(required("IPN_TLS_TRUST_PASSWORD_FILE")));
         try{
             var keys=load(required("IPN_TLS_KEYSTORE"),password);
             var trust=load(required("IPN_TLS_TRUSTSTORE"),trustPassword);

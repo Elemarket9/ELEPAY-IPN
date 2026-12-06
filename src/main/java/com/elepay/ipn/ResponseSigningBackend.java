@@ -36,13 +36,14 @@ interface ResponseSigningBackend {
         s.initSign(key);s.update(input);return s.sign();
     }
     static ResponseSigningBackend token(Path config,char[] pin,String pqAlias,String ecAlias)throws Exception{
-        if(pqAlias.equals(ecAlias))throw new IllegalArgumentException("distinct key aliases required");
-        Provider base=Security.getProvider("SunPKCS11");
-        if(base==null)throw new GeneralSecurityException("PKCS11 unavailable");
-        Provider provider=base.configure(config.toString());
-        KeyStore store=KeyStore.getInstance("PKCS11",provider);
-        try{store.load(null,pin);}
-        finally{Arrays.fill(pin,'\0');}
+        Provider provider;KeyStore store;
+        try{
+            if(pqAlias.equals(ecAlias))throw new IllegalArgumentException("distinct key aliases required");
+            Provider base=Security.getProvider("SunPKCS11");
+            if(base==null)throw new GeneralSecurityException("PKCS11 unavailable");
+            provider=base.configure(config.toString());
+            store=KeyStore.getInstance("PKCS11",provider);store.load(null,pin);
+        }finally{Arrays.fill(pin,'\0');}
         Key pq=store.getKey(pqAlias,null),ec=store.getKey(ecAlias,null);
         if(!(pq instanceof PrivateKey p)||!(ec instanceof PrivateKey e)||p.getEncoded()!=null||e.getEncoded()!=null)
             throw new GeneralSecurityException("nonexportable token keys required");

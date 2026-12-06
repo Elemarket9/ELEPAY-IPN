@@ -17,7 +17,7 @@ public final class CoreFinalityService {
                 ResponseSigningBackend.developmentFile(Path.of(required("IPN_FINALITY_PQ_PKCS8")),"ML-DSA-65"),
                 ResponseSigningBackend.developmentFile(Path.of(required("IPN_FINALITY_EC_PKCS8")),"EC"));
             case "pkcs11" -> ResponseSigningBackend.token(Path.of(required("IPN_FINALITY_PKCS11_CONFIG")),
-                required("IPN_FINALITY_PKCS11_PIN").toCharArray(),required("IPN_FINALITY_PQ_ALIAS"),required("IPN_FINALITY_EC_ALIAS"));
+                SecretFiles.readChars(Path.of(required("IPN_FINALITY_PKCS11_PIN_FILE"))),required("IPN_FINALITY_PQ_ALIAS"),required("IPN_FINALITY_EC_ALIAS"));
             default -> throw new IllegalArgumentException("unsupported finality backend");
         };
         var signer=new CoreFinality(db,kid,backend);
