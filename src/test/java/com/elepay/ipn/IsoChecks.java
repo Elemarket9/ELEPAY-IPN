@@ -216,7 +216,25 @@ public final class IsoChecks {
         execute("INSERT INTO customer_risk_policy VALUES('BANK-A',20,10,24,5,60,10000,true)");
         try{
             var payment=payment();String xml=credit(payment,"25.00").replace("TEST2","HOLD-REVIEW");
-            expect(processor.process(A,admit(a,"pacs.008",payment.at(),xml)),"PDNG");
+            UUID source=admit(a,"pacs.008",payment.at(),xml);
+            String digest;
+            try(var c=admin.getConnection();var p=c.prepareStatement("SELECT body FROM ingress_inbox WHERE participant=? AND request_id=?")){
+                p.setString(1,A);p.setObject(2,source);try(var r=p.executeQuery()){r.next();digest=IsoProfile.digest(r.getBytes(1));}
+            }
+            // Bypass the Java processor and call the money procedure directly. The database still
+            // runs risk checks and refuses settlement without receiver evidence and sender review.
+            try(var c=runtime.getConnection()){
+                c.setAutoCommit(false);
+                try(var p=c.prepareStatement("SELECT * FROM ipn_reserve(?,?,?,?,?,?)")){
+                    p.setString(1,A);p.setString(2,B);p.setObject(3,payment.id());p.setBigDecimal(4,new java.math.BigDecimal("25.00"));
+                    p.setString(5,digest);p.setObject(6,source);try(var r=p.executeQuery()){check(r.next(),"direct authorized reserve");}
+                }
+                try(var p=c.prepareStatement("SELECT count(*) FROM gateway_customer_alerts('BANK-A',0) WHERE transfer=? AND review_state='PENDING'")){
+                    p.setObject(1,payment.id());try(var r=p.executeQuery()){r.next();check(r.getInt(1)>=2,"direct money call cannot skip fraud hold");}
+                }
+                c.rollback();
+            }
+            expect(processor.process(A,source),"PDNG");
             check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-A'",payment.id())==1,"one sender mandatory review");
             check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-B'",payment.id())==0,"receiver has no review authority");
             check(nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.alerts","0").json().contains("ADVISORY"),"receiver alert advisory");
