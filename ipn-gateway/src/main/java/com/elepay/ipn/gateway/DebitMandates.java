@@ -8,7 +8,6 @@ import com.elepay.ipn.kernel.TransferInstruction;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
