@@ -12,6 +12,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 /** Synthetic institutions and actual committed ledger events; no production labels or customer data. */
 public final class FinancialRiskChecks {
     private final PGSimpleDataSource owner=Main.dataSource("IPN_OWNER");
+    private final TestMandates mandates=new TestMandates(owner);
     private final PGSimpleDataSource core=Main.dataSource("IPN_DB");
     private final JdbcClearingStore ledger=new JdbcClearingStore(core);
     public static void main(String[] args)throws Exception{new FinancialRiskChecks().run();}
@@ -47,9 +48,9 @@ public final class FinancialRiskChecks {
         settle("RISK-B","RISK-C","1.00");
         settle("RISK-C","RISK-A","1.00");
         UUID first=UUID.randomUUID(),second=UUID.randomUUID(),third=UUID.randomUUID();
-        ledger.reserve("RISK-A","RISK-B",first,"150.00");
-        ledger.reserve("RISK-A","RISK-B",second,"150.00");
-        ledger.reserve("RISK-A","RISK-C",third,"10.00");
+        mandates.reserve(ledger,"RISK-A","RISK-B",first,"150.00");
+        mandates.reserve(ledger,"RISK-A","RISK-B",second,"150.00");
+        mandates.reserve(ledger,"RISK-A","RISK-C",third,"10.00");
         try(var pool=Executors.newVirtualThreadPerTaskExecutor()){
             var f=pool.submit(()->FinancialRiskService.evaluate(worker,"RISK-A"));
             var g=pool.submit(()->FinancialRiskService.evaluate(worker,"RISK-A"));
@@ -92,7 +93,7 @@ public final class FinancialRiskChecks {
         System.out.println("PASS: isolated risk role, bounded graph patterns, explainable risk reasons, concurrent exactly-once assessment and zero ledger drift");
     }
     private void settle(String a,String b,String amount)throws SQLException{
-        UUID id=UUID.randomUUID();ledger.reserve(a,b,id,amount);ledger.decide(b,id,JdbcClearingStore.Decision.ACCEPT);
+        UUID id=UUID.randomUUID();mandates.reserve(ledger,a,b,id,amount);ledger.decide(b,id,JdbcClearingStore.Decision.ACCEPT);
     }
     private PGSimpleDataSource login(String user,String password){
         var db=new PGSimpleDataSource();db.setURL(owner.getURL());db.setUser(user);db.setPassword(password);

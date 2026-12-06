@@ -53,7 +53,7 @@ public final class IsoClearingProcessor {
                     SecurityEvents.record(c,actor,requestId,"MESSAGE_REJECTED");
                     answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();return answer;
                 }
-                answer=handle(c,actor,inbox.operation(),message,inbox.body());
+                answer=handle(c,actor,requestId,inbox.operation(),message,inbox.body());
                 if("iso_message_id_conflict".equals(answer.error()))SecurityEvents.record(c,actor,requestId,"IDENTITY_CONFLICT");
                 insertResult(c,actor,requestId,answer);
                 c.commit();return answer;
@@ -65,7 +65,7 @@ public final class IsoClearingProcessor {
 
 
     /** Receipt-bound processing inside the caller's transaction. Shared by the native ISO 20022 inbox processing path. */
-    Result handle(Connection c,String actor,String operation,IsoProfile.Message message,byte[] body)throws SQLException{
+    Result handle(Connection c,String actor,UUID sourceRequest,String operation,IsoProfile.Message message,byte[] body)throws SQLException{
         Result answer;
         String hash=IsoProfile.digest(body);
         lock(c,"message:"+actor+":"+message.messageId());
@@ -82,7 +82,7 @@ public final class IsoClearingProcessor {
             }
             var savepoint=c.setSavepoint();
             try{
-                answer=apply(c,actor,message,hash);
+                answer=apply(c,actor,sourceRequest,message,hash);
             }catch(ClearingException e){
                 c.rollback(savepoint);
                 answer=new Result(null,null,e.code());
@@ -94,7 +94,7 @@ public final class IsoClearingProcessor {
         return answer;
     }
 
-    private Result apply(Connection c,String actor,IsoProfile.Message message,String hash)throws SQLException{
+    private Result apply(Connection c,String actor,UUID sourceRequest,IsoProfile.Message message,String hash)throws SQLException{
         JdbcClearingStore ledger=new JdbcClearingStore(source).boundTo(c);
         if(message instanceof IsoProfile.RequestToPay r){
             assertCaseOpen(c,actor,r.payer());
@@ -147,7 +147,7 @@ public final class IsoClearingProcessor {
                     r->r.getObject(1,UUID.class),actor,credit.transactionId())!=null)
                 throw new ClearingException("iso_transaction_id_conflict");
             CustomerPaymentControl.observe(c,credit);
-            var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash);
+            var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash,sourceRequest);
             update(c,"INSERT INTO iso_transfer_reference(uetr,sender,original_message_id,end_to_end_id,transaction_id) VALUES(?,?,?,?,?)",
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
             TransactionIdentity.claim(c,actor,credit.uetr(),java.util.List.of(TransactionIdentity.Key.uetr(credit.uetr()),
@@ -161,7 +161,7 @@ public final class IsoClearingProcessor {
             var payment=ledger.inquiry(actor,resolution.uetr());
             if(!actor.equals(payment.receiver())||!resolution.requester().equals(payment.sender()))
                 throw new ClearingException("recall_not_found");
-            one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),resolution.uetr());
+            one(c,"SELECT lock_ipn_transfer(?)",r->r.getObject(1,UUID.class),resolution.uetr());
             payment=ledger.inquiry(actor,resolution.uetr());
             Ref ref=reference(c,resolution.uetr());
             if(ref==null||!ref.message().equals(resolution.original().messageId())||
@@ -191,7 +191,7 @@ public final class IsoClearingProcessor {
             var payment=ledger.inquiry(actor,request.uetr());
             if(!actor.equals(payment.sender())||!request.receiver().equals(payment.receiver()))
                 throw new ClearingException("transfer_not_found");
-            one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),request.uetr());
+            one(c,"SELECT lock_ipn_transfer(?)",r->r.getObject(1,UUID.class),request.uetr());
             payment=ledger.inquiry(actor,request.uetr());
             Ref ref=reference(c,request.uetr());
             if(ref==null||!ref.message().equals(request.original().messageId())||
@@ -229,7 +229,7 @@ public final class IsoClearingProcessor {
             if(one(c,"SELECT reverse_transfer FROM iso_payment_returns WHERE return_id=?",r->r.getObject(1,UUID.class),ret.returnId())!=null)
                 throw new ClearingException("return_id_conflict");
             // Serialize cap checks with the DB trigger before taking position locks.
-            one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),ret.uetr());
+            one(c,"SELECT lock_ipn_transfer(?)",r->r.getObject(1,UUID.class),ret.uetr());
             var used=one(c,"SELECT coalesce(sum(t.amount),0) FROM iso_payment_returns r JOIN transfers t ON t.id=r.reverse_transfer WHERE r.original_uetr=? AND t.state<>'REJECTED'",
                     r->r.getBigDecimal(1),ret.uetr());
             if(used.add(ret.amount()).compareTo(originalPayment.amount())>0)
@@ -239,7 +239,7 @@ public final class IsoClearingProcessor {
                     r->r.getObject(1,UUID.class),ret.uetr(),actor,ret.uetr())==null)
                 throw new ClearingException("recall_not_open");
             UUID reverse=UUID.randomUUID();
-            var reserved=ledger.reserve(actor,ret.receiver(),reverse,ret.amount().toPlainString(),hash);
+            var reserved=ledger.reserve(actor,ret.receiver(),reverse,ret.amount().toPlainString(),hash,sourceRequest);
             update(c,"INSERT INTO iso_payment_returns(reverse_transfer,original_uetr,return_id,message_id,reason) VALUES(?,?,?,?,?)",
                     reverse,ret.uetr(),ret.returnId(),ret.messageId(),ret.reason());
             TransactionIdentity.claim(c,actor,reverse,java.util.List.of(TransactionIdentity.Key.returnId(actor,ret.returnId())));

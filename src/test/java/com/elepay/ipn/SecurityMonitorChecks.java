@@ -12,6 +12,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 /** Disposable PostgreSQL identities; exercise actual forged gateway evidence, not synthetic alarms. */
 public final class SecurityMonitorChecks {
     private final PGSimpleDataSource owner=Main.dataSource("IPN_OWNER");
+    private final TestMandates mandates=new TestMandates(owner);
     private final PGSimpleDataSource core=Main.dataSource("IPN_DB");
     private final JdbcClearingStore ledger=new JdbcClearingStore(core);
     public static void main(String[] args)throws Exception{new SecurityMonitorChecks().run();}
@@ -53,7 +54,7 @@ public final class SecurityMonitorChecks {
         check(!paused("BANK-A"),"alert does not freeze");
         execute("UPDATE security_policy SET auto_pause=true WHERE participant='BANK-A'");
         UUID held=UUID.randomUUID();
-        ledger.reserve("BANK-A","BANK-B",held,"1.00");
+        mandates.reserve(ledger,"BANK-A","BANK-B",held,"1.00");
         UUID f3=forge(gateway,cert,worker),f4=forge(gateway,cert,worker);
         check(!f1.equals(f2)&&!f3.equals(f4),"distinct evidence");
         check("SCOPED_PAUSE".equals(SecurityMonitorService.evaluate(monitor,"BANK-A")),"automatic scoped pause");
@@ -62,7 +63,7 @@ public final class SecurityMonitorChecks {
         expect("P1401",()->ledger.decide("BANK-B",held,JdbcClearingStore.Decision.REJECT));
         check(ledger.inquiry("BANK-A",held).state()==JdbcClearingStore.State.AWAITING,"holds preserved");
         UUID healthy=UUID.randomUUID();
-        ledger.reserve("BANK-B","BANK-C",healthy,"1.00");
+        mandates.reserve(ledger,"BANK-B","BANK-C",healthy,"1.00");
         ledger.decide("BANK-C",healthy,JdbcClearingStore.Decision.ACCEPT);
         check("NONE".equals(SecurityMonitorService.evaluate(monitor,"BANK-A")),"pause idempotent");
         try(var c=monitor.getConnection();var p=c.prepareStatement("SELECT * FROM security_incident_feed('BANK-A',0)")){

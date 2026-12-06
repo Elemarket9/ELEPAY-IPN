@@ -13,6 +13,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 /** Real role, committed journal, independent signatures and cross-bank retrieval checks. */
 public final class FinalityChecks {
     private final PGSimpleDataSource owner=Main.dataSource("IPN_OWNER");
+    private final TestMandates mandates=new TestMandates(owner);
     private final PGSimpleDataSource core=Main.dataSource("IPN_DB");
     private record Keys(KeyPair pq,KeyPair ec){}
     private record Attestation(byte[] body,byte[] pq,byte[] ec){}
@@ -27,10 +28,10 @@ public final class FinalityChecks {
         var ledger=new JdbcClearingStore(core);
         UUID settled=UUID.randomUUID(),pending=UUID.randomUUID(),rejected=UUID.randomUUID();
         String digest="a".repeat(64);
-        ledger.reserve("BANK-A","BANK-B",settled,"2.25",digest);
+        mandates.reserve(ledger,"BANK-A","BANK-B",settled,"2.25",digest);
         ledger.decide("BANK-B",settled,JdbcClearingStore.Decision.ACCEPT);
-        ledger.reserve("BANK-A","BANK-B",pending,"1.00");
-        ledger.reserve("BANK-A","BANK-B",rejected,"1.00");
+        mandates.reserve(ledger,"BANK-A","BANK-B",pending,"1.00");
+        mandates.reserve(ledger,"BANK-A","BANK-B",rejected,"1.00");
         ledger.decide("BANK-B",rejected,JdbcClearingStore.Decision.REJECT);
         var signer=new CoreFinality(signerDb,"core-test",ResponseSigningBackend.software(keys.pq().getPrivate(),keys.ec().getPrivate()));
         signer.checkReady();

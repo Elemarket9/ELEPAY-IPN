@@ -8,6 +8,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 /** Real recovery fence and operator identities; backup/restore is exercised separately by CI. */
 public final class RecoveryChecks {
     private final PGSimpleDataSource owner=Main.dataSource("IPN_OWNER");
+    private final TestMandates mandates=new TestMandates(owner);
     private final PGSimpleDataSource core=Main.dataSource("IPN_DB");
     private final JdbcClearingStore ledger=new JdbcClearingStore(core);
     public static void main(String[] args)throws Exception{new RecoveryChecks().run();}
@@ -32,6 +33,7 @@ public final class RecoveryChecks {
             dead.setAutoCommit(false);
             int pid;
             try(var st=dead.createStatement();var rows=st.executeQuery("SELECT pg_backend_pid()")){rows.next();pid=rows.getInt(1);}
+            mandates.authorize("RISK-B","RISK-C",interrupted,"1.00");
             new JdbcClearingStore(core).boundTo(dead).reserve("RISK-B","RISK-C",interrupted,"1.00");
             try(var admin=owner.getConnection();var p=admin.prepareStatement("SELECT pg_terminate_backend(?,5000)")){
                 p.setInt(1,pid);try(var rows=p.executeQuery()){rows.next();check(rows.getBoolean(1),"backend terminated");}
@@ -40,13 +42,13 @@ public final class RecoveryChecks {
             catch(SQLException expected){/* connection terminated before commit */}
         }
         check(ledger.reconcile(),"terminated transaction rolled back");
-        var retried=ledger.reserve("RISK-B","RISK-C",interrupted,"1.00");
+        var retried=mandates.reserve(ledger,"RISK-B","RISK-C",interrupted,"1.00");
         check(retried.state()==JdbcClearingStore.State.AWAITING,"retry after crash");
         ledger.decide("RISK-C",interrupted,JdbcClearingStore.Decision.ACCEPT);
-        check(ledger.reserve("RISK-B","RISK-C",interrupted,"1.00").state()==JdbcClearingStore.State.SETTLED_FINAL,"lost acknowledgement replay");
+        check(mandates.reserve(ledger,"RISK-B","RISK-C",interrupted,"1.00").state()==JdbcClearingStore.State.SETTLED_FINAL,"lost acknowledgement replay");
         check(ledger.reconcile(),"one settlement after retry");
         UUID held=UUID.randomUUID();
-        ledger.reserve("RISK-B","RISK-C",held,"1.00");
+        mandates.reserve(ledger,"RISK-B","RISK-C",held,"1.00");
         check(!initial.digest().equals(RecoveryCheckpoint.capture(reader).digest()),"reservation changes checkpoint");
         try(var emergency=session("test_recovery_emergency");var maker=session("test_recovery_maker");var checker=session("test_recovery_checker");var app=core.getConnection()){
             expect("42501",()->call(app,"SELECT recovery_begin('forbidden')"));
@@ -54,7 +56,7 @@ public final class RecoveryChecks {
             var frozen=RecoveryCheckpoint.capture(reader);
             expect("P3001",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
             expect("P3001",()->ledger.decide("RISK-C",held,JdbcClearingStore.Decision.REJECT));
-            expect("P3001",()->ledger.reserve("RISK-C","RISK-B",UUID.randomUUID(),"1.00"));
+            expect("P3001",()->mandates.reserve(ledger,"RISK-C","RISK-B",UUID.randomUUID(),"1.00"));
             check(ledger.inquiry("RISK-B",held).state()==JdbcClearingStore.State.AWAITING,"reservation preserved");
             var premature=Governance.resume(maker,UUID.randomUUID(),"*","premature resume");
             expect("P3001",()->Governance.approve(checker,premature.id(),premature.digest()));

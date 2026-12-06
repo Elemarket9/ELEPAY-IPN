@@ -95,6 +95,10 @@ public final class IngressChecks {
         // Disposable roles only; production credentials are supplied by the deployment secret manager.
         if(!login.matches("test_gateway_[ab]"))throw new IllegalArgumentException("fixture");
         execute("CREATE ROLE "+login+" LOGIN IN ROLE ipn_gateway NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 6 PASSWORD 'disposable-gateway-test-password'");
+        // Other suites' fixtures (TestMandates) may hold the participant's single active login: retire it.
+        try(var c=owner.getConnection();var p=c.prepareStatement("UPDATE gateway_principals SET disabled_at=clock_timestamp() WHERE participant=? AND disabled_at IS NULL")){
+            p.setString(1,actor);p.executeUpdate();
+        }
         try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO gateway_principals VALUES(?::name,?)")){
             p.setString(1,login);p.setString(2,actor);p.executeUpdate();
         }
