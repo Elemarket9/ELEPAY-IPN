@@ -21,8 +21,20 @@ public final class IsoChecks {
     private final PGSimpleDataSource runtime=Main.dataSource("IPN_DB");
     private final IsoProfile profile;
     private final IsoClearingProcessor processor;
-    private final ParticipantAuthenticator auth=new ParticipantAuthenticator(runtime);
+    private final PGSimpleDataSource gatewaySource=Main.dataSource("IPN_GATEWAY");
+    private final ParticipantAuthenticator auth;
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
+
+    private final TestMandates mandates=new TestMandates(admin,Main.dataSource("IPN_GATEWAY"));
+    /** Signs the canonical instruction as the sender (through the gateway), then reserves through the clearing API. */
+    private JdbcClearingStore.Transfer signedReserve(JdbcClearingStore l,String s,String r,UUID id,String amount) throws SQLException {
+        try { mandates.authorize(s,r,id,amount); } catch (Exception ignored) { /* the clearing API reports the refusal */ }
+        return l.reserve(s,r,id,amount);
+    }
+    private JdbcClearingStore.Transfer signedReserve(JdbcClearingStore l,String s,String r,UUID id,String amount,String hash) throws SQLException {
+        try { mandates.authorize(s,r,id,amount); } catch (Exception ignored) { /* the clearing API reports the refusal */ }
+        return l.reserve(s,r,id,amount,hash);
+    }
     private final java.util.Map<String,javax.crypto.SecretKey> macKeys=new java.util.HashMap<>();
     private final ParticipantMac mac=new ParticipantMac((handle,input,tag)->{
         if(!macKeys.containsKey(handle))throw new java.security.GeneralSecurityException("test token missing");
@@ -30,7 +42,11 @@ public final class IsoChecks {
     });
     private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
     private record Payment(UUID id,String msg,String end,String tx,Instant at){}
-    private IsoChecks()throws Exception{profile=new IsoProfile();processor=new IsoClearingProcessor(runtime,profile);}
+    private IsoChecks()throws Exception{
+        profile=new IsoProfile();processor=new IsoClearingProcessor(runtime,profile);
+        auth=new ParticipantAuthenticator(gatewaySource,DebitMandates.of(DebitMandates.transfers(),DebitMandates.iso20022(profile),
+            Iso8583Router.mandates(mac),DebitMandates.iso8583(new InteropTranslationService(gatewaySource,profile,mac))));
+    }
     public static void main(String[] args)throws Exception{new IsoChecks().run();}
 
     private void run()throws Exception{
@@ -349,7 +365,7 @@ public final class IsoChecks {
         catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         error(processor.process(B,admit(b,"pain.013",p.at(),request.replace("8.50","8.51"))),"iso_message_id_conflict");
         error(processor.process(A,admit(a,"pacs.008",p.at(),credit(p,"8.50"))),"rtp_not_accepted");
-        try{ledger.reserve(A,B,p.id(),"8.50");throw new AssertionError("unlinked direct reserve");}
+        try{signedReserve(ledger,A,B,p.id(),"8.50");throw new AssertionError("unlinked direct reserve");}
         catch(SQLException e){check("23514".equals(e.getSQLState()),e.toString());}
         check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"unlinked reserve rolled back");
         error(processor.process(C,admit(c,"pain.014",p.at(),rtpDecision(p,requestMsg,info,C,B,"ACCP"))),"rtp_not_found");
@@ -458,9 +474,9 @@ public final class IsoChecks {
         check(java.util.Arrays.equals(empty.xml(),IsoEnvelope.unpack(empty.envelope()).document()),"report exact payload");
         check(empty.entries()==0&&empty.opening().toPlainString().equals("100.00")&&empty.through()==0,"empty report");
         UUID outbound=UUID.randomUUID(),inbound=UUID.randomUUID(),pending=UUID.randomUUID();
-        ledger.reserve(d,e,outbound,"10.50");ledger.decide(e,outbound,JdbcClearingStore.Decision.ACCEPT);
-        ledger.reserve(e,d,inbound,"4.25");ledger.decide(d,inbound,JdbcClearingStore.Decision.ACCEPT);
-        ledger.reserve(d,e,pending,"3.00");
+        signedReserve(ledger,d,e,outbound,"10.50");ledger.decide(e,outbound,JdbcClearingStore.Decision.ACCEPT);
+        signedReserve(ledger,e,d,inbound,"4.25");ledger.decide(d,inbound,JdbcClearingStore.Decision.ACCEPT);
+        signedReserve(ledger,d,e,pending,"3.00");
         var snap=reports.report(d,0);
         check(snap.entries()==2&&snap.opening().toPlainString().equals("100.00")&&snap.closing().toPlainString().equals("93.75")&&snap.available().toPlainString().equals("90.75"),"booked and available balances");
         check(snap.through()==5,"participant event boundary includes pending events");
@@ -486,11 +502,11 @@ public final class IsoChecks {
         execute("UPDATE positions SET available=available+1 WHERE participant='BANK-D'");
         try{reports.report(d,0);throw new AssertionError("drift report");}catch(ClearingException x){check("report_ledger_mismatch".equals(x.code()),x.code());}
         finally{execute("UPDATE positions SET available=available-1 WHERE participant='BANK-D'");}
-        UUID fractional=UUID.randomUUID();ledger.reserve(d,e,fractional,"0.0001");
+        UUID fractional=UUID.randomUUID();signedReserve(ledger,d,e,fractional,"0.0001");
         try{reports.report(d,0);throw new AssertionError("fractional amount rounded");}catch(ClearingException x){check("report_currency_precision".equals(x.code()),x.code());}
         finally{ledger.decide(e,fractional,JdbcClearingStore.Decision.REJECT);}
         // Limit is fail-closed, not silent truncation.
-        for(int i=0;i<51;i++){UUID id=UUID.randomUUID();ledger.reserve(d,e,id,"0.01");ledger.decide(e,id,JdbcClearingStore.Decision.ACCEPT);}
+        for(int i=0;i<51;i++){UUID id=UUID.randomUUID();signedReserve(ledger,d,e,id,"0.01");ledger.decide(e,id,JdbcClearingStore.Decision.ACCEPT);}
         try{reports.report(d,0);throw new AssertionError("truncated report");}catch(ClearingException x){check("report_range_too_large".equals(x.code()),x.code());}
         check(reports.statement(d,0,6).entries()==3,"bounded statement still available");
         System.out.println("PASS: camt.052/053 booked and available balances, exact cursor windows, privacy, drift, precision and bounded entries");

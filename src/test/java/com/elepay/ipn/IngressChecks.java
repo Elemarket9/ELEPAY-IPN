@@ -53,7 +53,7 @@ public final class IngressChecks {
         SSLContext server=context(dir,"server","server-trust");
         SSLContext clientA=context(dir,"a","client-trust"),clientB=context(dir,"b","client-trust");
         SSLContext foreign=context(dir,"foreign","client-trust"),anonymous=context(dir,null,"client-trust");
-        var auth=new ParticipantAuthenticator(runtime);
+        var auth=new ParticipantAuthenticator(Main.dataSource("IPN_GATEWAY"));
         try(var gateA=new ParticipantIngress(server,"BANK-A",auth,0,1,1,100);
             var gateB=new ParticipantIngress(server,"BANK-B",auth,0,1,1,100)){
             Signed first=signed("BANK-A",a);

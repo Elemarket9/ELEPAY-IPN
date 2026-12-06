@@ -52,6 +52,9 @@ jobs:
           IPN_DB_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
           IPN_DB_USER: ipn_app
           IPN_DB_PASSWORD: disposable-ci-app-password
+          IPN_GATEWAY_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
+          IPN_GATEWAY_USER: ipn_gateway
+          IPN_GATEWAY_PASSWORD: disposable-ci-gateway-password
           IPN_OWNER_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
           IPN_OWNER_USER: ipn_owner
           IPN_OWNER_PASSWORD: disposable-ci-owner-password
@@ -59,6 +62,7 @@ jobs:
           set -euo pipefail
           pg=(docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U ipn_owner -d elepay_ipn_ci)
           "${pg[@]}" -c "CREATE ROLE ipn_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'disposable-ci-app-password'"
+          "${pg[@]}" -c "CREATE ROLE ipn_gateway LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'disposable-ci-gateway-password'"
           "${pg[@]}" -c "CREATE ROLE ipn_maker NOLOGIN; CREATE ROLE ipn_checker NOLOGIN; CREATE ROLE ipn_emergency NOLOGIN"
           for migration in src/main/resources/db/migration/V*.sql; do
             "${pg[@]}" --single-transaction -f - < "$migration"
@@ -71,6 +75,7 @@ jobs:
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.InteropChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.InteropPostgresChecks
           java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.GovernanceChecks
+          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.FundsAuthorityChecks
           java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit
           if IPN_ENV=production java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit; then
             echo 'Unexpected acceptance of production mode' >&2

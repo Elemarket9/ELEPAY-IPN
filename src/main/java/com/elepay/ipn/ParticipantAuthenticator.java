@@ -23,8 +23,16 @@ import javax.sql.DataSource;
 public final class ParticipantAuthenticator {
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
     private final DataSource source;
+    private final DebitMandates.Extractor mandates;
 
-    public ParticipantAuthenticator(DataSource source) { this.source=Objects.requireNonNull(source); }
+    /** The gateway role's data source. Records canonical "ipn.transfer" debit mandates only. */
+    public ParticipantAuthenticator(DataSource gateway) { this(gateway,DebitMandates.transfers()); }
+
+    /** The extractor derives, from the verified signed body, the debit it instructs. The mandate commits
+     * atomically with the replay claim and the inbox entry. The clearing runtime can write none of them. */
+    public ParticipantAuthenticator(DataSource gateway,DebitMandates.Extractor mandates) {
+        this.source=Objects.requireNonNull(gateway); this.mandates=Objects.requireNonNull(mandates);
+    }
 
     public boolean authenticate(String verifiedParticipant,X509Certificate verifiedPeer,
                                 HybridVerifier.Message message,byte[] pq,byte[] classical)
@@ -53,7 +61,7 @@ public final class ParticipantAuthenticator {
                     s.execute("SET LOCAL lock_timeout='3s'");
                     s.execute("SET LOCAL statement_timeout='5s'");
                 }
-                if (!verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy)) {
+                if (!verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy,mandates)) {
                     c.rollback();
                     return false;
                 }
@@ -67,7 +75,8 @@ public final class ParticipantAuthenticator {
     }
 
     private static boolean verifyAndClaim(Connection c,String actor,String cert,HybridVerifier.Message msg,
-                                          byte[] pq,byte[] classical) throws SQLException {
+                                          byte[] pq,byte[] classical,DebitMandates.Extractor mandates)
+            throws SQLException {
         try(var p=c.prepareStatement("SELECT * FROM locked_ingress_credentials(?,?,?)")) {
             p.setString(1,actor); p.setString(2,msg.keyId()); p.setString(3,cert);
             try(var r=p.executeQuery()) {
@@ -82,12 +91,13 @@ public final class ParticipantAuthenticator {
                     if (!verifier.verify(actor,keys,msg,pq,classical)) return false;
                     byte[] digest=MessageDigest.getInstance("SHA-256").digest(HybridVerifier.signingInput(msg));
                     try(var insert=c.prepareStatement("""
-                        INSERT INTO authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at)
-                        VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                        INSERT INTO authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at,signed_instant)
+                        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                         """)) {
                         insert.setString(1,actor); insert.setObject(2,msg.requestId()); insert.setString(3,msg.keyId());
                         insert.setString(4,cert); insert.setString(5,msg.operation()); insert.setBytes(6,digest);
                         insert.setObject(7,OffsetDateTime.ofInstant(msg.timestamp(),ZoneOffset.UTC));
+                        insert.setString(8,msg.timestamp().toString());
                         if (insert.executeUpdate()!=1) return false;
                     }
                     try(var inbox=c.prepareStatement("""
@@ -97,8 +107,19 @@ public final class ParticipantAuthenticator {
                         inbox.setString(1,actor); inbox.setObject(2,msg.requestId());
                         inbox.setBytes(3,msg.body()); inbox.setBytes(4,pq); inbox.setBytes(5,classical);
                         if(inbox.executeUpdate()!=1) throw new SQLException("inbox insert failed");
-                        return true;
                     }
+                    var mandate=mandates.extract(c,actor,msg.operation(),msg.requestId(),msg.timestamp(),msg.body());
+                    if(mandate!=null){
+                        try(var debit=c.prepareStatement("""
+                            INSERT INTO debit_mandates(participant,request_id,receiver,transfer_id,amount) VALUES (?,?,?,?,?)
+                            """)){
+                            debit.setString(1,actor); debit.setObject(2,msg.requestId());
+                            debit.setString(3,mandate.receiver()); debit.setObject(4,mandate.transferId());
+                            debit.setBigDecimal(5,mandate.amount());
+                            if(debit.executeUpdate()!=1) throw new SQLException("mandate insert failed");
+                        }
+                    }
+                    return true;
                 } catch (GeneralSecurityException | IllegalArgumentException e) {
                     return false;
                 }

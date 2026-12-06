@@ -12,12 +12,13 @@ Java 25 is the sole canonical application runtime. This is the first Java increm
 - Tenant-scoped inquiry and definitive receiver decisions. A three-second deadline never releases reserved funds. The recovery job can mark the transfer pending inquiry; only a definitive decision changes the positions.
 - An append-only, hash-chained ledger and ordered participant event streams. Transfer state, journal posting and confirmation commit together. A failed event write rolls the transaction back.
 - An independent consistency audit, least-privilege application access, and a dedicated Java 25/PostgreSQL workflow.
+- Funds authority (V016): money moves only on an instruction the debited participant signed. The gateway records a debit mandate from the verified message; the clearing runtime has no direct money writes, re-verifies the signature itself, and the database refuses any debit without a matching mandate. Compromising either component alone cannot move funds. See [security](docs/SECURITY.md#funds-authority-v016).
 
 The deliverable is an internal Java/JDBC clearing engine and operator CLI, **not a bank-facing API**. The participant gateway, directory and Request to Pay are outstanding implementation work. A development-only loopback TLS 1.3 admission listener and atomic signed-message inbox are included; no live mode or settlement API. Next: implement the approved bank wire profile and durable inbox dispatch before wiring the clearing engine to it. HSM integration, participant isolation, multi-site failover, capacity proof and bank onboarding remain required before live use.
 
 ## Verify on a disposable test database
 
-Requires Java 25, Maven and PostgreSQL server/client tools. Run:
+Requires Java 25, Maven and PostgreSQL server/client tools. The script creates the `ipn_app` (clearing) and `ipn_gateway` (signature-verifying gateway) roles. Run:
 
 ```sh
 mvn -B clean package dependency:copy-dependencies

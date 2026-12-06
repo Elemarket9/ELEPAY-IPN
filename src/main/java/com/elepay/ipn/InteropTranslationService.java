@@ -70,7 +70,7 @@ public final class InteropTranslationService {
                     if(!OPERATION.equals(in.operation()))throw new ClearingException("interop_operation_invalid");
                     // HSM/provider outage surfaces as SQLTransientException: no result row, retryable, no side effects.
                     byte[] body=mac.verify(c,actor,OPERATION,requestId,in.signedAt(),in.body());
-                    result=inbound(c,actor,body,in.signedAt());
+                    result=inbound(c,actor,requestId,body,in.signedAt());
                 }catch(ClearingException e){
                     c.rollback(savepoint);
                     result=new Result(null,null,null,e.code());
@@ -85,7 +85,56 @@ public final class InteropTranslationService {
         }
     }
 
-    private Result inbound(Connection c,String actor,byte[] body,Instant signedAt)throws SQLException,IOException,ParserConfigurationException{
+    /** Read-only translation of a MAC-verified frame into its ISO 20022 canonical form. Shared by the
+     * gateway (to record the debit the participant instructs) and the clearing runtime (to process it). */
+    private record Prepared(InteropContract k,InteropCanonical.Kind kind,List<TransactionIdentity.Key> exchange,
+                            InteropCanonical c20022,String isoMessage,String instructing,String instructed){}
+
+    /** Gateway: the ISO 20022 message the participant's signed and MAC-verified frame instructs. Writes nothing. */
+    IsoProfile.Message debitInstruction(Connection c,String actor,UUID requestId,Instant signedAt,byte[] frame)
+            throws SQLException,IOException,ParserConfigurationException{
+        byte[] body=mac.verify(c,actor,OPERATION,requestId,signedAt,frame);
+        Prepared p=prepare(c,actor,body,signedAt);
+        var built=Iso20022Translator.build(profile,p.c20022(),p.isoMessage(),p.instructing(),p.instructed());
+        return profile.parse(p.isoMessage().substring(0,8),actor,signedAt,built.xml());
+    }
+
+    private Result inbound(Connection c,String actor,UUID requestId,byte[] body,Instant signedAt)throws SQLException,IOException,ParserConfigurationException{
+        Prepared p=prepare(c,actor,body,signedAt);
+        InteropContract k=p.k();var kind=p.kind();var exchange=new ArrayList<>(p.exchange());
+        InteropCanonical c20022=p.c20022();String isoMessage=p.isoMessage(),instructing=p.instructing(),instructed=p.instructed();
+        lock(c,"message:"+actor+":"+c20022.get(MESSAGE_ID));
+        var prior=one(c,"""
+            SELECT x.canonical,r.uetr,r.status,r.error_code FROM iso_message_receipts r
+            JOIN interop_translations x ON x.participant=r.participant AND x.target_digest=r.body_hash
+            WHERE r.participant=? AND r.message_id=? ORDER BY x.created_at LIMIT 1""",
+            r->new Object[]{r.getString(1),new IsoClearingProcessor.Result(r.getObject(2,UUID.class),r.getString(3),r.getString(4))},
+            actor,c20022.get(MESSAGE_ID));
+        if(prior!=null){
+            var stored=(IsoClearingProcessor.Result)prior[1];
+            boolean same=InteropCanonical.essentialLines((String)prior[0]).equals(InteropCanonical.essentialLines(c20022.serialize()));
+            // Different essential content under the same exchange identity is a conflict, never a second posting.
+            if(!same)return new Result(null,null,null,"iso_message_id_conflict");
+            if(stored.status()!=null&&stored.uetr()!=null)TransactionIdentity.claim(c,actor,stored.uetr(),exchange);
+            byte[] target=bytesOf(c,"SELECT x.target_bytes FROM iso_message_receipts r JOIN interop_translations x ON x.participant=r.participant AND x.target_digest=r.body_hash WHERE r.participant=? AND r.message_id=? ORDER BY x.created_at LIMIT 1",
+                actor,c20022.get(MESSAGE_ID));
+            UUID translation=record(c,actor,k,"ISO8583_TO_ISO20022",kind,body,target,c20022,stored.status()==null?null:stored.uetr());
+            return new Result(stored.uetr(),translation,stored.status(),stored.error());
+        }
+        var built=Iso20022Translator.build(profile,c20022,isoMessage,instructing,instructed);
+        byte[] xml=built.xml();
+        String operation=isoMessage.substring(0,8);
+        IsoProfile.Message message=profile.parse(operation,actor,signedAt,xml);
+        IsoClearingProcessor.Result answer=processor.handle(c,actor,requestId,operation,message,xml);
+        if(answer.status()!=null&&answer.uetr()!=null){
+            // Exchange identifiers bind to the financial transaction the ledger reports, or fail closed.
+            TransactionIdentity.claim(c,actor,answer.uetr(),exchange);
+        }
+        UUID translation=record(c,actor,k,"ISO8583_TO_ISO20022",kind,body,xml,c20022,answer.status()==null?null:answer.uetr());
+        return new Result(answer.uetr(),translation,answer.status(),answer.error());
+    }
+
+    private Prepared prepare(Connection c,String actor,byte[] body,Instant signedAt)throws SQLException,IOException,ParserConfigurationException{
         InteropContract k=InteropContract.load(c,actor);
         String institution=k.institution(actor);
         var probe=Iso8583Translator.decode(k,body,signedAt,RESPONSE_ECHO_WINDOW);
@@ -171,35 +220,7 @@ public final class InteropTranslationService {
         // A retry of an already-processed exchange replays the stored receipt if, and only if, every essential
         // value is identical; time-dependent fields (CreDtTm) cannot make a legitimate retry look like fraud.
         // Same lock key as the receipt path: concurrent retries under different request IDs serialize here.
-        lock(c,"message:"+actor+":"+c20022.get(MESSAGE_ID));
-        var prior=one(c,"""
-            SELECT x.canonical,r.uetr,r.status,r.error_code FROM iso_message_receipts r
-            JOIN interop_translations x ON x.participant=r.participant AND x.target_digest=r.body_hash
-            WHERE r.participant=? AND r.message_id=? ORDER BY x.created_at LIMIT 1""",
-            r->new Object[]{r.getString(1),new IsoClearingProcessor.Result(r.getObject(2,UUID.class),r.getString(3),r.getString(4))},
-            actor,c20022.get(MESSAGE_ID));
-        if(prior!=null){
-            var stored=(IsoClearingProcessor.Result)prior[1];
-            boolean same=InteropCanonical.essentialLines((String)prior[0]).equals(InteropCanonical.essentialLines(c20022.serialize()));
-            // Different essential content under the same exchange identity is a conflict, never a second posting.
-            if(!same)return new Result(null,null,null,"iso_message_id_conflict");
-            if(stored.status()!=null&&stored.uetr()!=null)TransactionIdentity.claim(c,actor,stored.uetr(),exchange);
-            byte[] target=bytesOf(c,"SELECT x.target_bytes FROM iso_message_receipts r JOIN interop_translations x ON x.participant=r.participant AND x.target_digest=r.body_hash WHERE r.participant=? AND r.message_id=? ORDER BY x.created_at LIMIT 1",
-                actor,c20022.get(MESSAGE_ID));
-            UUID translation=record(c,actor,k,"ISO8583_TO_ISO20022",kind,body,target,c20022,stored.status()==null?null:stored.uetr());
-            return new Result(stored.uetr(),translation,stored.status(),stored.error());
-        }
-        var built=Iso20022Translator.build(profile,c20022,isoMessage,instructing,instructed);
-        byte[] xml=built.xml();
-        String operation=isoMessage.substring(0,8);
-        IsoProfile.Message message=profile.parse(operation,actor,signedAt,xml);
-        IsoClearingProcessor.Result answer=processor.handle(c,actor,operation,message,xml);
-        if(answer.status()!=null&&answer.uetr()!=null){
-            // Exchange identifiers bind to the financial transaction the ledger reports, or fail closed.
-            TransactionIdentity.claim(c,actor,answer.uetr(),exchange);
-        }
-        UUID translation=record(c,actor,k,"ISO8583_TO_ISO20022",kind,body,xml,c20022,answer.status()==null?null:answer.uetr());
-        return new Result(answer.uetr(),translation,answer.status(),answer.error());
+        return new Prepared(k,kind,exchange,c20022,isoMessage,instructing,instructed);
     }
 
     /** Original payment for any non-request message, found only through identifiers this participant owns. */

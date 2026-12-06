@@ -12,7 +12,6 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
@@ -34,7 +33,6 @@ public final class JdbcClearingStore {
     public record Event(long sequence, UUID transferId, String kind, String sender, String receiver,
                         BigDecimal amount, OffsetDateTime emittedAt) {}
     private record ParticipantRow(String id, String state, BigDecimal limit) {}
-    private record Due(UUID id, String sender, String receiver) {}
     private record JournalRow(long sequence, UUID transfer, String debit, String credit,
                               BigDecimal amount, byte[] previous, byte[] hash) {}
     private record Head(long sequence, byte[] hash) {}
@@ -49,20 +47,27 @@ public final class JdbcClearingStore {
         return new JdbcClearingStore(source,c);
     }
 
+    /** Direct API: consumes the sender's signed canonical "ipn.transfer" mandate for this transfer id. */
     public Transfer reserve(String sender, String receiver, UUID id, String rawAmount) throws SQLException {
-        return reserveInternal(sender,receiver,id,rawAmount,null);
+        return reserveInternal(sender,receiver,id,rawAmount,null,null);
     }
 
     /** Trusted ingress supplies the digest of the complete authenticated business payload. */
     public Transfer reserve(String sender,String receiver,UUID id,String rawAmount,String payloadSha256)
             throws SQLException {
-        if (payloadSha256 == null || !SHA256.matcher(payloadSha256).matches())
-            throw new ClearingException("invalid_payload_hash");
-        return reserveInternal(sender,receiver,id,rawAmount,payloadSha256);
+        return reserve(sender,receiver,id,rawAmount,payloadSha256,null);
     }
 
-    private Transfer reserveInternal(String sender,String receiver,UUID id,String rawAmount,String payloadSha256)
+    /** As above, consuming the mandate recorded by the gateway for the sender's signed request. */
+    public Transfer reserve(String sender,String receiver,UUID id,String rawAmount,String payloadSha256,UUID sourceRequest)
             throws SQLException {
+        if (payloadSha256 == null || !SHA256.matcher(payloadSha256).matches())
+            throw new ClearingException("invalid_payload_hash");
+        return reserveInternal(sender,receiver,id,rawAmount,payloadSha256,sourceRequest);
+    }
+
+    private Transfer reserveInternal(String sender,String receiver,UUID id,String rawAmount,String payloadSha256,
+                                     UUID sourceRequest) throws SQLException {
         participant(sender);
         participant(receiver);
         if (sender.equals(receiver)) throw new ClearingException("same_participant");
@@ -86,27 +91,27 @@ public final class JdbcClearingStore {
             BigDecimal limit = people.stream().filter(p -> p.id().equals(sender)).findFirst().orElseThrow().limit();
             if (amount.compareTo(limit) > 0) throw new ClearingException("transfer_limit");
 
-            // Match decide(): take positions in canonical order before state and outbox updates.
-            lockPositions(c, sender, receiver);
+            // Second, independent check of the participant's authority: re-verify the hybrid signature on
+            // the stored message instead of trusting the gateway's mandate alone.
+            UUID source = sourceRequest != null ? sourceRequest : one(c, """
+                    SELECT m.request_id FROM debit_mandates m
+                    WHERE m.participant=? AND m.transfer_id=? AND m.receiver=? AND m.amount=?
+                      AND NOT EXISTS (SELECT 1 FROM transfers t WHERE t.sender=m.participant AND t.source_request=m.request_id)
+                    ORDER BY m.created_at DESC LIMIT 1
+                    """, rs -> rs.getObject(1,UUID.class), sender, id, receiver, amount);
+            if (source == null) throw new ClearingException("debit_not_authorized");
+            SignedSource.verify(c,sender,source,receiver,id,amount);
+
             Transfer created;
             try {
-                created = one(c, """
-                    INSERT INTO transfers(id,sender,receiver,amount,payload_hash) VALUES (?,?,?,?,?)
-                    ON CONFLICT (id) DO NOTHING RETURNING id,sender,receiver,amount,state
-                    """, JdbcClearingStore::readTransfer, id,sender,receiver,amount,digest);
+                created = one(c, "SELECT * FROM ipn_reserve(?,?,?,?,?,?)", JdbcClearingStore::readTransfer,
+                    sender,receiver,id,amount,digest,source);
             } catch (SQLException e) {
-                if ("P1001".equals(e.getSQLState())) throw new ClearingException("daily_limit");
-                throw e;
+                throw mapped(e);
             }
             if (created == null) {
                 return replay(c,one(c, "SELECT " + TRANSFER_FIELDS + " FROM transfers WHERE id=?",
                     JdbcClearingStore::readTransfer, id),sender,receiver,amount,digest);
-            }
-            if (update(c, """
-                    UPDATE positions SET available=available-?,reserved=reserved+?
-                    WHERE participant=? AND available>=?
-                    """, amount, amount, sender, amount) != 1) {
-                throw new ClearingException("insufficient_prefund");
             }
             return created;
         });
@@ -119,39 +124,19 @@ public final class JdbcClearingStore {
         State desired = decision == Decision.ACCEPT ? State.SETTLED_FINAL : State.REJECTED;
         return transact(false, c -> {
             Transfer row = one(c, "SELECT " + TRANSFER_FIELDS +
-                " FROM transfers WHERE id=? AND receiver=? FOR UPDATE", JdbcClearingStore::readTransfer, id, receiver);
+                " FROM transfers WHERE id=? AND receiver=?", JdbcClearingStore::readTransfer, id, receiver);
             if (row == null) throw new ClearingException("transfer_not_found");
             if (row.state() == desired) return row;
             if (row.state() != State.AWAITING && row.state() != State.PENDING_INQUIRY)
                 throw new ClearingException("decision_conflict");
-
             assertOpen(c,row.sender(),row.receiver());
-            lockPositions(c, row.sender(), row.receiver());
-            if (desired == State.SETTLED_FINAL) {
-                int debited = update(c, """
-                    UPDATE positions SET reserved=reserved-? WHERE participant=? AND reserved>=?
-                    """, row.amount(), row.sender(), row.amount());
-                if (debited != 1) throw new SQLException("Expected reserved funds are absent");
-                update(c, "UPDATE positions SET available=available+? WHERE participant=?", row.amount(), row.receiver());
-                Head head = one(c,"SELECT seq,hash FROM chain_head WHERE singleton FOR UPDATE",
-                    rs -> new Head(rs.getLong(1),rs.getBytes(2)));
-                long seq = Math.addExact(head.sequence(),1);
-                byte[] hash = JournalDigest.hash(head.hash(),seq,id,row.sender(),row.receiver(),row.amount());
-                update(c,"INSERT INTO journal(seq,transfer,debit,credit,amount,prev_hash,entry_hash) VALUES (?,?,?,?,?,?,?)",
-                    seq,id,row.sender(),row.receiver(),row.amount(),head.hash(),hash);
-                update(c,"UPDATE chain_head SET seq=?,hash=? WHERE singleton",seq,hash);
-            } else {
-                int released = update(c, """
-                    UPDATE positions SET reserved=reserved-?,available=available+? WHERE participant=? AND reserved>=?
-                    """, row.amount(),row.amount(),row.sender(),row.amount());
-                if (released != 1) throw new SQLException("Expected reserved funds are absent");
+            // The database settles to the transfer's own receiver or releases to its own sender, and nothing else.
+            try {
+                return one(c, "SELECT * FROM ipn_decide(?,?,?)", JdbcClearingStore::readTransfer,
+                    receiver, id, desired == State.SETTLED_FINAL);
+            } catch (SQLException e) {
+                throw mapped(e);
             }
-
-            // The DB trigger emits a durable event for both parties in this transaction.
-            return one(c, """
-                UPDATE transfers SET state=?,decided_at=clock_timestamp()
-                WHERE id=? RETURNING id,sender,receiver,amount,state
-                """, JdbcClearingStore::readTransfer, desired.name(),id);
         });
     }
 
@@ -181,34 +166,7 @@ public final class JdbcClearingStore {
     /** Moves expired transfers to inquiry. It does not credit or release any funds. */
     public int markOverdue(int limit) throws SQLException {
         if (limit < 1 || limit > 1000) throw new IllegalArgumentException("expiry batch limit must be 1–1000");
-        return transact(false, c -> {
-            var due = query(c, """
-                SELECT id,sender,receiver FROM transfers WHERE state='AWAITING' AND deadline<=clock_timestamp()
-                ORDER BY deadline,id LIMIT ? FOR UPDATE SKIP LOCKED
-                """, rs -> new Due(rs.getObject(1,UUID.class),rs.getString(2),rs.getString(3)),limit);
-            if (due.isEmpty()) return 0;
-            var parties = new TreeSet<String>();
-            for (Due row : due) {
-                parties.add(row.sender());
-                parties.add(row.receiver());
-            }
-            var array = c.createArrayOf("text",parties.toArray());
-            try {
-                // Prelock the whole batch, preventing out-of-order participant event locks.
-                try (var ps = c.prepareStatement("SELECT lock_participant_event_cursors(?::text[])")) {
-                    ps.setArray(1,array);
-                    ps.execute();
-                }
-            } finally {
-                array.free();
-            }
-            var ids = c.createArrayOf("uuid",due.stream().map(Due::id).toArray());
-            try {
-                return update(c,"UPDATE transfers SET state='PENDING_INQUIRY' WHERE id=ANY(?::uuid[])",ids);
-            } finally {
-                ids.free();
-            }
-        });
+        return transact(false, c -> one(c,"SELECT ipn_mark_overdue(?)",rs -> rs.getInt(1),limit));
     }
 
     /** Read-side independent validation against a consistent database snapshot. */
@@ -300,6 +258,11 @@ public final class JdbcClearingStore {
                    JOIN transfers v ON v.id=r.reverse_transfer WHERE v.state<>'REJECTED'
                    GROUP BY o.id,o.amount HAVING sum(v.amount)>o.amount
                 ) OR EXISTS (
+                   SELECT 1 FROM transfers t LEFT JOIN debit_mandates m
+                     ON m.participant=t.sender AND m.request_id=t.source_request
+                   WHERE m.participant IS NULL OR m.receiver<>t.receiver OR m.amount<>t.amount
+                     OR (m.transfer_id IS NOT NULL AND m.transfer_id<>t.id)
+                ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
                 ) OR EXISTS (
@@ -326,10 +289,20 @@ public final class JdbcClearingStore {
     private static void assertOpen(Connection c,String a,String b)throws SQLException{
         try(var p=c.prepareStatement("SELECT gov_assert_open(?,?)")){p.setString(1,a);p.setString(2,b);p.execute();}
     }
-    private static void lockPositions(Connection c,String a,String b) throws SQLException {
-        int rows = query(c,"SELECT participant FROM positions WHERE participant IN (?,?) ORDER BY participant FOR NO KEY UPDATE",
-                rs -> rs.getString(1),a,b).size();
-        if (rows != 2) throw new ClearingException("participant_unavailable");
+    /** Database refusals raised by the money functions, as the same typed errors callers already handle. */
+    private static SQLException mapped(SQLException e) {
+        String code = switch (String.valueOf(e.getSQLState())) {
+            case "P1001" -> "daily_limit";
+            case "P1601" -> "debit_not_authorized";
+            case "P1602" -> "insufficient_prefund";
+            case "P1603" -> "participant_unavailable";
+            case "P1604" -> "transfer_limit";
+            case "P1605" -> "transfer_not_found";
+            case "P1606" -> "decision_conflict";
+            default -> null;
+        };
+        if (code != null) throw new ClearingException(code);
+        return e;
     }
 
     private static Transfer readTransfer(ResultSet rs) throws SQLException {

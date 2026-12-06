@@ -17,7 +17,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 public final class ParticipantAuthChecks {
     private final PGSimpleDataSource admin=Main.dataSource("IPN_OWNER");
     private final PGSimpleDataSource runtime=Main.dataSource("IPN_DB");
-    private final ParticipantAuthenticator gate=new ParticipantAuthenticator(runtime);
+    private final ParticipantAuthenticator gate=new ParticipantAuthenticator(Main.dataSource("IPN_GATEWAY"));
     private static final String CERT_A="a".repeat(64), CERT_B="b".repeat(64), CERT_NEW="c".repeat(64);
     private record Pair(KeyPair pq,KeyPair ec) {}
     private record Signed(HybridVerifier.Message message,byte[] pq,byte[] ec) {}
@@ -33,7 +33,7 @@ public final class ParticipantAuthChecks {
         check(!gate.authenticateTrustedFingerprint("BANK-A",CERT_A,first.message(),new byte[3309],first.ec()),"bad signature");
         check(authenticate("BANK-A",CERT_A,first),"invalid attempts must not consume claim");
         check(!authenticate("BANK-A",CERT_A,first),"duplicate rejected");
-        check(!new ParticipantAuthenticator(runtime).authenticateTrustedFingerprint("BANK-A",CERT_A,first.message(),first.pq(),first.ec()),"durable across instance");
+        check(!new ParticipantAuthenticator(Main.dataSource("IPN_GATEWAY")).authenticateTrustedFingerprint("BANK-A",CERT_A,first.message(),first.pq(),first.ec()),"durable across instance");
         System.out.println("PASS: registry identity, certificate binding and durable replay rejection");
 
         Signed race=signed("BANK-A","v1",UUID.randomUUID(),a,Instant.now());

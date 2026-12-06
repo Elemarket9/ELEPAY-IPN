@@ -41,6 +41,21 @@ public final class Iso8583Router {
     private record Request(Iso8583Codec.Message message,UUID id,String peer,BigDecimal amount,String stan,String rrn,String code){}
     public Iso8583Router(DataSource source,ParticipantMac mac){this.source=Objects.requireNonNull(source);this.mac=Objects.requireNonNull(mac);}
     static Iso8583Codec codec(Iso8583Codec.Bitmap bitmap){return new Iso8583Codec(bitmap,FIELDS,4096);}
+    /** Gateway-side debit derivation for the synthetic reserve/reverse frames (test-only, like this router). */
+    static DebitMandates.Extractor mandates(ParticipantMac mac){
+        return (c,actor,operation,request,signedAt,body)->{
+            if(!RESERVE.equals(operation)&&!REVERSE.equals(operation))return null;
+            try{
+                Config cfg=config(c,actor);
+                if(cfg==null)return null;
+                var in=new Inbox(operation,mac.verify(c,actor,operation,request,signedAt,body),signedAt);
+                Request q=parse(codec(cfg.bitmap()),in,cfg,actor);
+                return new DebitMandates.Mandate(q.peer(),q.id(),q.amount());
+            }catch(ClearingException|IllegalArgumentException|ArithmeticException e){
+                return null;
+            }
+        };
+    }
     public Result process(String actor,UUID requestId)throws SQLException{
         if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
         if(actor==null||!actor.matches("[A-Z0-9][A-Z0-9-]{0,31}")||requestId==null)throw bad("invalid_request");
@@ -65,7 +80,7 @@ public final class Iso8583Router {
                     var codec=codec(cfg.bitmap());
                     Request req=parse(codec,in,cfg,actor);
                     lock(c,"uetr:"+req.id());
-                    result=apply(c,actor,in,req,codec);
+                    result=apply(c,actor,requestId,in,req,codec);
                 }catch(ClearingException e){
                     c.rollback(savepoint);
                     result=new Result(null,null,e.code());
@@ -97,7 +112,7 @@ public final class Iso8583Router {
         if(code!=null&&!Set.of("00","05").contains(code))throw bad("decision_code");
         return new Request(m,id,peer,amount,text(m,11),rrn,code);
     }
-    private Result apply(Connection c,String actor,Inbox in,Request q,Iso8583Codec codec)throws SQLException{
+    private Result apply(Connection c,String actor,UUID requestId,Inbox in,Request q,Iso8583Codec codec)throws SQLException{
         var ledger=new JdbcClearingStore(source).boundTo(c);
         Ref ref=one(c,"SELECT sender,receiver,stan,rrn,body_hash FROM iso8583_transfer_refs WHERE transfer=?",
             r->new Ref(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),q.id());
@@ -131,7 +146,7 @@ public final class Iso8583Router {
                     throw bad("transfer_not_found");
                 if(!(originalRef.stan()+originalRef.rrn()).equals(text(q.message(),61)))
                     throw bad("original_reference_mismatch");
-                one(c,"SELECT id FROM transfers WHERE id=? FOR UPDATE",r->r.getObject(1,UUID.class),original);
+                one(c,"SELECT lock_ipn_transfer(?)",r->r.getObject(1,UUID.class),original);
                 var originalTransfer=ledger.inquiry(actor,original);
                 if(originalTransfer.state()!=JdbcClearingStore.State.SETTLED_FINAL||
                    one(c,"SELECT original_transfer FROM iso8583_reversals WHERE reverse_transfer=?",r->r.getObject(1,UUID.class),original)!=null)
@@ -140,7 +155,7 @@ public final class Iso8583Router {
                     r->r.getBigDecimal(1),original);
                 if(used.add(q.amount()).compareTo(originalTransfer.amount())>0)throw bad("reversal_limit");
             }
-            transfer=ledger.reserve(actor,q.peer(),q.id(),q.amount().toPlainString(),hash);
+            transfer=ledger.reserve(actor,q.peer(),q.id(),q.amount().toPlainString(),hash,requestId);
             update(c,"INSERT INTO iso8583_transfer_refs(transfer,sender,receiver,stan,rrn,terminal,body_hash) VALUES(?,?,?,?,?,?,?)",
                 q.id(),actor,q.peer(),q.stan(),q.rrn(),text(q.message(),41),hash);
             if(reversal)update(c,"INSERT INTO iso8583_reversals(reverse_transfer,original_transfer) VALUES(?,?)",q.id(),original);

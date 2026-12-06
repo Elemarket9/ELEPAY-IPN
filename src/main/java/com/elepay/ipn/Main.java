@@ -47,6 +47,15 @@ public final class Main {
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
                   AND NOT has_table_privilege(current_user,'public.journal','DELETE')
                   AND NOT has_table_privilege(current_user,'public.participant_event','INSERT')
+                  AND NOT has_any_column_privilege(current_user,'public.positions','UPDATE')
+                  AND NOT has_any_column_privilege(current_user,'public.transfers','INSERT')
+                  AND NOT has_any_column_privilege(current_user,'public.transfers','UPDATE')
+                  AND NOT has_any_column_privilege(current_user,'public.journal','INSERT')
+                  AND NOT has_any_column_privilege(current_user,'public.chain_head','UPDATE')
+                  AND NOT has_any_column_privilege(current_user,'public.ingress_inbox','INSERT')
+                  AND NOT has_any_column_privilege(current_user,'public.authenticated_requests','INSERT')
+                  AND NOT has_any_column_privilege(current_user,'public.debit_mandates','INSERT')
+                  AND NOT pg_has_role(current_user,'ipn_gateway','MEMBER')
                 FROM pg_roles WHERE rolname=current_user
                 """)) {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");

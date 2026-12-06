@@ -15,3 +15,23 @@ This is a trust-boundary component, not a TLS listener: the caller must verify t
 
 ## Development TLS admission (V004)
 ParticipantIngress runs one loopback-only TLS 1.3 listener per configured participant, with mandatory mutual authentication, a trusted SSLContext, explicit clientAuth EKU and exact participant URI SAN, and registry fingerprint matching. Independent fixed worker pools and bounded queues, a local connection quota, a socket inactivity timeout and a database-failure circuit prevent unbounded per-listener work. The private length-prefixed test transport is not HTTP/JWS or an ISO bank wire profile. It admits signed messages only; byte 1 means the claim and exact body/signatures committed, not funds settlement. Byte 0 or disconnect is denial or ambiguous admission; recovery uses a new transport UUID and business idempotency. The inbox is immutable. No dispatch worker, inbox retention/access policy, distributed rate limit, absolute read deadline, separate database pools, HSM or production listener is included. TLS tests generate disposable certificates with keytool and use real loopback handshakes and PostgreSQL. Local isolation is not a measured latency SLA. No bank connection or live money.
+
+## Funds authority (V016)
+Goal: a compromised switch component must not be able to move a participant's funds. Money now moves only on an instruction the debited participant signed, and two separately credentialed components must agree.
+
+- **Gateway (`ipn_gateway`).** `ParticipantAuthenticator` verifies the hybrid signature, then commits the replay claim, the exact signed body and a **debit mandate** in one transaction. The mandate states the receiver, amount and (where the participant fixes it) transfer id, derived from the signed body by `DebitMandates`: canonical `ipn.transfer`, ISO 20022 `pacs.008`/`pacs.004`, and MAC-verified ISO 8583 frames through the same contract-driven translation the clearing runtime uses. The gateway has no access to positions, transfers, the journal or the money functions.
+- **Clearing runtime (`ipn_app`).** It has no direct write privilege on `positions`, `transfers`, `journal`, `chain_head`, `authenticated_requests`, `ingress_inbox` or `debit_mandates`. It moves money only through owner-defined functions: `ipn_reserve` (sender available → hold), `ipn_decide` (hold → the transfer's own receiver with a hash-chained journal entry, or back to the transfer's own sender) and `ipn_mark_overdue` (no money). Before any debit it re-verifies the participant's hybrid signature on the stored message itself (`SignedSource`) and, for canonical instructions, re-reads the terms from the signed body.
+- **Database.** A trigger refuses any transfer that does not match an unconsumed mandate of its sender: same receiver, same amount, same transfer id when fixed, used once, within 120 seconds of admission (dated by the database clock). The independent audit also fails on any transfer without a matching mandate. `Main` refuses to start if the runtime role holds any of the revoked privileges or the gateway role.
+
+What each compromise can do (proved by `FundsAuthorityChecks`):
+
+| Compromised | Can it move a participant's funds without that participant's signature? |
+| --- | --- |
+| Clearing runtime (code and DB credential) | No. Direct writes are privilege errors. Through the functions it cannot redirect, inflate, reuse, borrow or invent a debit. |
+| Gateway (code and DB credential) | No. It has no money access, and the clearing runtime refuses forged or inflated mandates on re-verification. |
+| Both at once | Yes. Run them as separate services with separate hosts and credentials. |
+| Database owner | Yes. Break-glass role: keep it under PAM, MFA and dual control. |
+
+Remaining abilities of a compromised clearing runtime: settle or reject a transfer the sender genuinely signed (funds can only reach that transfer's own receiver or return to its sender), delay processing, or execute a signed instruction that earlier failed (for example on insufficient funds) within its 120-second window. Per-transfer and daily caps still bound every debit. Receiver decisions are not yet bound to a receiver signature; that is the next step.
+
+Deployment: create `ipn_gateway` (LOGIN, no other membership) alongside `ipn_app` before migrating, and give the two services different credentials and hosts. The gateway holds only public keys (and MAC verification access for ISO 8583); it needs no signing secrets.

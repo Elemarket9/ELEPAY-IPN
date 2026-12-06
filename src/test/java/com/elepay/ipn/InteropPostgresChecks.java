@@ -28,8 +28,20 @@ public final class InteropPostgresChecks {
     private static final String X="BANK-X",Z="BANK-Z",OUTSIDER="BANK-A",OP=InteropTranslationService.OPERATION;
     private final PGSimpleDataSource admin=Main.dataSource("IPN_OWNER");
     private final PGSimpleDataSource runtime=Main.dataSource("IPN_DB");
-    private final ParticipantAuthenticator auth=new ParticipantAuthenticator(runtime);
+    private final PGSimpleDataSource gatewaySource=Main.dataSource("IPN_GATEWAY");
+    private final ParticipantAuthenticator auth;
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
+
+    private final TestMandates mandates=new TestMandates(admin,Main.dataSource("IPN_GATEWAY"));
+    /** Signs the canonical instruction as the sender (through the gateway), then reserves through the clearing API. */
+    private JdbcClearingStore.Transfer signedReserve(JdbcClearingStore l,String s,String r,UUID id,String amount) throws SQLException {
+        try { mandates.authorize(s,r,id,amount); } catch (Exception ignored) { /* the clearing API reports the refusal */ }
+        return l.reserve(s,r,id,amount);
+    }
+    private JdbcClearingStore.Transfer signedReserve(JdbcClearingStore l,String s,String r,UUID id,String amount,String hash) throws SQLException {
+        try { mandates.authorize(s,r,id,amount); } catch (Exception ignored) { /* the clearing API reports the refusal */ }
+        return l.reserve(s,r,id,amount,hash);
+    }
     private final Map<String,SecretKey> macKeys=new HashMap<>();
     private final AtomicBoolean hsmDown=new AtomicBoolean();
     private final ParticipantMac mac=new ParticipantMac((handle,input,tag)->{
@@ -43,7 +55,12 @@ public final class InteropPostgresChecks {
     private Keys x,z;
     private int stan=100;
 
-    private InteropPostgresChecks()throws Exception{service=new InteropTranslationService(runtime,new IsoProfile(),mac);}
+    private InteropPostgresChecks()throws Exception{
+        var profile=new IsoProfile();
+        service=new InteropTranslationService(runtime,profile,mac);
+        auth=new ParticipantAuthenticator(gatewaySource,DebitMandates.of(DebitMandates.transfers(),DebitMandates.iso20022(profile),
+            DebitMandates.iso8583(new InteropTranslationService(gatewaySource,profile,mac))));
+    }
     public static void main(String[] args)throws Exception{new InteropPostgresChecks().run();}
 
     private void run()throws Exception{
@@ -74,7 +91,7 @@ public final class InteropPostgresChecks {
 
     private void identityRegistry()throws Exception{
         UUID t1=UUID.randomUUID(),t2=UUID.randomUUID();
-        ledger.reserve(X,Z,t1,"1.00");ledger.reserve(X,Z,t2,"1.00");
+        signedReserve(ledger,X,Z,t1,"1.00");signedReserve(ledger,X,Z,t2,"1.00");
         var key=TransactionIdentity.Key.rrn(X,INST_X,"CONCURRENT01");
         int[] wins={0},conflicts={0};
         try(var pool=Executors.newFixedThreadPool(8)){
@@ -260,11 +277,18 @@ public final class InteropPostgresChecks {
         check(count("SELECT count(*) FROM interop_8583_results WHERE request_id=?",paused)==0,"suspension is retryable, not a terminal response");
         execute("UPDATE governance_controls SET paused=false,revision=revision+1 WHERE scope='*'");
         expect(service.processInbound(X,paused),"PDNG");
-        hsmDown.set(true);
         UUID outage=admit(x,now(),wire("1200",credit("000000000100",now(),nextStan(),"RRN000000013",INST_Z)));
+        hsmDown.set(true);
         try{service.processInbound(X,outage);throw new AssertionError("HSM outage ignored");}
         catch(java.sql.SQLTransientException expected){/* retryable */}
         check(count("SELECT count(*) FROM interop_8583_results WHERE request_id=?",outage)==0,"HSM outage leaves no result");
+        // V016: the gateway verifies the MAC too, to derive the debit mandate. An outage at admission is
+        // likewise retryable and leaves no claim, inbox entry or mandate behind.
+        long claims=count0("SELECT count(*) FROM authenticated_requests");
+        try{admit(x,now(),wire("1200",credit("000000000100",now(),nextStan(),"RRN000000015",INST_Z)));
+            throw new AssertionError("HSM outage ignored at admission");}
+        catch(java.sql.SQLTransientException expected){/* retryable */}
+        check(count0("SELECT count(*) FROM authenticated_requests")==claims,"admission outage leaves no claim");
         hsmDown.set(false);
         expect(service.processInbound(X,outage),"PDNG");
         execute("UPDATE iso8583_mac_keys SET revoked_at=clock_timestamp() WHERE handle='interop-z-1'");
