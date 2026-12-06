@@ -5,29 +5,70 @@
   <groupId>com.elepay.ipn</groupId>
   <artifactId>elepay-ipn</artifactId>
   <version>0.1.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <name>ELEPAY IPN (modular monolith)</name>
+  <description>One deployable (ipn-app), split into modules whose allowed dependencies are declared here and enforced by the compiler. See docs/ARCHITECTURE.md.</description>
+  <modules>
+    <module>ipn-kernel</module>
+    <module>ipn-iso20022</module>
+    <module>ipn-ledger</module>
+    <module>ipn-clearing</module>
+    <module>ipn-gateway</module>
+    <module>ipn-authority</module>
+    <module>ipn-finality</module>
+    <module>ipn-monitoring</module>
+    <module>ipn-operations</module>
+    <module>ipn-schema</module>
+    <module>ipn-app</module>
+    <module>ipn-verification</module>
+  </modules>
   <properties>
     <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <postgresql.version>42.7.11</postgresql.version>
   </properties>
-  <dependencies>
-    <dependency>
-      <groupId>org.postgresql</groupId>
-      <artifactId>postgresql</artifactId>
-      <version>42.7.11</version>
-    </dependency>
-  </dependencies>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-iso20022</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-ledger</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-clearing</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-gateway</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-authority</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-finality</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-monitoring</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-operations</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-schema</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-app</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-verification</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId><version>${postgresql.version}</version></dependency>
+    </dependencies>
+  </dependencyManagement>
   <build>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-compiler-plugin</artifactId>
+          <version>3.14.1</version>
+          <configuration><compilerArgs><arg>-Xlint:all</arg><arg>-Werror</arg></compilerArgs></configuration>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-dependency-plugin</artifactId>
+          <version>3.9.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-jar-plugin</artifactId>
+          <version>3.4.2</version>
+        </plugin>
+      </plugins>
+    </pluginManagement>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
-        <version>3.14.1</version>
-        <configuration><compilerArgs><arg>-Xlint:all</arg><arg>-Werror</arg></compilerArgs></configuration>
-      </plugin>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-dependency-plugin</artifactId>
-        <version>3.9.0</version>
       </plugin>
     </plugins>
   </build>

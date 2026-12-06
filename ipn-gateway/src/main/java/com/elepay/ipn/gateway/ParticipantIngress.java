@@ -1,0 +1,155 @@
+package com.elepay.ipn.gateway;
+
+import com.elepay.ipn.kernel.HybridVerifier;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.security.cert.X509Certificate;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+
+/** Development-only, loopback mTLS admission listener; one instance per participant.
+ * The private framed protocol is not the approved external bank wire contract.
+ * No settlement calls or live-mode bootstrap are exposed. */
+public final class ParticipantIngress implements AutoCloseable {
+    private static final Pattern ACTOR=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private final String participant;
+    private final ParticipantAuthenticator authenticator;
+    private final SSLServerSocket listener;
+    private final ThreadPoolExecutor workers;
+    private final Thread acceptor;
+    private final AtomicBoolean closed=new AtomicBoolean();
+    private final Set<SSLSocket> connections=ConcurrentHashMap.newKeySet();
+    private final int perSecond;
+    private long window=System.nanoTime();
+    private int used;
+    private int failures;
+    private long circuitUntil;
+
+    public ParticipantIngress(SSLContext context,String participant,ParticipantAuthenticator authenticator,
+                              int port,int concurrency,int queue,int perSecond) throws IOException {
+        if(!"development".equals(System.getenv("IPN_ENV"))) throw new IllegalStateException("development only");
+        if(participant==null || !ACTOR.matcher(participant).matches() || concurrency<1 || concurrency>32 ||
+                queue<1 || queue>256 || perSecond<1 || perSecond>10000)
+            throw new IllegalArgumentException("invalid ingress configuration");
+        this.participant=participant;this.authenticator=Objects.requireNonNull(authenticator);
+        this.perSecond=perSecond;
+        listener=(SSLServerSocket)Objects.requireNonNull(context).getServerSocketFactory().createServerSocket();
+        try {
+            listener.setEnabledProtocols(new String[]{"TLSv1.3"});
+            listener.setNeedClientAuth(true);
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(),port),queue);
+        } catch(IOException | RuntimeException e) { listener.close();throw e; }
+        workers=new ThreadPoolExecutor(concurrency,concurrency,0,TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(queue),Thread.ofPlatform().name("ipn-"+participant+"-worker-",0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        acceptor=Thread.ofPlatform().name("ipn-"+participant+"-accept").start(this::accept);
+    }
+    public int port(){return listener.getLocalPort();}
+
+    private void accept(){
+        while(!closed.get()){
+            try {
+                SSLSocket socket=(SSLSocket)listener.accept();
+                connections.add(socket);
+                if(closed.get() || !allowConnection()){discard(socket);continue;}
+                try {workers.execute(()->serve(socket));}
+                catch(RejectedExecutionException e){discard(socket);}
+            } catch(IOException e){if(!closed.get())close();return;}
+        }
+    }
+
+    // Local per-listener connection quota and independent database-failure circuit.
+    private synchronized boolean allowConnection(){
+        long now=System.nanoTime();
+        if(circuitUntil!=0 && now-circuitUntil<0)return false;
+        if(now-window>=TimeUnit.SECONDS.toNanos(1)){window=now;used=0;}
+        if(used>=perSecond)return false;
+        used++;return true;
+    }
+    private synchronized void failed(){
+        if(++failures>=3){circuitUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);failures=0;}
+    }
+    private synchronized void succeeded(){failures=0;}
+
+    private void serve(SSLSocket socket){
+        try(socket){
+            socket.setSoTimeout(3000);
+            socket.startHandshake();
+            var peer=(X509Certificate)socket.getSession().getPeerCertificates()[0];
+            peer.checkValidity();
+            if(!identityMatches(peer,participant))return;
+            var in=new DataInputStream(socket.getInputStream());
+            var out=new DataOutputStream(socket.getOutputStream());
+            // Single request per connection. Fixed lengths before allocation.
+            String actor=boundedText(in,32),key=boundedText(in,64),op=boundedText(in,64);
+            UUID request=new UUID(in.readLong(),in.readLong());
+            Instant time=Instant.ofEpochSecond(in.readLong(),in.readInt());
+            byte[] body=boundedBytes(in,1,65536);
+            byte[] pq=boundedBytes(in,3309,3309),ec=boundedBytes(in,8,72);
+            var msg=new HybridVerifier.Message(actor,key,op,request,time,body);
+            boolean accepted=authenticator.authenticate(participant,peer,msg,pq,ec);
+            succeeded();
+            out.writeByte(accepted?1:0);out.flush();
+        } catch(SQLException e){failed();}
+          catch(IOException | java.security.cert.CertificateException | IllegalArgumentException e){/* fail closed */}
+        finally{connections.remove(socket);}
+    }
+
+    static boolean identityMatches(X509Certificate peer,String participant)
+            throws java.security.cert.CertificateParsingException {
+        List<String> eku=peer.getExtendedKeyUsage();
+        if(eku==null || !eku.contains("1.3.6.1.5.5.7.3.2"))return false;
+        var names=peer.getSubjectAlternativeNames();
+        if(names==null)return false;
+        int matching=0;
+        for(var name:names){
+            if(name.size()<2 || !Integer.valueOf(6).equals(name.get(0)))continue;
+            if(!(name.get(1) instanceof String value))continue;
+            if(value.startsWith("urn:elepay:participant:")){
+                if(!value.equals("urn:elepay:participant:"+participant))return false;
+                matching++;
+            }
+        }
+        return matching==1;
+    }
+
+    private static String boundedText(DataInputStream in,int max)throws IOException{
+        byte[] bytes=boundedBytes(in,1,max);
+        for(byte b:bytes)if(b<33 || b>126)throw new IOException("invalid header");
+        return new String(bytes,java.nio.charset.StandardCharsets.US_ASCII);
+    }
+    private static byte[] boundedBytes(DataInputStream in,int min,int max)throws IOException{
+        int size=in.readInt();if(size<min || size>max)throw new IOException("invalid length");
+        byte[] b=new byte[size];in.readFully(b);return b;
+    }
+    private void discard(SSLSocket socket){
+        connections.remove(socket);try{socket.close();}catch(IOException ignored){/* closed */}
+    }
+    @Override public void close(){
+        if(!closed.compareAndSet(false,true))return;
+        try{listener.close();}catch(IOException ignored){/* closed */}
+        connections.forEach(this::discard);workers.shutdownNow();
+        if(Thread.currentThread()!=acceptor){
+            try{acceptor.join(3000);workers.awaitTermination(3,TimeUnit.SECONDS);}
+            catch(InterruptedException e){Thread.currentThread().interrupt();}
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.elepay.ipn</groupId><artifactId>elepay-ipn</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>ipn-monitoring</artifactId>
+  <description>Security monitor, external audit feed and financial risk worker.</description>
+  <dependencies>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId></dependency>
+  </dependencies>
+</project>

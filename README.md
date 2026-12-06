@@ -23,9 +23,11 @@ The deliverable is an internal clearing core with a development-only, loopback p
 Requires Java 25, Maven and PostgreSQL server/client tools. Run:
 
 ```sh
-mvn -B clean package dependency:copy-dependencies
-PGJDBC_JAR="$PWD/target/dependency/postgresql-42.7.11.jar" bash scripts/run-postgres.sh
+mvn -B clean package
+PGJDBC_JAR="$PWD/ipn-app/target/lib/postgresql-42.7.11.jar" bash scripts/run-postgres.sh
 ```
+
+The build produces one deployable, `ipn-app/target/ipn-app.jar`; run it without arguments to list its process roles. Module layout and boundary rules: [Architecture](docs/ARCHITECTURE.md).
 
 The script starts a temporary loopback-only PostgreSQL cluster with synthetic prefunds, runs settlement and failure-path tests as the restricted app role, independently reconciles the resulting journal and event streams, and destroys the test cluster. Do not use its test authentication, fixtures, or database configuration outside this test. The JDBC driver and JDK versions used for the baseline are in [Verification](docs/VERIFICATION.md).
 
