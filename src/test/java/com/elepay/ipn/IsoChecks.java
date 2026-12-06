@@ -30,6 +30,7 @@ public final class IsoChecks {
 
     private void run()throws Exception{
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
+        ordinaryCustomerFixtures();
         allSchemasRejectMalformed();
         nativeNetwork(a,b);
         nativeRisk(a,b);
@@ -135,11 +136,22 @@ public final class IsoChecks {
         error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,finalCase.cancellationId(),"10.25",B,A,"RJCR"))),"recall_already_resolved");
         try{reports.report(B,resolved);throw new AssertionError("resolution rendered as payment status");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         accountReports();
+        execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");
         customerControls(a,b);
         customerReviewGate(a,b);
+        ordinaryCustomerFixtures();
         queuedSecurity(a,b);
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void ordinaryCustomerFixtures()throws Exception{
+        // Ordinary protocol fixtures deliberately reuse the same synthetic account.
+        execute("INSERT INTO customer_risk_policy(participant,large_amount,new_payee_amount,flood_count,flood_amount) VALUES('BANK-A',1000000,1000000,1000,1000000),('BANK-B',1000000,1000000,1000,1000000)");
+    }
+    private String approvedBody(Payment payment)throws Exception{
+        try(var c=admin.getConnection();var p=c.prepareStatement("SELECT payload_hash FROM transfers WHERE id=?")){
+            p.setObject(1,payment.id());try(var r=p.executeQuery()){r.next();return payment.id()+"|APPROVE|"+UUID.randomUUID()+"|REGISTERED_CONTACT_CALLBACK|"+Instant.now()+"|"+r.getString(1);}
+        }
     }
     private void customerControls(Keys a,Keys b)throws Exception{
         execute("INSERT INTO customer_risk_policy VALUES('BANK-A',20,10,24,5,60,10000),('BANK-B',5000,1000,24,2,600,25)");
@@ -199,13 +211,19 @@ public final class IsoChecks {
             catch(SQLException denied){check("P3102".equals(denied.getSQLState()),denied.toString());}
             check(count("SELECT count(*) FROM journal WHERE transfer=?",payment.id())==0,"no premature journal");
             check(ledger.inquiry(A,payment.id()).state()==JdbcClearingStore.State.AWAITING,"reservation retained");
-            String body=payment.id()+"|APPROVE|"+UUID.randomUUID();
+            String body=approvedBody(payment);
             try{reviewAdmit(a,"iso-test","ipn.customer.review",body);throw new AssertionError("payment key approved review");}
             catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
             try{reviewAdmit(review,"review-test","ipn.liquidity","0");throw new AssertionError("review key used as normal key");}
             catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
-            UUID req=reviewAdmit(review,"review-test","ipn.customer.review",body);
             var worker=new CustomerReviewDispatch(runtime);
+            UUID missing=reviewAdmit(review,"review-test","ipn.customer.review",payment.id()+"|APPROVE|"+UUID.randomUUID());
+            check(worker.runOnce(A),"missing verification inspected");
+            check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",missing.toString()).json().contains("DENIED"),"no customer evidence denied");
+            UUID wrong=reviewAdmit(review,"review-test","ipn.customer.review",body.substring(0,body.length()-64)+"0".repeat(64));
+            check(worker.runOnce(A),"wrong digest inspected");
+            check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",wrong.toString()).json().contains("DENIED"),"wrong payment digest denied");
+            UUID req=reviewAdmit(review,"review-test","ipn.customer.review",body);
             check(worker.runOnce(A),"review worker");
             check(!worker.runOnce(A),"review processed once");
             check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",req.toString()).json().contains("ACCEPTED"),"own review status");
@@ -223,7 +241,7 @@ public final class IsoChecks {
             expect(processor.process(B,admit(b,"pacs.002",deny.at(),status(deny,B,"RJCT","AC01"))),"RJCT");
             check(ledger.reconcile(),"mandatory review preserves ledger");
         }finally{execute("DELETE FROM customer_risk_policy WHERE participant='BANK-A'");}
-        System.out.println("PASS: optional bank review hold, separate review-key authority, independent signed decision, no premature settlement, denied review and zero drift");
+        System.out.println("PASS: mandatory sender bank review hold, separate review-key authority, independent signed decision, no premature settlement, denied review and zero drift");
     }
     private UUID reviewAdmit(Keys key,String kid,String operation,String body)throws Exception{
         var m=new HybridVerifier.Message(key.actor(),kid,operation,UUID.randomUUID(),Instant.now(),bytes(body));

@@ -64,9 +64,17 @@ public final class NativeParticipantApi {
             }
             case "ipn.customer.review" -> {
                 String[] fields=value.split("\\|",-1);
-                if(fields.length!=3||!UUID.fromString(fields[0]).toString().equals(fields[0])
+                if(fields.length<3||!UUID.fromString(fields[0]).toString().equals(fields[0])
                     ||!Set.of("APPROVE","DENY").contains(fields[1])||!UUID.fromString(fields[2]).toString().equals(fields[2]))
                     throw new IllegalArgumentException("review");
+                if("DENY".equals(fields[1])){
+                    if(fields.length!=3)throw new IllegalArgumentException("denial");
+                }else{
+                    if(fields.length!=6||!Set.of("REGISTERED_CONTACT_CALLBACK","IN_PERSON_NIA_BIOMETRIC","TRUSTED_DEVICE_CONFIRMATION").contains(fields[3])
+                        ||!fields[5].matches("[0-9a-f]{64}"))throw new IllegalArgumentException("confirmation");
+                    try{if(!java.time.Instant.parse(fields[4]).toString().equals(fields[4]))throw new IllegalArgumentException("confirmation timestamp");}
+                    catch(java.time.DateTimeException e){throw new IllegalArgumentException("confirmation timestamp",e);}
+                }
             }
             case "ipn.cop.answer" -> {
                 String[] parts=value.split("\\|",-1);
@@ -197,7 +205,7 @@ public final class NativeParticipantApi {
                     out.append("{\"sequence\":").append(next).append(",\"transferId\":").append(quote(r.getString("transfer")))
                         .append(",\"reason\":").append(quote(r.getString("reason")))
                         .append(",\"amount\":").append(quote(r.getBigDecimal("amount").toPlainString()))
-                        .append(",\"currency\":\"GHS\",\"action\":\"BANK_REVIEW\",\"reviewState\":").append(quote(r.getString("review_state"))).append("}");
+                        .append(",\"currency\":\"GHS\",\"action\":\"BANK_REVIEW\",\"reviewState\":").append(quote(r.getString("review_state"))).append(",\"paymentDigest\":").append(quote(r.getString("payment_digest"))).append("}");
                 }
             }
         }
