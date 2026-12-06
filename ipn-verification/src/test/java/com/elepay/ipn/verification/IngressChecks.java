@@ -87,6 +87,21 @@ public final class IngressChecks {
                 check(send(clientB,gateB.port(),signed("BANK-B",b))==1,"B unaffected by A slow client");
             }
             System.out.println("PASS: separate participant listeners and bounded worker pools");
+            // V037: a slow-drip client is cut off at the absolute connection deadline and frees A's only worker.
+            try(var drip=(SSLSocket)clientA.getSocketFactory().createSocket(InetAddress.getLoopbackAddress(),gateA.port())){
+                drip.setEnabledProtocols(new String[]{"TLSv1.3"});drip.startHandshake();
+                var dripOut=drip.getOutputStream();dripOut.write(new byte[]{0,0,0,32});dripOut.flush();
+                var dripper=Thread.ofPlatform().start(()->{
+                    try{for(int i=0;i<12;i++){Thread.sleep(1500);dripOut.write('A');dripOut.flush();}}catch(Exception closed){/* cut off */}
+                });
+                Thread.sleep(ParticipantIngress.CONNECTION_DEADLINE_MS+1500);
+                check(send(clientA,gateA.port(),signed("BANK-A",a))==1,"worker freed after the absolute deadline");
+                dripper.interrupt();
+            }
+            // An out-of-range timestamp is refused without disturbing the listener.
+            check(sendWithEpoch(clientA,gateA.port(),signed("BANK-A",a),Long.MAX_VALUE)!=1,"out-of-range timestamp refused");
+            check(send(clientA,gateA.port(),signed("BANK-A",a))==1,"listener healthy after malformed timestamp");
+            System.out.println("PASS: absolute connection deadline and malformed timestamp fail closed");
             // Database failure must roll back both the claim and the body.
             Signed broken=signed("BANK-B",b);
             execute("CREATE FUNCTION fixture_inbox_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END; $$");
@@ -399,6 +414,17 @@ public final class IngressChecks {
             field(out,m.body());field(out,s.pq());field(out,s.ec());out.flush();
             return new DataInputStream(socket.getInputStream()).read();
         }
+    }
+    private static int sendWithEpoch(SSLContext context,int port,Signed s,long epochSecond)throws Exception{
+        try(var socket=(SSLSocket)context.getSocketFactory().createSocket(InetAddress.getLoopbackAddress(),port)){
+            socket.setSoTimeout(6000);socket.setEnabledProtocols(new String[]{"TLSv1.3"});socket.startHandshake();
+            var out=new DataOutputStream(socket.getOutputStream());var m=s.m();
+            for(String value:List.of(m.participant(),m.keyId(),m.operation()))field(out,value.getBytes(StandardCharsets.US_ASCII));
+            out.writeLong(m.requestId().getMostSignificantBits());out.writeLong(m.requestId().getLeastSignificantBits());
+            out.writeLong(epochSecond);out.writeInt(0);
+            field(out,m.body());field(out,s.pq());field(out,s.ec());out.flush();
+            return new DataInputStream(socket.getInputStream()).read();
+        }catch(IOException closed){return -1;}
     }
     private static boolean denied(SSLContext c,int port,Signed s)throws Exception{
         try{return send(c,port,s)!=1;}catch(IOException expected){return true;}

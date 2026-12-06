@@ -1,5 +1,6 @@
 package com.elepay.ipn.clearing;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 
 import java.sql.Connection;
@@ -13,7 +14,7 @@ import java.util.regex.Pattern;
 /** Durable ISO 20022 identity correlation. All operations run inside the caller's
  * financial transaction, so identities, reservations and receipts commit or roll back together. */
 public final class TransactionIdentity {
-    private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern MEMBER=ParticipantProtocol.ID;
     private static final Pattern VALUE=Pattern.compile("[\\x21-\\x7e]{1,64}");
     private TransactionIdentity(){}
 

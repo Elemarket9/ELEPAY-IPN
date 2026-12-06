@@ -1,5 +1,6 @@
 package com.elepay.ipn.gateway;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.HybridVerifier;
 
 import java.io.DataInputStream;
@@ -29,7 +30,7 @@ import javax.net.ssl.SSLSocket;
  * The private framed protocol is not the approved external bank wire contract.
  * No settlement calls or live-mode bootstrap are exposed. */
 public final class ParticipantIngress implements AutoCloseable {
-    private static final Pattern ACTOR=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern ACTOR=ParticipantProtocol.ID;
     private final String participant;
     private final ParticipantAuthenticator authenticator;
     private final SSLServerSocket listener;
@@ -89,7 +90,15 @@ public final class ParticipantIngress implements AutoCloseable {
     }
     private synchronized void succeeded(){failures=0;}
 
+    /** Whole-connection deadline. setSoTimeout bounds each read only, so a client trickling one byte at a time
+     * could otherwise hold a worker indefinitely. */
+    public static final long CONNECTION_DEADLINE_MS=5000;
+    private static final java.util.concurrent.ScheduledExecutorService DEADLINES=
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("ipn-ingress-deadline").factory());
+
     private void serve(SSLSocket socket){
+        var deadline=DEADLINES.schedule(()->{try{socket.close();}catch(IOException ignored){/* closed */}},
+            CONNECTION_DEADLINE_MS,TimeUnit.MILLISECONDS);
         try(socket){
             socket.setSoTimeout(3000);
             socket.startHandshake();
@@ -109,8 +118,9 @@ public final class ParticipantIngress implements AutoCloseable {
             succeeded();
             out.writeByte(accepted?1:0);out.flush();
         } catch(SQLException e){failed();}
-          catch(IOException | java.security.cert.CertificateException | IllegalArgumentException e){/* fail closed */}
-        finally{connections.remove(socket);}
+          catch(IOException | java.security.cert.CertificateException | IllegalArgumentException
+                | java.time.DateTimeException | ArithmeticException e){/* fail closed */}
+        finally{deadline.cancel(false);connections.remove(socket);}
     }
 
     static boolean identityMatches(X509Certificate peer,String participant)

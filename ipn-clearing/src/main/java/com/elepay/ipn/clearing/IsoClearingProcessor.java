@@ -1,5 +1,6 @@
 package com.elepay.ipn.clearing;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.iso.IsoEnvelope;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.ClearingException;
@@ -20,7 +21,7 @@ import javax.xml.parsers.ParserConfigurationException;
 
 /** Explicit internal inbox processing. No externally callable API or polling daemon. */
 public final class IsoClearingProcessor {
-    private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern MEMBER=ParticipantProtocol.ID;
     private final DataSource source;
     private final IsoEnvelope envelope;
     public record Result(UUID uetr,String status,String error) {}

@@ -10,7 +10,7 @@ public final class TransferInstruction {
     private TransferInstruction(){}
     public static final String OPERATION="ipn.transfer";
     private static final String TRANSFER_HEADER="IPN-TRANSFER-V1";
-    private static final Pattern PARTICIPANT=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern PARTICIPANT=ParticipantProtocol.ID;
 
     public record Terms(String sender,String receiver,UUID id,BigDecimal amount){}
 

@@ -1,5 +1,6 @@
 package com.elepay.ipn.iso;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.HardenedXml;
 
@@ -25,7 +26,7 @@ public final class IsoEnvelope {
     private static final String NS="urn:iso:std:iso:20022:tech:xsd:"+HEADER;
     private static final byte[] MAGIC="IPNISO01".getBytes(StandardCharsets.US_ASCII);
     private static final int PREFIX=16, MAX_HEADER=8192;
-    private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern MEMBER=ParticipantProtocol.ID;
     private static final Pattern ID=Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,34}");
     private static final Set<String> OUTBOUND=Set.of(IsoProfile.STATUS,IsoAccountReports.REPORT,IsoAccountReports.STATEMENT);
     private final IsoProfile profile;

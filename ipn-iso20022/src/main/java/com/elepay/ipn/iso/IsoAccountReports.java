@@ -1,5 +1,6 @@
 package com.elepay.ipn.iso;
 
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 
 import java.io.ByteArrayOutputStream;
@@ -28,7 +29,7 @@ import org.xml.sax.SAXException;
 public final class IsoAccountReports {
     public static final String REPORT="camt.052.001.08", STATEMENT="camt.053.001.08";
     public static final int MAX_ENTRIES=50;
-    private static final Pattern MEMBER=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern MEMBER=ParticipantProtocol.ID;
     private final DataSource source;
     private final IsoProfile profile;
     public record Document(String version,long after,long through,int entries,BigDecimal opening,
