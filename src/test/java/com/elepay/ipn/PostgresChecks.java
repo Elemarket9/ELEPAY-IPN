@@ -13,6 +13,7 @@ import static com.elepay.ipn.JdbcClearingStore.State.*;
 
 public final class PostgresChecks {
     private final PGSimpleDataSource admin = Main.dataSource("IPN_OWNER");
+    private final TestMandates mandates=new TestMandates(admin);
     private final PGSimpleDataSource runtime = Main.dataSource("IPN_DB");
     private final JdbcClearingStore store = new JdbcClearingStore(runtime);
     private int passed;
@@ -52,9 +53,9 @@ public final class PostgresChecks {
 
     private void isolation() throws Exception {
         UUID id = UUID.randomUUID();
-        verify(store.reserve("BANK-A","BANK-B",id,"3.1234").state()==AWAITING,"reserve");
-        verify(store.reserve("BANK-A","BANK-B",id,"3.1234").state()==AWAITING,"safe retry");
-        expected("idempotency_conflict",() -> store.reserve("BANK-A","BANK-B",id,"3.1235"));
+        verify(mandates.reserve(store,"BANK-A","BANK-B",id,"3.1234").state()==AWAITING,"reserve");
+        verify(mandates.reserve(store,"BANK-A","BANK-B",id,"3.1234").state()==AWAITING,"safe retry");
+        expected("idempotency_conflict",() -> mandates.reserve(store,"BANK-A","BANK-B",id,"3.1235"));
         expected("transfer_not_found",() -> store.inquiry("BANK-C",id));
         expected("transfer_not_found",() -> store.decide("BANK-A",id,ACCEPT));
         store.decide("BANK-B",id,REJECT);
@@ -89,7 +90,7 @@ public final class PostgresChecks {
         UUID id=UUID.randomUUID();
         try(var pool=Executors.newFixedThreadPool(8)) {
             List<Callable<JdbcClearingStore.Transfer>> calls=java.util.stream.IntStream.range(0,8)
-                .mapToObj(i -> (Callable<JdbcClearingStore.Transfer>)() -> store.reserve("BANK-A","BANK-B",id,"5")).toList();
+                .mapToObj(i -> (Callable<JdbcClearingStore.Transfer>)() -> mandates.reserve(store,"BANK-A","BANK-B",id,"5")).toList();
             for(var f:pool.invokeAll(calls)) verify(f.get().id().equals(id),"dedupe");
         }
         verify(reserved("BANK-A").equals(new BigDecimal("5.0000")),"only one hold");
@@ -178,8 +179,11 @@ public final class PostgresChecks {
 
     private void enforceJournal() throws Exception {
         UUID id=reserve("BANK-A","BANK-B","1.10");
+        // V034: the runtime has no direct transfer writes at all.
+        databaseError("42501",() -> execute(runtime,"UPDATE transfers SET state='SETTLED_FINAL',decided_at=now() WHERE id='"+id+"'"));
+        // Even the owner's direct write is refused by the database without matching journal evidence.
         databaseError("23514",() -> {
-            try(var c=runtime.getConnection(); var p=c.prepareStatement(
+            try(var c=admin.getConnection(); var p=c.prepareStatement(
                   "UPDATE transfers SET state='SETTLED_FINAL',decided_at=now() WHERE id=?")) {
                 p.setObject(1,id);
                 p.executeUpdate();
@@ -192,7 +196,7 @@ public final class PostgresChecks {
     private void failedReserve() throws Exception {
         UUID id=UUID.randomUUID();
         long before=store.events("BANK-C",0,100).size();
-        expected("insufficient_prefund",() -> store.reserve("BANK-C","BANK-A",id,"1000.0001"));
+        expected("insufficient_prefund",() -> mandates.reserve(store,"BANK-C","BANK-A",id,"1000.0001"));
         verify(store.events("BANK-C",0,100).size()==before,"no outbox event");
         expected("transfer_not_found",() -> store.inquiry("BANK-C",id));
     }
@@ -208,13 +212,13 @@ public final class PostgresChecks {
     private void payloadBinding() throws Exception {
         UUID id=UUID.randomUUID();
         String digest="a".repeat(64);
-        store.reserve("BANK-A","BANK-B",id,"1",digest);
-        verify(store.reserve("BANK-A","BANK-B",id,"1.0000",digest).id().equals(id),"same digest");
-        expected("idempotency_conflict",() -> store.reserve("BANK-A","BANK-B",id,"1","b".repeat(64)));
-        expected("invalid_payload_hash",() -> store.reserve("BANK-A","BANK-B",id,"1","bad"));
-        expected("transfer_not_found",() -> store.reserve("BANK-C","BANK-B",id,"1",digest));
+        mandates.reserve(store,"BANK-A","BANK-B",id,"1",digest);
+        verify(mandates.reserve(store,"BANK-A","BANK-B",id,"1.0000",digest).id().equals(id),"same digest");
+        expected("idempotency_conflict",() -> mandates.reserve(store,"BANK-A","BANK-B",id,"1","b".repeat(64)));
+        expected("invalid_payload_hash",() -> mandates.reserve(store,"BANK-A","BANK-B",id,"1","bad"));
+        expected("transfer_not_found",() -> mandates.reserve(store,"BANK-C","BANK-B",id,"1",digest));
         store.decide("BANK-B",id,REJECT);
-        verify(store.reserve("BANK-A","BANK-B",id,"1",digest).state()==REJECTED,"durable replay");
+        verify(mandates.reserve(store,"BANK-A","BANK-B",id,"1",digest).state()==REJECTED,"durable replay");
     }
 
     private void dailyCap() throws Exception {
@@ -231,7 +235,7 @@ public final class PostgresChecks {
                 verify(accepted.size()==2,"cap admits exactly two");
                 for(UUID id:accepted) {
                     store.decide("BANK-B",id,REJECT);
-                    verify(store.reserve("BANK-C","BANK-B",id,"10").state()==REJECTED,"replay at cap");
+                    verify(mandates.reserve(store,"BANK-C","BANK-B",id,"10").state()==REJECTED,"replay at cap");
                 }
             }
             expected("daily_limit",() -> reserve("BANK-C","BANK-B","0.0001"));
@@ -270,7 +274,7 @@ public final class PostgresChecks {
 
     private UUID reserve(String sender,String receiver,String amount) throws SQLException {
         UUID id=UUID.randomUUID();
-        store.reserve(sender,receiver,id,amount);
+        mandates.reserve(store,sender,receiver,id,amount);
         return id;
     }
 

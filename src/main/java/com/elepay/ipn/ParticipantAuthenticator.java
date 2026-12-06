@@ -24,8 +24,16 @@ public final class ParticipantAuthenticator {
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
     private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014","ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status","ipn.liquidity","ipn.finality","ipn.customer.alerts","ipn.customer.review","ipn.customer.review.status");
     private final DataSource source;
+    private final DebitMandates.Extractor mandates;
 
-    public ParticipantAuthenticator(DataSource source) { this.source=Objects.requireNonNull(source); }
+    /** The participant's gateway login. Records ISO 20022 debit mandates (pacs.008, pacs.004). */
+    public ParticipantAuthenticator(DataSource source) { this(source,DebitMandates.standard()); }
+
+    /** The extractor derives, from the verified signed body, the debit it instructs; the mandate commits
+     * atomically with the replay claim and the inbox entry (V034). The clearing runtime cannot record one. */
+    public ParticipantAuthenticator(DataSource source,DebitMandates.Extractor mandates) {
+        this.source=Objects.requireNonNull(source); this.mandates=Objects.requireNonNull(mandates);
+    }
 
     public boolean authenticate(String verifiedParticipant,X509Certificate verifiedPeer,
                                 HybridVerifier.Message message,byte[] pq,byte[] classical)
@@ -54,7 +62,7 @@ public final class ParticipantAuthenticator {
                     s.execute("SET LOCAL lock_timeout='3s'");
                     s.execute("SET LOCAL statement_timeout='5s'");
                 }
-                if (!verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy)) {
+                if (!verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy) || !mandate(c,actor,message)) {
                     c.rollback();
                     return false;
                 }
@@ -64,6 +72,18 @@ public final class ParticipantAuthenticator {
                 try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
                 throw e;
             }
+        }
+    }
+
+    /** Records the debit the admitted message instructs, if any, in the same transaction as the claim. */
+    private boolean mandate(Connection c,String actor,HybridVerifier.Message msg) throws SQLException {
+        var debit=mandates.extract(c,actor,msg.operation(),msg.requestId(),msg.timestamp(),msg.body());
+        if (debit==null) return true;
+        try(var p=c.prepareStatement("SELECT gateway_mandate(?,?,?,?,?)")) {
+            p.setString(1,actor); p.setObject(2,msg.requestId()); p.setString(3,debit.receiver());
+            p.setObject(4,debit.transferId()); p.setBigDecimal(5,debit.amount());
+            p.execute();
+            return true;
         }
     }
 

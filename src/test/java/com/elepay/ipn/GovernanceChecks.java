@@ -10,6 +10,7 @@ import org.postgresql.ds.PGSimpleDataSource;
 
 public final class GovernanceChecks {
     private final PGSimpleDataSource owner=Main.dataSource("IPN_OWNER");
+    private final TestMandates mandates=new TestMandates(owner);
     private final PGSimpleDataSource runtime=Main.dataSource("IPN_DB");
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
     private GovernanceChecks(){}
@@ -23,7 +24,7 @@ public final class GovernanceChecks {
         }
         try(var maker=session("test_gov_maker");var checker=session("test_gov_checker");var emergency=session("test_gov_emergency");
             var dual=session("test_gov_dual");var app=runtime.getConnection()){
-            UUID pending=UUID.randomUUID();ledger.reserve("BANK-A","BANK-B",pending,"1.00");
+            UUID pending=UUID.randomUUID();mandates.reserve(ledger,"BANK-A","BANK-B",pending,"1.00");
             expect("42501",()->Governance.pause(app,"*","forbidden"));
             expect("42501",()->Governance.pause(maker,"*","forbidden"));
             // An unrelated in-flight B/C transaction must not delay a scoped A pause.
@@ -34,15 +35,17 @@ public final class GovernanceChecks {
                 pause.get(3,TimeUnit.SECONDS);
                 active.commit();
             }
-            expect("P1401",()->ledger.reserve("BANK-A","BANK-B",UUID.randomUUID(),"1.00"));
-            expect("P1401",()->ledger.reserve("BANK-B","BANK-A",UUID.randomUUID(),"1.00"));
+            expect("P1401",()->mandates.reserve(ledger,"BANK-A","BANK-B",UUID.randomUUID(),"1.00"));
+            expect("P1401",()->mandates.reserve(ledger,"BANK-B","BANK-A",UUID.randomUUID(),"1.00"));
             expect("P1401",()->ledger.decide("BANK-B",pending,JdbcClearingStore.Decision.ACCEPT));
             expect("P1401",()->ledger.decide("BANK-B",pending,JdbcClearingStore.Decision.REJECT));
             check(ledger.inquiry("BANK-A",pending).state()==JdbcClearingStore.State.AWAITING,"held funds retained");
-            UUID unrelated=UUID.randomUUID();ledger.reserve("BANK-B","BANK-C",unrelated,"1.00");
+            UUID unrelated=UUID.randomUUID();mandates.reserve(ledger,"BANK-B","BANK-C",unrelated,"1.00");
             ledger.decide("BANK-C",unrelated,JdbcClearingStore.Decision.REJECT);
             check(ledger.reconcile(),"reconcile while paused");
-            expect("P1401",()->{try(var s=app.createStatement()){s.executeUpdate("UPDATE positions SET available=available WHERE participant='BANK-A'");}});
+            // V034: the runtime has no direct position writes; the pause trigger still gates even the owner.
+            expect("42501",()->{try(var s=app.createStatement()){s.executeUpdate("UPDATE positions SET available=available WHERE participant='BANK-A'");}});
+            expect("P1401",()->{try(var o=owner.getConnection();var s=o.createStatement()){s.executeUpdate("UPDATE positions SET available=available WHERE participant='BANK-A'");}});
             var stale=Governance.resume(maker,UUID.randomUUID(),"BANK-A","initial recovery");
             Governance.pause(emergency,"BANK-A","new incident");
             expect("P1403",()->Governance.approve(checker,stale.id(),stale.digest()));
@@ -66,7 +69,7 @@ public final class GovernanceChecks {
                 check(!future.isDone(),"freeze waits for active transaction");
                 active.commit();future.get(5,TimeUnit.SECONDS);
             }
-            expect("P1401",()->ledger.reserve("BANK-B","BANK-C",UUID.randomUUID(),"1.00"));
+            expect("P1401",()->mandates.reserve(ledger,"BANK-B","BANK-C",UUID.randomUUID(),"1.00"));
             check(ledger.reconcile(),"global freeze reconciliation");
             var all=Governance.resume(maker,UUID.randomUUID(),"*","global recovery");
             Governance.approve(checker,all.id(),Governance.review(checker,all.id()).digest());
@@ -82,7 +85,7 @@ public final class GovernanceChecks {
                 AND NOT EXISTS(SELECT 1 FROM participant_certificates WHERE participant='BANK-C' AND revoked_at IS NULL)
                 AND EXISTS(SELECT 1 FROM participant_signing_keys WHERE participant='BANK-B' AND revoked_at IS NULL)
                 """)){r.next();check(r.getBoolean(1),"only target credentials revoked");}
-            UUID healthy=UUID.randomUUID();ledger.reserve("BANK-A","BANK-B",healthy,"1.00");
+            UUID healthy=UUID.randomUUID();mandates.reserve(ledger,"BANK-A","BANK-B",healthy,"1.00");
             ledger.decide("BANK-B",healthy,JdbcClearingStore.Decision.REJECT);
             check(ledger.reconcile(),"governance leaves ledger reconciled");
             expect("42501",()->Governance.disableGateway(app,"BANK-A","forbidden"));

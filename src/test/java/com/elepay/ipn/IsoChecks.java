@@ -18,14 +18,17 @@ import org.postgresql.ds.PGSimpleDataSource;
 public final class IsoChecks {
     private static final String A="BANK-A",B="BANK-B",C="BANK-C";
     private final PGSimpleDataSource admin=Main.dataSource("IPN_OWNER");
+    private final TestMandates mandates=new TestMandates(admin);
     private final PGSimpleDataSource runtime=Main.dataSource("IPN_DB");
     private final IsoProfile profile;
     private final IsoClearingProcessor processor;
-    private final ParticipantAuthenticator auth=new ParticipantAuthenticator(runtime);
+    private DebitMandates.Extractor isoMandates;
+    /** Each participant's own gateway login (V034): only it can record the debit mandate its signed message instructs. */
+    private ParticipantAuthenticator gatewayFor(String actor)throws Exception{return mandates.gateway(actor,isoMandates);}
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
     private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
     private record Payment(UUID id,String msg,String end,String tx,Instant at){}
-    private IsoChecks()throws Exception{profile=new IsoProfile();processor=new IsoClearingProcessor(runtime,profile);}
+    private IsoChecks()throws Exception{profile=new IsoProfile();isoMandates=DebitMandates.iso20022(profile);processor=new IsoClearingProcessor(runtime,profile);}
     public static void main(String[] args)throws Exception{new IsoChecks().run();}
 
     private void run()throws Exception{
@@ -276,7 +279,7 @@ public final class IsoChecks {
     }
     private UUID reviewAdmit(Keys key,String kid,String operation,String body)throws Exception{
         var m=new HybridVerifier.Message(key.actor(),kid,operation,UUID.randomUUID(),Instant.now(),bytes(body));
-        check(auth.authenticateTrustedFingerprint(key.actor(),key.cert(),m,sign("ML-DSA-65",key.pq(),m),sign("SHA256withECDSA",key.ec(),m)),"review admission");
+        check(gatewayFor(key.actor()).authenticateTrustedFingerprint(key.actor(),key.cert(),m,sign("ML-DSA-65",key.pq(),m),sign("SHA256withECDSA",key.ec(),m)),"review admission");
         return m.requestId();
     }
     private void queuedSecurity(Keys a,Keys b)throws Exception{
@@ -394,7 +397,7 @@ public final class IsoChecks {
         catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         error(processor.process(B,admit(b,"pain.013",p.at(),request.replace("8.50","8.51"))),"iso_message_id_conflict");
         error(processor.process(A,admit(a,"pacs.008",p.at(),credit(p,"8.50"))),"rtp_not_accepted");
-        try{ledger.reserve(A,B,p.id(),"8.50");throw new AssertionError("unlinked direct reserve");}
+        try{mandates.reserve(ledger,A,B,p.id(),"8.50");throw new AssertionError("unlinked direct reserve");}
         catch(SQLException e){check("23514".equals(e.getSQLState()),e.toString());}
         check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"unlinked reserve rolled back");
         error(processor.process(C,admit(c,"pain.014",p.at(),rtpDecision(p,requestMsg,info,C,B,"ACCP"))),"rtp_not_found");
@@ -478,8 +481,8 @@ public final class IsoChecks {
         byte[] pq=sign("ML-DSA-65",a.pq(),signed),ec=sign("SHA256withECDSA",a.ec(),signed);
         var mutated=new HybridVerifier.Message(A,"iso-test","pacs.008",signed.requestId(),signed.timestamp(),
             IsoEnvelope.pack(IsoEnvelope.header(A,C,IsoProfile.CREDIT,p.msg(),p.at()),bytes(doc)));
-        check(!auth.authenticateTrustedFingerprint(A,a.cert(),mutated,pq,ec),"header tamper invalidates both-body signature binding");
-        check(auth.authenticateTrustedFingerprint(A,a.cert(),signed,pq,ec),"original signed pair admitted");
+        check(!gatewayFor(A).authenticateTrustedFingerprint(A,a.cert(),mutated,pq,ec),"header tamper invalidates both-body signature binding");
+        check(gatewayFor(A).authenticateTrustedFingerprint(A,a.cert(),signed,pq,ec),"original signed pair admitted");
         expect(processor.process(A,signed.requestId()),"PDNG");
         expect(processor.process(A,admitRaw(a,"pacs.008",raw)),"PDNG");
         error(processor.process(A,admitRaw(a,"pacs.008",IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,p.msg(),p.at().plusSeconds(1)),bytes(doc)))),"iso_message_id_conflict");
@@ -503,9 +506,9 @@ public final class IsoChecks {
         check(java.util.Arrays.equals(empty.xml(),IsoEnvelope.unpack(empty.envelope()).document()),"report exact payload");
         check(empty.entries()==0&&empty.opening().toPlainString().equals("100.00")&&empty.through()==0,"empty report");
         UUID outbound=UUID.randomUUID(),inbound=UUID.randomUUID(),pending=UUID.randomUUID();
-        ledger.reserve(d,e,outbound,"10.50");ledger.decide(e,outbound,JdbcClearingStore.Decision.ACCEPT);
-        ledger.reserve(e,d,inbound,"4.25");ledger.decide(d,inbound,JdbcClearingStore.Decision.ACCEPT);
-        ledger.reserve(d,e,pending,"3.00");
+        mandates.reserve(ledger,d,e,outbound,"10.50");ledger.decide(e,outbound,JdbcClearingStore.Decision.ACCEPT);
+        mandates.reserve(ledger,e,d,inbound,"4.25");ledger.decide(d,inbound,JdbcClearingStore.Decision.ACCEPT);
+        mandates.reserve(ledger,d,e,pending,"3.00");
         var snap=reports.report(d,0);
         check(snap.entries()==2&&snap.opening().toPlainString().equals("100.00")&&snap.closing().toPlainString().equals("93.75")&&snap.available().toPlainString().equals("90.75"),"booked and available balances");
         check(snap.through()==5,"participant event boundary includes pending events");
@@ -531,11 +534,11 @@ public final class IsoChecks {
         execute("UPDATE positions SET available=available+1 WHERE participant='BANK-D'");
         try{reports.report(d,0);throw new AssertionError("drift report");}catch(ClearingException x){check("report_ledger_mismatch".equals(x.code()),x.code());}
         finally{execute("UPDATE positions SET available=available-1 WHERE participant='BANK-D'");}
-        UUID fractional=UUID.randomUUID();ledger.reserve(d,e,fractional,"0.0001");
+        UUID fractional=UUID.randomUUID();mandates.reserve(ledger,d,e,fractional,"0.0001");
         try{reports.report(d,0);throw new AssertionError("fractional amount rounded");}catch(ClearingException x){check("report_currency_precision".equals(x.code()),x.code());}
         finally{ledger.decide(e,fractional,JdbcClearingStore.Decision.REJECT);}
         // Limit is fail-closed, not silent truncation.
-        for(int i=0;i<51;i++){UUID id=UUID.randomUUID();ledger.reserve(d,e,id,"0.01");ledger.decide(e,id,JdbcClearingStore.Decision.ACCEPT);}
+        for(int i=0;i<51;i++){UUID id=UUID.randomUUID();mandates.reserve(ledger,d,e,id,"0.01");ledger.decide(e,id,JdbcClearingStore.Decision.ACCEPT);}
         try{reports.report(d,0);throw new AssertionError("truncated report");}catch(ClearingException x){check("report_range_too_large".equals(x.code()),x.code());}
         check(reports.statement(d,0,6).entries()==3,"bounded statement still available");
         System.out.println("PASS: camt.052/053 booked and available balances, exact cursor windows, privacy, drift, precision and bounded entries");
@@ -720,7 +723,7 @@ public final class IsoChecks {
     }
     private UUID admitRaw(Keys k,String op,byte[] body)throws Exception{
         var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),Instant.now(),body);
-        check(auth.authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"signed admission");
+        check(gatewayFor(k.actor()).authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"signed admission");
         return m.requestId();
     }
     private static byte[] sign(String alg,KeyPair k,HybridVerifier.Message m)throws Exception{
