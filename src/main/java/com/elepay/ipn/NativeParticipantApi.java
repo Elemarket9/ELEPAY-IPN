@@ -35,6 +35,8 @@ public final class NativeParticipantApi {
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
             case "/v1/finality" -> "ipn.finality".equals(op);
             case "/v1/risk/customer-alerts" -> "ipn.customer.alerts".equals(op);
+            case "/v1/risk/customer-review" -> "ipn.customer.review".equals(op);
+            case "/v1/risk/customer-review/status" -> "ipn.customer.review.status".equals(op);
             default -> false;
         };
     }
@@ -44,7 +46,7 @@ public final class NativeParticipantApi {
         for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
         String value=new String(body,StandardCharsets.US_ASCII);
         switch(op){
-            case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality" -> {
+            case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality","ipn.customer.review.status" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
             case "ipn.events","ipn.customer.alerts" -> {
@@ -59,6 +61,12 @@ public final class NativeParticipantApi {
                 String[] parts=value.split("\\|",-1);
                 if(parts.length!=2||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}"))throw new IllegalArgumentException("account");
                 validateActor(parts[0]);
+            }
+            case "ipn.customer.review" -> {
+                String[] fields=value.split("\\|",-1);
+                if(fields.length!=3||!UUID.fromString(fields[0]).toString().equals(fields[0])
+                    ||!Set.of("APPROVE","DENY").contains(fields[1])||!UUID.fromString(fields[2]).toString().equals(fields[2]))
+                    throw new IllegalArgumentException("review");
             }
             case "ipn.cop.answer" -> {
                 String[] parts=value.split("\\|",-1);
@@ -91,6 +99,8 @@ public final class NativeParticipantApi {
             case "ipn.liquidity" -> liquidity(actor);
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
             case "ipn.customer.alerts" -> customerAlerts(actor,Long.parseLong(value));
+            case "ipn.customer.review" -> new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(message.requestId().toString())+"}");
+            case "ipn.customer.review.status" -> reviewStatus(actor,UUID.fromString(value));
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
     }
@@ -164,6 +174,16 @@ public final class NativeParticipantApi {
                         .append(",\"account\":").append(quote(r.getString("account"))).append('}');
                 }
                 return new Reply(200,out.append("]}").toString());
+            }
+        }
+    }
+    private Reply reviewStatus(String actor,UUID id)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_customer_review_status(?,?)")){
+            p.setQueryTimeout(5);p.setString(1,actor);p.setObject(2,id);
+            try(var r=p.executeQuery()){
+                if(!r.next()||r.getString(1)==null)return missing();
+                String state=r.getString(1);
+                return new Reply("QUEUED".equals(state)?202:200,"{\"processing\":"+quote(state)+"}");
             }
         }
     }

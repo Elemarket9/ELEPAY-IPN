@@ -13,12 +13,15 @@ public final class NativeClearingService {
         var db=Main.dataSource("IPN_DB");Main.checkIsolation(db);
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
+        var reviews=new CustomerReviewDispatch(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var worker=Executors.newSingleThreadScheduledExecutor()){
             worker.scheduleWithFixedDelay(()->{
                 try{for(int i=0;i<16&&cop.runOnce(actor);i++){/* bounded lookup batch */}}
                 catch(Exception failure){System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
+                try{for(int i=0;i<16&&reviews.runOnce(actor);i++){/* bounded review batch */}}
+                catch(Exception failure){System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
                 try{for(int i=0;i<32&&dispatch.runOnce(actor);i++){/* bounded payment batch */}}
                 catch(Exception failure){System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
             },0,250,TimeUnit.MILLISECONDS);
