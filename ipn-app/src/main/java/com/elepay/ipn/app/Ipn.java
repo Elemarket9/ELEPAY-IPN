@@ -1,0 +1,46 @@
+package com.elepay.ipn.app;
+
+import com.elepay.ipn.authority.IndependentAuthority;
+import com.elepay.ipn.clearing.NativeClearingService;
+import com.elepay.ipn.finality.CoreFinalityService;
+import com.elepay.ipn.gateway.NativeParticipantService;
+import com.elepay.ipn.monitoring.FinancialRiskService;
+import com.elepay.ipn.monitoring.SecurityAuditExport;
+import com.elepay.ipn.monitoring.SecurityMonitorService;
+import com.elepay.ipn.operations.Main;
+import com.elepay.ipn.operations.RecoveryCheckpoint;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The single IPN deployable. Every process role runs from this one jar ({@code java -jar ipn-app.jar <role> ...}).
+ * Roles still run as separate processes with separate database credentials: a modular monolith shares one
+ * artifact and one codebase, not one trust boundary.
+ */
+public final class Ipn {
+    private Ipn() {}
+
+    @FunctionalInterface private interface Role { void run(String[] args) throws Exception; }
+
+    private static final Map<String,Role> ROLES = new LinkedHashMap<>();
+    static {
+        ROLES.put("gateway", NativeParticipantService::main);          // one per participant, its own gateway login
+        ROLES.put("clearing", NativeClearingService::main);            // clearing runtime (ipn_app)
+        ROLES.put("authority", IndependentAuthority::main);            // independent financial authority
+        ROLES.put("finality", CoreFinalityService::main);              // independent core finality evidence
+        ROLES.put("security-monitor", SecurityMonitorService::main);
+        ROLES.put("audit-export", SecurityAuditExport::main);
+        ROLES.put("risk", FinancialRiskService::main);
+        ROLES.put("operator", Main::main);                             // audit | sweep-overdue
+        ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length == 0 || !ROLES.containsKey(args[0])) {
+            System.err.println("Usage: ipn <role> [args]\nRoles: " + String.join(", ", ROLES.keySet()));
+            System.exit(2);
+        }
+        ROLES.get(args[0]).run(Arrays.copyOfRange(args, 1, args.length));
+    }
+}

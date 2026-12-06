@@ -36,11 +36,15 @@ jobs:
             exit 1
           fi
           test -f pom.xml
-          test -d src/main/java
+          test -f ipn-kernel/pom.xml && test -f ipn-app/pom.xml
       - name: Build Java 25 project
-        run: mvn -B clean package dependency:copy-dependencies
+        run: |
+          mvn -B clean package
+          echo "IPN_CP=ipn-verification/target/test-classes:$(cat ipn-verification/target/classpath.txt)" >> "$GITHUB_ENV"
+      - name: Verify module boundaries
+        run: java -cp "$IPN_CP" com.elepay.ipn.verification.ArchitectureChecks .
       - name: Verify hybrid signatures and XML rejection
-        run: java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.SecurityChecks
+        run: java -cp "$IPN_CP" com.elepay.ipn.verification.SecurityChecks
       - name: Verify migrations, settlement and event delivery
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -56,22 +60,22 @@ jobs:
           pg=(docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U ipn_owner -d elepay_ipn_ci)
           "${pg[@]}" -c "CREATE ROLE ipn_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'disposable-ci-app-password'"
           "${pg[@]}" -c "CREATE ROLE ipn_maker NOLOGIN; CREATE ROLE ipn_checker NOLOGIN; CREATE ROLE ipn_emergency NOLOGIN"
-          for migration in src/main/resources/db/migration/V*.sql; do
+          for migration in ipn-schema/src/main/resources/db/migration/V*.sql; do
             "${pg[@]}" --single-transaction -f - < "$migration"
           done
           "${pg[@]}" -f - < scripts/bootstrap-development.sql
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.PostgresChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.ParticipantAuthChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.IngressChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.IsoChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.FinalityChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.SecurityMonitorChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.GovernanceChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.FinancialRiskChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.RecoveryChecks
-          java -cp 'target/classes:target/test-classes:target/dependency/*' com.elepay.ipn.FundsAuthorityChecks
-          java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit
-          if IPN_ENV=production java -cp 'target/classes:target/dependency/*' com.elepay.ipn.Main audit; then
+          java -cp "$IPN_CP" com.elepay.ipn.verification.PostgresChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.ParticipantAuthChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.IngressChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.IsoChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.FinalityChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.SecurityMonitorChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.GovernanceChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.FinancialRiskChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.RecoveryChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.FundsAuthorityChecks
+          java -jar ipn-app/target/ipn-app.jar operator audit
+          if IPN_ENV=production java -jar ipn-app/target/ipn-app.jar operator audit; then
             echo 'Unexpected acceptance of production mode' >&2
             exit 1
           fi
@@ -87,17 +91,17 @@ jobs:
           umask 077
           backup=$(mktemp)
           trap 'rm -f "$backup"' EXIT
-          cp='target/classes:target/test-classes:target/dependency/*'
-          anchor=$(java -cp "$cp" com.elepay.ipn.RecoveryCheckpoint)
+          cp="$IPN_CP"
+          anchor=$(java -cp "$cp" com.elepay.ipn.operations.RecoveryCheckpoint)
           [[ "$anchor" =~ ^[a-f0-9]{64}$ ]]
           docker exec "$POSTGRES_CONTAINER" pg_dump -U ipn_owner -d elepay_ipn_ci -Fc > "$backup"
           sha256sum "$backup"
           docker exec "$POSTGRES_CONTAINER" createdb -U ipn_owner elepay_ipn_restore_ci
           docker exec -i "$POSTGRES_CONTAINER" pg_restore -U ipn_owner -d elepay_ipn_restore_ci --exit-on-error < "$backup"
           export IPN_RECOVERY_DB_URL=jdbc:postgresql://127.0.0.1:55471/elepay_ipn_restore_ci
-          java -cp "$cp" com.elepay.ipn.RecoveryCheckpoint "$anchor"
+          java -cp "$cp" com.elepay.ipn.operations.RecoveryCheckpoint "$anchor"
           docker exec "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U ipn_owner -d elepay_ipn_restore_ci -c "UPDATE risk_policy_v1 SET burst_count=burst_count+1 WHERE participant='RISK-A'"
-          if java -cp "$cp" com.elepay.ipn.RecoveryCheckpoint "$anchor"; then
+          if java -cp "$cp" com.elepay.ipn.operations.RecoveryCheckpoint "$anchor"; then
             echo 'Unexpected acceptance of modified restored data' >&2
             exit 1
           fi

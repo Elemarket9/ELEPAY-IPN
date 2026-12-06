@@ -1,0 +1,68 @@
+package com.elepay.ipn.kernel;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/** Participant identifiers and the shape of each participant operation's body. Shared by every module. */
+public final class ParticipantProtocol {
+    private ParticipantProtocol(){}
+    private static final Pattern ACTOR=Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    /** ISO 20022 operations; their bodies are validated by the ISO profile, not here. */
+    public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
+    public static void validateActor(String actor){
+        if(actor==null||!ACTOR.matcher(actor).matches())throw new IllegalArgumentException("participant");
+    }
+    public static void validateBody(String op,byte[] body){
+        if(NATIVE.contains(op))return;
+        if(body.length>1024)throw new IllegalArgumentException("body");
+        for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
+        String value=new String(body,StandardCharsets.US_ASCII);
+        switch(op){
+            case "ipn.status","ipn.delivery","ipn.cop.status","ipn.finality","ipn.customer.review.status" -> {
+                if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
+            }
+            case "ipn.events","ipn.customer.alerts" -> {
+                if(!value.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(value)<0)
+                    throw new IllegalArgumentException("cursor");
+            }
+            case "ipn.directory" -> validateActor(value);
+            case "ipn.cop.pending","ipn.liquidity" -> {
+                if(!"0".equals(value))throw new IllegalArgumentException("body");
+            }
+            case "ipn.cop.request" -> {
+                String[] parts=value.split("\\|",-1);
+                if(parts.length!=2||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}"))throw new IllegalArgumentException("account");
+                validateActor(parts[0]);
+            }
+            case "ipn.customer.review" -> {
+                String[] fields=value.split("\\|",-1);
+                if(fields.length<3||!UUID.fromString(fields[0]).toString().equals(fields[0])
+                    ||!Set.of("APPROVE","DENY").contains(fields[1])||!UUID.fromString(fields[2]).toString().equals(fields[2]))
+                    throw new IllegalArgumentException("review");
+                if("DENY".equals(fields[1])){
+                    if(fields.length!=3)throw new IllegalArgumentException("denial");
+                }else{
+                    if(fields.length!=6||!Set.of("REGISTERED_CONTACT_CALLBACK","IN_PERSON_NIA_BIOMETRIC","TRUSTED_DEVICE_CONFIRMATION").contains(fields[3])
+                        ||!fields[5].matches("[0-9a-f]{64}"))throw new IllegalArgumentException("confirmation");
+                    try{if(!java.time.Instant.parse(fields[4]).toString().equals(fields[4]))throw new IllegalArgumentException("confirmation timestamp");}
+                    catch(java.time.DateTimeException e){throw new IllegalArgumentException("confirmation timestamp",e);}
+                }
+            }
+            case "ipn.cop.answer" -> {
+                String[] parts=value.split("\\|",-1);
+                if(parts.length!=3||!UUID.fromString(parts[0]).toString().equals(parts[0]))throw new IllegalArgumentException("lookup");
+                if("FOUND".equals(parts[1])){
+                    byte[] bytes=Base64.getDecoder().decode(parts[2]);
+                    String name=new String(bytes,StandardCharsets.UTF_8);
+                    if(!java.util.Arrays.equals(bytes,name.getBytes(StandardCharsets.UTF_8))||name.isBlank()||
+                        name.codePointCount(0,name.length())>140||name.codePoints().anyMatch(Character::isISOControl))
+                        throw new IllegalArgumentException("name");
+                }else if(!"NOT_FOUND".equals(parts[1])||!"-".equals(parts[2]))throw new IllegalArgumentException("outcome");
+            }
+            default -> throw new IllegalArgumentException("operation");
+        }
+    }
+}

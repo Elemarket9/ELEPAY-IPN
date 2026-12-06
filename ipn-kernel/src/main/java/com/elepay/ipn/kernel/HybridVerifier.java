@@ -1,0 +1,118 @@
+package com.elepay.ipn.kernel;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.AlgorithmParameters;
+import java.security.GeneralSecurityException;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.ECParameterSpec;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/** Internal verification primitive. Not a JWS decoder or an authentication gateway. */
+public final class HybridVerifier {
+    private static final Pattern ACTOR = Pattern.compile("[A-Z0-9][A-Z0-9-]{0,31}");
+    private static final Pattern KEY_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
+    private static final Pattern OPERATION = Pattern.compile("[a-z0-9.]{1,64}");
+    private static final int MAX_BODY = 65536;
+    private static final Duration MAX_SKEW = Duration.ofSeconds(30);
+    private final Clock clock;
+    private final ECParameterSpec p256;
+
+    /** The caller must resolve this pair from a trusted, current participant registry. */
+    public record Keys(String participant,String keyId,PublicKey mlDsa,PublicKey ecdsa,
+                       Instant validFrom,Instant validUntil,boolean revoked) {
+        public Keys {
+            Objects.requireNonNull(participant);
+            Objects.requireNonNull(keyId);
+            Objects.requireNonNull(mlDsa);
+            Objects.requireNonNull(ecdsa);
+            Objects.requireNonNull(validFrom);
+            Objects.requireNonNull(validUntil);
+            if (!validFrom.isBefore(validUntil)) throw new IllegalArgumentException("key validity");
+        }
+    }
+
+    public record Message(String participant,String keyId,String operation,UUID requestId,Instant timestamp,byte[] body) {
+        public Message {
+            Objects.requireNonNull(requestId);
+            Objects.requireNonNull(timestamp);
+            if (participant==null || !ACTOR.matcher(participant).matches() ||
+                    keyId==null || !KEY_ID.matcher(keyId).matches() ||
+                    operation==null || !OPERATION.matcher(operation).matches() ||
+                    body==null || body.length==0 || body.length>MAX_BODY)
+                throw new IllegalArgumentException("invalid signed message");
+            body=body.clone();
+        }
+        @Override public byte[] body() { return body.clone(); }
+    }
+
+    public HybridVerifier(Clock clock) throws GeneralSecurityException {
+        this.clock=Objects.requireNonNull(clock);
+        var params=AlgorithmParameters.getInstance("EC");
+        params.init(new ECGenParameterSpec("secp256r1"));
+        p256=params.getParameterSpec(ECParameterSpec.class);
+    }
+
+    /** Both signatures are mandatory. Reject errors; never negotiate a weaker algorithm.
+     * Freshness is not replay prevention: the gateway must atomically consume request IDs. */
+    public boolean verify(String authenticatedParticipant,Keys keys,Message message,byte[] pq,byte[] classical) {
+        if (authenticatedParticipant==null || keys==null || message==null || pq==null || pq.length!=3309 ||
+                classical==null || classical.length<8 || classical.length>72) return false;
+        Instant now=clock.instant();
+        if (keys.revoked() || !authenticatedParticipant.equals(message.participant()) ||
+                !keys.participant().equals(message.participant()) || !keys.keyId().equals(message.keyId()) ||
+                now.isBefore(keys.validFrom()) || !now.isBefore(keys.validUntil()) ||
+                message.timestamp().isBefore(keys.validFrom()) || !message.timestamp().isBefore(keys.validUntil()) ||
+                Duration.between(now,message.timestamp()).abs().compareTo(MAX_SKEW)>0 ||
+                !isP256(keys.ecdsa())) return false;
+        byte[] input=signingInput(message);
+        try {
+            return check("ML-DSA-65",keys.mlDsa(),input,pq.clone())
+                && check("SHA256withECDSA",keys.ecdsa(),input,classical.clone());
+        } catch (GeneralSecurityException e) {
+            return false;
+        }
+    }
+
+    private boolean isP256(PublicKey key) {
+        if (!(key instanceof ECPublicKey ec)) return false;
+        ECParameterSpec p=ec.getParams();
+        return p!=null && p.getCurve().equals(p256.getCurve()) && p.getGenerator().equals(p256.getGenerator())
+            && p.getOrder().equals(p256.getOrder()) && p.getCofactor()==p256.getCofactor();
+    }
+
+    private static boolean check(String algorithm,PublicKey key,byte[] input,byte[] signed)
+            throws GeneralSecurityException {
+        Signature s=Signature.getInstance(algorithm);
+        s.initVerify(key);
+        s.update(input);
+        return s.verify(signed);
+    }
+
+    /** Versioned, length-prefixed internal signing input; no implicit text normalization. */
+    public static byte[] signingInput(Message m) {
+        var out=new ByteArrayOutputStream();
+        field(out,"ELEPAY-IPN-INGRESS-V1".getBytes(StandardCharsets.UTF_8));
+        field(out,m.participant().getBytes(StandardCharsets.UTF_8));
+        field(out,m.keyId().getBytes(StandardCharsets.UTF_8));
+        field(out,m.operation().getBytes(StandardCharsets.UTF_8));
+        field(out,m.requestId().toString().getBytes(StandardCharsets.UTF_8));
+        field(out,m.timestamp().toString().getBytes(StandardCharsets.UTF_8));
+        field(out,m.body());
+        return out.toByteArray();
+    }
+
+    private static void field(ByteArrayOutputStream out,byte[] bytes) {
+        out.writeBytes(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+        out.writeBytes(bytes);
+    }
+}

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>com.elepay.ipn</groupId><artifactId>elepay-ipn</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <artifactId>ipn-app</artifactId>
+  <description>The single deployable: one jar, one launcher, every process role.</description>
+  <dependencies>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-iso20022</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-ledger</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-clearing</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-gateway</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-authority</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-finality</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-monitoring</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-operations</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-schema</artifactId></dependency>
+    <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+  </dependencies>
+  <build>
+    <finalName>ipn-app</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions><execution><id>lib</id><phase>package</phase><goals><goal>copy-dependencies</goal></goals>
+          <configuration><outputDirectory>${project.build.directory}/lib</outputDirectory><includeScope>runtime</includeScope></configuration>
+        </execution></executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration><archive><manifest><mainClass>com.elepay.ipn.app.Ipn</mainClass><addClasspath>true</addClasspath><classpathPrefix>lib/</classpathPrefix></manifest></archive></configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
