@@ -376,7 +376,7 @@ public final class IsoProfile {
         BigDecimal amount=Money.parse(e.getTextContent());
         // GHS ISO 4217 minor unit is two; internal ledger retains four decimal places.
         try{WireValues.minorUnits(amount,2,18);}
-        catch(ClearingException e){throw new ClearingException("iso_currency_precision");}
+        catch(ClearingException precision){throw new ClearingException("iso_currency_precision");}
         return amount;
     }
     private static UUID uuid(String value){
