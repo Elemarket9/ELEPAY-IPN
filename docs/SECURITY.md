@@ -82,3 +82,40 @@ V035 adds a separately authenticated independent authority service; the runtime 
 - **Authority worker resilience.** The independent authority records any message it cannot fully parse as `IGNORED` (fail closed) rather than leaving it pending, where it would retry forever at the head of the shared queue. An unexpected error on one message no longer stops the worker. Defensive hardening: fuzzing with validly signed hostile messages found no input that triggers this today.
 
 Also exercised and found sound: a concurrency soak (32 threads, 60 s, signed reserves, accepts, rejects and expiry across four banks) with no deadlocks, exact conservation of funds and a clean independent audit.
+
+## V039 cryptographic payment binding
+Goal: nobody can redirect a payment in a way any bank will accept. That includes IPN administrators and anyone who takes over IPN's servers or database.
+
+**What is and is not possible.** No software can stop a database's owner from editing rows in it, so IPN does not claim that. What it guarantees instead: a payment is defined by signatures that IPN never holds, and banks act only on those.
+
+| Element | Signed by | Binds |
+| --- | --- | --- |
+| Instruction (`pacs.008` or canonical `ipn.transfer`) | Sender bank's key | Sender, **receiver**, amount, payment ID (UETR) |
+| Acceptance (`pacs.002 ACSP` or `ipn.decision`) | Receiver bank's key | That exact instruction (message, end-to-end and transaction IDs, UETR) |
+| Key attestation | **Scheme authority** (outside IPN) | Each bank's public signing keys to that bank |
+| Ledger entry | Hash chain | Sender, receiver and amount of the settlement |
+
+A **settlement proof** packages all four. Banks fetch it from their gateway (`POST /v1/settlement-proof`) and verify it with `ipn-proof` (`SettlementVerifier`), trusting only their pinned copy of the scheme authority's public keys (`TrustAnchor`). The proof verifies only if the sender's signature names this receiver, amount and payment ID; the receiver's signature accepts exactly that instruction; both keys are attested; and the ledger hash binds the same parties.
+
+**Bank obligation.** Credit customers only for proofs that verify with your bank as receiver. Reconcile debits only against proofs that verify with your bank as sender.
+
+**Proved by `PaymentBindingChecks`**, acting as the database owner with triggers disabled:
+
+| Admin attempt | Result |
+| --- | --- |
+| Rewrite the settled payment's receiver to PB-X | No proof exists that PB-X can present |
+| Edit a genuine proof to name PB-X, with a recomputed ledger hash | Refused: the acceptance is signed by PB-B, not PB-X |
+| Collude with PB-X, which signs a real acceptance with its real attested key | Refused: the sender's signed instruction names PB-B |
+| Inflate the amount; replay to another payment ID; flip a byte | Refused: amount mismatch, other payment, bad signature |
+| Register own keys for PB-A and PB-X and attest them with a self-made authority | Refused: attestation not signed by the pinned scheme authority |
+| Reuse PB-A's genuine attestation with a swapped key | Refused: the attestation does not cover that key |
+
+The live system check (`scripts/run-live-system.sh`) runs the operational flow over real HTTPS. The scheme authority attests the banks' public keys with `ipn-app.jar scheme-authority`, IPN imports the attestations, and each bank fetches and verifies its own proof for real ISO 20022 payments.
+
+**What an IPN administrator can still do:** stop or delay payments, misreport balances in IPN's own database (detected: the audit fails and banks hold proofs), and refuse to serve proofs (detected: the bank has no proof and does not credit). None of these redirects value.
+
+**Testnet requirements:**
+- The scheme authority's private keys must be held by a custodian IPN administrators cannot reach, ideally in an HSM after a recorded key ceremony.
+- Every bank pins the scheme authority's public keys and its key ID through a channel IPN does not control.
+- Banks attest new keys before use; revoked bank keys need a published revocation list. This is not built yet.
+- Proofs currently cover settled credit transfers. Payment returns (`pacs.004`) and rejections are not yet covered.

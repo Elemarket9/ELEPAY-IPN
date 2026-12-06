@@ -8,6 +8,7 @@
   <dependencies>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-iso20022</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-proof</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-ledger</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-clearing</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-gateway</artifactId><scope>test</scope></dependency>

@@ -76,6 +76,7 @@ jobs:
           java -cp "$IPN_CP" com.elepay.ipn.verification.FinancialRiskChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.RecoveryChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.FundsAuthorityChecks
+          java -cp "$IPN_CP" com.elepay.ipn.verification.PaymentBindingChecks
           java -jar ipn-app/target/ipn-app.jar operator audit
           if IPN_ENV=production java -jar ipn-app/target/ipn-app.jar operator audit; then
             echo 'Unexpected acceptance of production mode' >&2

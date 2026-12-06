@@ -12,7 +12,8 @@ One artifact is not one trust boundary. Each process role still runs as a separa
 | `ipn-iso20022` | `com.elepay.ipn.iso` | ISO 20022 message model: profile, envelope, account reports, customer security context; offline hash-pinned XSDs | kernel |
 | `ipn-ledger` | `com.elepay.ipn.ledger` | Prefunded ledger: reserve, decide, expire, reconcile; clearing-side re-verification of the participant's signature; runtime isolation check | kernel |
 | `ipn-clearing` | `com.elepay.ipn.clearing` | Clearing workflows and dispatch: ISO processing, status reports, recall cases, Request to Pay, customer review and CoP dispatch; the clearing process | kernel, iso20022, ledger |
-| `ipn-gateway` | `com.elepay.ipn.gateway` | Per-participant HTTPS gateway: client certificates, signature admission, debit mandates, rate limit, circuit breaker | kernel, iso20022 |
+| `ipn-proof` | `com.elepay.ipn.proof` | Payment binding: scheme-authority key attestations, settlement proofs, and the bank-side verifier banks run themselves; scheme-authority tool | kernel, iso20022 |
+| `ipn-gateway` | `com.elepay.ipn.gateway` | Per-participant HTTPS gateway: client certificates, signature admission, debit mandates, settlement proofs, rate limit, circuit breaker | kernel, iso20022, proof |
 | `ipn-authority` | `com.elepay.ipn.authority` | Independent financial authority: verifies signed instructions and records authorization evidence | kernel, iso20022 |
 | `ipn-finality` | `com.elepay.ipn.finality` | Independent core finality evidence | kernel |
 | `ipn-monitoring` | `com.elepay.ipn.monitoring` | Security monitor, external audit feed, financial risk worker | kernel |
@@ -38,7 +39,7 @@ graph TD
 
 ## Rules
 
-1. **The gateway, the authority, finality and monitoring cannot reach the ledger**, not even transitively. A compromise of any of them must not be able to call money code. This mirrors the database rule that only the clearing runtime may call the money functions.
+1. **The gateway, the authority, finality, monitoring and the bank-side proof verifier cannot reach the ledger**, not even transitively. A compromise of any of them must not be able to call money code. This mirrors the database rule that only the clearing runtime may call the money functions.
 2. **Only `ipn-clearing` and `ipn-operations` depend on `ipn-ledger`.** New money paths go through `JdbcClearingStore` and the V034+ database functions.
 3. **The kernel depends on nothing in the project.** Keep it small: a type belongs there only when two or more modules that may not depend on each other both need it.
 4. **No cycles.** Maven refuses them.
@@ -68,7 +69,7 @@ IPN_ENV=development IPN_DB_URL=... IPN_DB_USER=ipn_app java -jar ipn-app/target/
 
 Long-running roles use a bounded HikariCP pool (`Database.pooled`), sized at or below each login's connection limit; one-shot commands use a plain connection. Load test: `scripts/run-load-test.sh` (see [Verification](VERIFICATION.md)).
 
-Roles: `gateway`, `clearing`, `authority`, `finality`, `security-monitor`, `audit-export`, `risk`, `operator`, `recovery-checkpoint`. Every role is development-only and refuses to start otherwise.
+Roles: `gateway`, `clearing`, `authority`, `finality`, `security-monitor`, `audit-export`, `risk`, `operator`, `recovery-checkpoint`, and `scheme-authority` (for the scheme key custodian, not IPN operators). Every role is development-only and refuses to start otherwise.
 
 ## Adding a module
 

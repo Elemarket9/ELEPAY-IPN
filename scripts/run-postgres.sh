@@ -38,6 +38,7 @@ java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.el
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.FinancialRiskChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.RecoveryChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.FundsAuthorityChecks
+java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.PaymentBindingChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.operations.Main audit
 if IPN_ENV=production java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.operations.Main audit; then
   echo 'Unexpected acceptance of production mode' >&2

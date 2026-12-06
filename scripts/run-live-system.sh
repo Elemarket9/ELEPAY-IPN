@@ -24,6 +24,14 @@ javac --release 25 -Xlint:all -Werror -cp "$IPN_LIBS/*" -d "$ws/classes" "${SOUR
 CP="$ws/classes:$IPN_LIBS/*:ipn-iso20022/src/main/resources"
 java -cp "$CP" com.elepay.ipn.verification.LiveSystemCheck setup $d 2>&1 | grep -v "Picked up" || exit 1
 JAR=ipn-app/target/ipn-app.jar
+# Scheme authority (a separate custodian, outside IPN): new keys, then attest the public keys each bank handed over.
+java -jar $JAR scheme-authority keygen $d/sa 2>&1 | grep -v "Picked up"
+for b in a b; do
+  BANK=E2E-$(echo $b | tr a-z A-Z)
+  att=$(java -jar $JAR scheme-authority attest $d/sa scheme-testnet $BANK e2e $d/bank-$b-pq.spki $d/bank-$b-ec.spki 30 2>/dev/null | grep -v "Picked up")
+  psql -qX -v ON_ERROR_STOP=1 -d elepay_ipn_e2e -c "INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES ('$BANK','e2e','$att')" || exit 1
+done
+echo "--- scheme authority attested both banks' keys; IPN imported the attestations"
 start(){ local name=$1; shift; ( env "$@" ) > $ws/$name.log 2>&1 & pids+=($!); }
 start authority  IPN_AUTHORITY_DB_URL=$URL IPN_AUTHORITY_DB_USER=e2e_authority IPN_AUTHORITY_DB_PASSWORD=x java -jar $JAR authority
 start clearing-a IPN_DB_URL=$URL IPN_DB_USER=ipn_app java -jar $JAR clearing E2E-A

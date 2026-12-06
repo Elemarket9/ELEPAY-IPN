@@ -18,7 +18,8 @@ public final class ArchitectureChecks {
         Map.entry("ipn-iso20022",Set.of("ipn-kernel")),
         Map.entry("ipn-ledger",Set.of("ipn-kernel")),
         Map.entry("ipn-clearing",Set.of("ipn-kernel","ipn-iso20022","ipn-ledger")),
-        Map.entry("ipn-gateway",Set.of("ipn-kernel","ipn-iso20022")),
+        Map.entry("ipn-proof",Set.of("ipn-kernel","ipn-iso20022")),
+        Map.entry("ipn-gateway",Set.of("ipn-kernel","ipn-iso20022","ipn-proof")),
         Map.entry("ipn-authority",Set.of("ipn-kernel","ipn-iso20022")),
         Map.entry("ipn-finality",Set.of("ipn-kernel")),
         Map.entry("ipn-monitoring",Set.of("ipn-kernel")),
@@ -26,7 +27,7 @@ public final class ArchitectureChecks {
         Map.entry("ipn-schema",Set.of())
     );
     /** Modules that may not see the ledger, even transitively: the components a compromise of must not move money. */
-    private static final Set<String> NO_LEDGER=Set.of("ipn-gateway","ipn-authority","ipn-finality","ipn-monitoring","ipn-iso20022","ipn-kernel");
+    private static final Set<String> NO_LEDGER=Set.of("ipn-gateway","ipn-authority","ipn-finality","ipn-monitoring","ipn-iso20022","ipn-kernel","ipn-proof");
     private static final Pattern DEP=Pattern.compile("<groupId>com\\.elepay\\.ipn</groupId>\\s*<artifactId>(ipn-[a-z0-9-]+)</artifactId>");
 
     public static void main(String[] args)throws Exception{
@@ -44,7 +45,7 @@ public final class ArchitectureChecks {
             check(entry.getValue().containsAll(deps),entry.getKey()+" depends on "+deps+"; allowed "+entry.getValue());
         }
         for(var module:NO_LEDGER)check(!reaches(module,"ipn-ledger"),module+" can reach ipn-ledger");
-        System.out.println("PASS: module boundaries match docs/ARCHITECTURE.md; gateway, authority, finality and monitoring cannot reach the ledger");
+        System.out.println("PASS: module boundaries match docs/ARCHITECTURE.md; gateway, authority, finality, monitoring and the bank-side proof verifier cannot reach the ledger");
     }
     private static boolean reaches(String from,String target){
         for(var next:ALLOWED.getOrDefault(from,Set.of()))if(next.equals(target)||reaches(next,target))return true;

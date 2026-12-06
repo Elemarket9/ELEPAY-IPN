@@ -10,6 +10,7 @@ import com.elepay.ipn.monitoring.SecurityAuditExport;
 import com.elepay.ipn.monitoring.SecurityMonitorService;
 import com.elepay.ipn.operations.Main;
 import com.elepay.ipn.operations.RecoveryCheckpoint;
+import com.elepay.ipn.proof.SchemeAuthorityTool;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -35,6 +36,7 @@ public final class Ipn {
         ROLES.put("risk", FinancialRiskService::main);
         ROLES.put("operator", Main::main);                             // audit | sweep-overdue
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
+        ROLES.put("scheme-authority", SchemeAuthorityTool::main);       // key custodian only: keygen | attest
     }
 
     public static void main(String[] args) throws Exception {

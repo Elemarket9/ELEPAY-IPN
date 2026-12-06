@@ -76,5 +76,7 @@ The database refuses values outside the bounds, and refuses changes to a setting
 | `MAX_SIGNATURE_SKEW` | 30 s | Clock difference accepted on signed messages and responses; a security parameter |
 | `ML_DSA_65_SIGNATURE_BYTES` | 3,309 | FIPS 204 signature size |
 | ECDSA signature bounds | 8–72 bytes | DER-encoded P-256 |
+| `MAX_SETTLEMENT_PROOF_BYTES` | 1,048,576 | Largest settlement proof a bank-side verifier accepts |
+| `MAX_ATTESTATION_CHARS` | 16,384 | Largest scheme-authority key attestation (also a database check) |
 
 Changing one is a protocol change: a new profile version, notice to banks and recertification.

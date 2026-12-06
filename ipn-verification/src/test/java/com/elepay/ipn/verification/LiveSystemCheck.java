@@ -42,7 +42,8 @@ import javax.net.ssl.TrustManagerFactory;
  * with its own database login: independent authority, one clearing worker and one HTTPS gateway per bank.
  * "setup DIR" registers two banks (certificates, signing keys, gateway logins, response keys, owner-only secret
  * files). "run DIR PORT_A PORT_B" sends signed pacs.008 payments over mTLS, the receiver's signed pacs.002
- * acceptance, verifies signed gateway replies, and checks balances, journal, mandate and authority evidence.
+ * acceptance, verifies signed gateway replies, then has each bank fetch and locally verify its settlement proof
+ * against the pinned scheme authority, and checks balances, journal, mandate and authority evidence.
  */
 public final class LiveSystemCheck {
     static final String PASS="e2e-store-password", A="E2E-A", B="E2E-B";
@@ -71,6 +72,8 @@ public final class LiveSystemCheck {
             KeyPair pq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),ec=ec();
             exec(owner,"INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until) VALUES('"+bank+"','e2e',decode('"+hex(pq.getPublic())+"','hex'),decode('"+hex(ec.getPublic())+"','hex'),now()-interval '1 hour',now()+interval '1 day')");
             writePrivate(dir.resolve("bank-"+b+"-pq.key"),pq.getPrivate().getEncoded());writePrivate(dir.resolve("bank-"+b+"-ec.key"),ec.getPrivate().getEncoded());
+            // Public keys the bank hands to the scheme authority out of band, for attestation.
+            Files.write(dir.resolve("bank-"+b+"-pq.spki"),pq.getPublic().getEncoded());Files.write(dir.resolve("bank-"+b+"-ec.spki"),ec.getPublic().getEncoded());
             String login="e2e_gw_"+b;
             exec(owner,"CREATE ROLE "+login+" LOGIN IN ROLE ipn_gateway NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 6 PASSWORD 'x'");
             exec(owner,"INSERT INTO gateway_principals(login,participant) VALUES('"+login+"','"+bank+"')");
@@ -118,12 +121,30 @@ public final class LiveSystemCheck {
         try(var c=owner.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT participant,available,reserved FROM positions WHERE participant LIKE 'E2E-%' ORDER BY 1")){
             while(r.next())System.out.println("   "+r.getString(1)+" available="+r.getBigDecimal(2)+" reserved="+r.getBigDecimal(3));
         }
+        // Each bank fetches its settlement proof over its own gateway and verifies it locally, trusting only the
+        // pinned scheme authority: no IPN key, database or operator is involved in the verdict.
+        var verifier=new com.elepay.ipn.proof.SettlementVerifier(com.elepay.ipn.proof.TrustAnchor.load("scheme-testnet",
+            dir.resolve("sa/authority-pq.spki"),dir.resolve("sa/authority-ec.spki")),new IsoProfile());
+        byte[] proofB=proof(send(dir,clientB,portB,"/v1/settlement-proof",B,"b","ipn.settlement.proof",uetr.toString().getBytes(StandardCharsets.US_ASCII)));
+        byte[] proofA=proof(send(dir,clientA,portA,"/v1/settlement-proof",A,"a","ipn.settlement.proof",uetr.toString().getBytes(StandardCharsets.US_ASCII)));
+        var asReceiver=verifier.verify(proofB,B,com.elepay.ipn.proof.SettlementVerifier.Role.RECEIVER);
+        var asSender=verifier.verify(proofA,A,com.elepay.ipn.proof.SettlementVerifier.Role.SENDER);
+        var misused=verifier.verify(proofB,A,com.elepay.ipn.proof.SettlementVerifier.Role.RECEIVER);
+        if(!asReceiver.valid()||!asSender.valid()||misused.valid())
+            throw new IllegalStateException("settlement proof: receiver "+asReceiver.reason()+"; sender "+asSender.reason()+"; misuse "+misused.reason());
+        System.out.println("6. settlement proof fetched by each bank over HTTPS and verified locally against the scheme authority: B as receiver "
+            +asReceiver.reason()+", A as sender "+asSender.reason()+"; B's proof claimed by A refused ("+misused.reason()+")");
         try(var c=owner.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT t.state,j.seq IS NOT NULL,m.request_id IS NOT NULL,f.kind FROM transfers t LEFT JOIN journal j ON j.transfer=t.id LEFT JOIN debit_mandates m ON m.participant=t.sender AND m.request_id=t.source_request LEFT JOIN financial_authorizations f ON f.participant=t.sender AND f.request_id=t.source_request WHERE t.id='"+uetr+"'")){
             r.next();System.out.println("   transfer "+r.getString(1)+"; journal entry "+r.getBoolean(2)+"; gateway mandate "+r.getBoolean(3)+"; authority evidence "+r.getString(4));
         }
     }
 
     record Sent(HybridVerifier.Message request,HttpResponse<String> reply){}
+    static byte[] proof(Sent s){
+        var m=java.util.regex.Pattern.compile("\"proofBase64\":\"([A-Za-z0-9+/=]+)\"").matcher(s.reply().body());
+        if(s.reply().statusCode()!=200||!m.find())throw new IllegalStateException("proof unavailable: HTTP "+s.reply().statusCode()+" "+s.reply().body());
+        return Base64.getDecoder().decode(m.group(1));
+    }
     static Sent send(Path dir,HttpClient client,int port,String path,String bank,String b,String op,byte[] body)throws Exception{
         var m=new HybridVerifier.Message(bank,"e2e",op,UUID.randomUUID(),Instant.now(),body);
         byte[] input=HybridVerifier.signingInput(m);
