@@ -35,6 +35,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT EXISTS(SELECT 1 FROM public.participants p JOIN public.positions z ON z.participant=p.id
  WHERE p.id=target AND p.status='ACTIVE')
  AND EXISTS(SELECT 1 FROM public.participants p WHERE p.id=actor AND p.status='ACTIVE')
+ AND EXISTS(SELECT 1 FROM public.governance_controls WHERE scope='*')
+ AND NOT EXISTS(SELECT 1 FROM public.governance_controls WHERE paused AND scope IN ('*',actor,target))
 $$;
 REVOKE ALL ON FUNCTION native_participant_available(text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION native_participant_available(text,text) TO ipn_app;
@@ -55,6 +57,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  JOIN public.iso_message_receipts m ON m.participant=a.participant AND m.uetr=t.id
   AND m.operation=a.operation AND m.body_hash=encode(sha256(i.body),'hex') AND m.status='PDNG'
  WHERE t.id=transfer_id AND t.receiver=actor AND t.state IN ('AWAITING','PENDING_INQUIRY')
+ AND EXISTS(SELECT 1 FROM public.governance_controls WHERE scope='*')
+ AND NOT EXISTS(SELECT 1 FROM public.governance_controls WHERE paused AND scope IN ('*',t.sender,t.receiver))
  AND a.operation IN ('pacs.008','pacs.004')
  ORDER BY a.accepted_at,a.request_id LIMIT 1
 $$;

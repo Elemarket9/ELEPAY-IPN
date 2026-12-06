@@ -29,3 +29,7 @@ The script starts a temporary loopback-only PostgreSQL cluster with synthetic pr
 Development ISO 8583 <-> ISO 20022 interoperability: owner-provisioned bilateral contracts (no compiled bank layout), lossless-or-reject translation with stored evidence, and a durable cross-protocol identity registry. See [interoperability](docs/INTEROPERABILITY.md).
 
 Development camt.052/053 reporting: participant-scoped booked/available balances and bounded event-cursor statements, independently reconciled and XSD-validated. No external bank transport.
+
+## Native interoperability increment
+
+A development-only shared HTTPS participant gateway, native ISO 20022 inbox dispatcher and receiver pull delivery are available without invoking ISO 8583 translation. See [native API](docs/NATIVE_PARTICIPANT_API.md). This is not a live or certified bank API. Translation remains optional and unchanged.

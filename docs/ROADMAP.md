@@ -20,3 +20,7 @@ Exact GHS prefunding, reserve, settle, reject, late inquiry, participant event s
 
 ## Release gates
 Keep live mode disabled. Use disposable test databases until a reviewed data migration is defined if required. Each feature requires Java tests, integration verification and successful CI. Phase 1 acceptance requires completion of the [engineering specification](BUILD-SPEC.md) and documented release gates.
+
+## Native-first sequencing
+
+Native common-protocol interoperability is the first path: HTTPS mTLS admission, signed read operations, restart-safe dispatch, participant routability and receiver-scoped pull delivery. See [native participant API](NATIVE_PARTICIPANT_API.md). Translation is optional and does not gate native operation. Remaining: account resolution, signed outbound responses, approved JWS/transport profile, durable case/RTP delivery, production resource isolation, settlement integration and certification.

@@ -36,6 +36,7 @@ public final class IsoChecks {
     private void run()throws Exception{
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
         allSchemasRejectMalformed();
+        nativeNetwork(a,b);
         bahChecks(a,b);
         rtpChecks(a,b,c);
         iso8583Routing(a,b,c);
@@ -142,6 +143,48 @@ public final class IsoChecks {
         accountReports();
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void nativeNetwork(Keys a,Keys b)throws Exception{
+        var dispatch=new NativeDispatch(runtime,profile);
+        var api=new NativeParticipantApi(runtime);
+        for(String actor:java.util.List.of(A,B)){
+            for(int i=0;i<100&&dispatch.runOnce(actor);i++){/* drain earlier test admissions */}
+        }
+        Payment p=payment();
+        String xml=credit(p,"1.00");
+        UUID req=admit(a,"pacs.008",p.at(),xml);
+        check(nativeRead(api,A,"ipn.status",req.toString()).status()==202,"admitted not processed");
+        check(nativeRead(api,B,"ipn.status",req.toString()).status()==404,"foreign receipt");
+        // Simulate worker death after durable claim. A new worker must recover the same request.
+        try(var c=runtime.getConnection();var s=c.prepareStatement("SELECT claim_native_dispatch(?)")){
+            s.setString(1,A);try(var r=s.executeQuery()){r.next();check(req.equals(r.getObject(1,UUID.class)),"durable claim");}
+        }
+        check(!dispatch.runOnce(A),"active lease prevents repeat claim");
+        try(var c=admin.getConnection();var s=c.prepareStatement("UPDATE native_dispatch_leases SET next_attempt=clock_timestamp()-interval '1 second' WHERE participant=? AND request_id=?")){
+            s.setString(1,A);s.setObject(2,req);check(s.executeUpdate()==1,"expire crashed lease");
+        }
+        check(new NativeDispatch(runtime,profile).runOnce(A),"restart recovers request");
+        check(nativeRead(api,A,"ipn.status",req.toString()).json().contains("\"status\":\"PDNG\""),"reserved receipt");
+        check(nativeRead(api,C,"ipn.delivery",p.id().toString()).status()==404,"foreign delivery");
+        check(nativeRead(api,A,"ipn.delivery",p.id().toString()).status()==404,"sender cannot pull receiver delivery");
+        var delivery=nativeRead(api,B,"ipn.delivery",p.id().toString());
+        check(delivery.status()==200&&delivery.json().contains("envelopeBase64"),"receiver gets original payment envelope");
+        check(delivery.equals(nativeRead(api,B,"ipn.delivery",p.id().toString())),"stable redelivery");
+        check(nativeRead(api,B,"ipn.events","0").json().contains(p.id().toString()),"receiver event");
+        check(nativeRead(api,C,"ipn.events","0").json().indexOf(p.id().toString())<0,"foreign event isolation");
+        check(nativeRead(api,A,"ipn.directory",B).json().contains("\"available\":true"),"directory available");
+        UUID decision=admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null));
+        check(dispatch.runOnce(B),"receiver decision dispatched");
+        check(nativeRead(api,B,"ipn.status",decision.toString()).json().contains("\"status\":\"ACSC\""),"final receipt");
+        check(nativeRead(api,B,"ipn.delivery",p.id().toString()).status()==404,"no new delivery after finality");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"single posting");
+        check(!dispatch.runOnce(A)&&!dispatch.runOnce(B),"completed requests not reclaimed");
+        check(ledger.reconcile(),"native interoperability reconciliation");
+        System.out.println("PASS: native dispatch crash recovery, directory, scoped pull delivery, finality and zero drift");
+    }
+    private static NativeParticipantApi.Reply nativeRead(NativeParticipantApi api,String actor,String op,String value)throws Exception{
+        // Internal test seam; real mTLS and signed HTTP exercised in IngressChecks.
+        return api.respond(new HybridVerifier.Message(actor,"test",op,UUID.randomUUID(),Instant.now(),bytes(value)));
     }
     private void allSchemasRejectMalformed()throws Exception{
         for(String version:java.util.List.of(IsoProfile.CREDIT,IsoProfile.STATUS,IsoProfile.INQUIRY,IsoProfile.RETURN,

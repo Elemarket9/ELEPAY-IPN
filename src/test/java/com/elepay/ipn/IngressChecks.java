@@ -53,6 +53,7 @@ public final class IngressChecks {
         SSLContext server=context(dir,"server","server-trust");
         SSLContext clientA=context(dir,"a","client-trust"),clientB=context(dir,"b","client-trust");
         SSLContext foreign=context(dir,"foreign","client-trust"),anonymous=context(dir,null,"client-trust");
+        nativeHttps(server,clientA,clientB,a,b);
         var auth=new ParticipantAuthenticator(runtime);
         try(var gateA=new ParticipantIngress(server,"BANK-A",auth,0,1,1,100);
             var gateB=new ParticipantIngress(server,"BANK-B",auth,0,1,1,100)){
@@ -84,6 +85,36 @@ public final class IngressChecks {
             check(send(clientB,gateB.port(),broken)==1,"retry after atomic rollback");
             System.out.println("PASS: replay claim and inbox commit or roll back together");
         }
+    }
+    private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b)throws Exception{
+        var api=new NativeParticipantApi(runtime);
+        try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(runtime),api,0,2,8);
+            var client=java.net.http.HttpClient.newBuilder().sslContext(clientA).version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(java.time.Duration.ofSeconds(5)).build();
+            var wrong=java.net.http.HttpClient.newBuilder().sslContext(clientB).version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(java.time.Duration.ofSeconds(5)).build()){
+            Signed submit=signed("BANK-A",a);
+            var accepted=client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(accepted.statusCode()==202&&accepted.body().contains(submit.m().requestId().toString()),"HTTPS durable admission");
+            check(client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS replay denied");
+            Signed foreign=signed("BANK-B",b);
+            check(wrong.send(http(gateway.port(),"/v1/messages",foreign),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS wrong participant");
+            var m=new HybridVerifier.Message("BANK-A","tls-test","ipn.directory",UUID.randomUUID(),Instant.now(),"BANK-B".getBytes(StandardCharsets.US_ASCII));
+            var read=new Signed(m,sign("ML-DSA-65",a.pq(),m),sign("SHA256withECDSA",a.ec(),m));
+            check(client.send(http(gateway.port(),"/v1/messages",read),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"path operation binding");
+            var directory=client.send(http(gateway.port(),"/v1/participants/resolve",read),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(directory.statusCode()==200&&directory.body().contains("\"available\":true"),"signed HTTPS directory");
+        }
+        System.out.println("PASS: native HTTPS mTLS, signed admission, replay, path binding and directory");
+    }
+    private static java.net.http.HttpRequest http(int port,String path,Signed s){
+        var m=s.m();var b64=java.util.Base64.getEncoder();
+        return java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://localhost:"+port+path))
+            .timeout(java.time.Duration.ofSeconds(8)).header("X-IPN-Operation",m.operation())
+            .header("X-IPN-Key",m.keyId()).header("X-IPN-Request",m.requestId().toString())
+            .header("X-IPN-Time",m.timestamp().toString()).header("X-IPN-PQ",b64.encodeToString(s.pq()))
+            .header("X-IPN-EC",b64.encodeToString(s.ec()))
+            .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(m.body())).build();
     }
     private static void generate(Path dir,String alias,String san,String eku)throws Exception{
         keytool("-genkeypair","-alias",alias,"-keyalg","EC","-groupname","secp256r1",
