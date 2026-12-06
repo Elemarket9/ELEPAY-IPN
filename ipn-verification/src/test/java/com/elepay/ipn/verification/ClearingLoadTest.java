@@ -44,7 +44,9 @@ public final class ClearingLoadTest {
             s.execute("INSERT INTO positions(participant,opening,available) SELECT id,100000000,100000000 FROM participants WHERE id LIKE 'LOAD-%'");
             // Striped positions (V047): stripes per load participant, default 1.
             int stripes=arg(args,6,1);
-            if(stripes>1)for(String id:ids)s.execute("SELECT ipn_set_position_stripes('"+id+"',"+stripes+")");
+            if(stripes>1)try(var set=c.prepareStatement("SELECT ipn_set_position_stripes(?,?)")){
+                for(String id:ids){set.setString(1,id);set.setInt(2,stripes);set.execute();}
+            }
         }
         var ledger=new JdbcClearingStore(runtime);
         BigDecimal total0=sum(owner);
