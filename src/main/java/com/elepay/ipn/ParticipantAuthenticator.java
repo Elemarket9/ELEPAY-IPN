@@ -22,6 +22,7 @@ import javax.sql.DataSource;
  */
 public final class ParticipantAuthenticator {
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
+    private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014","ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status","ipn.liquidity","ipn.finality","ipn.customer.alerts","ipn.customer.review","ipn.customer.review.status");
     private final DataSource source;
 
     public ParticipantAuthenticator(DataSource source) { this.source=Objects.requireNonNull(source); }
@@ -41,7 +42,7 @@ public final class ParticipantAuthenticator {
     // Package-private transport seam for integration tests with synthetic fingerprints.
     boolean authenticateTrustedFingerprint(String actor,String cert,HybridVerifier.Message message,
                                            byte[] pq,byte[] classical) throws SQLException {
-        if (message==null || actor==null || !actor.equals(message.participant()) ||
+        if (message==null || !ALLOWED_OPERATIONS.contains(message.operation()) || actor==null || !actor.equals(message.participant()) ||
                 cert==null || !FINGERPRINT.matcher(cert).matches() || pq==null || classical==null ||
                 pq.length!=3309 || classical.length<8 || classical.length>72) return false;
         byte[] pqCopy=pq.clone(), ecCopy=classical.clone();
@@ -68,7 +69,7 @@ public final class ParticipantAuthenticator {
 
     private static boolean verifyAndClaim(Connection c,String actor,String cert,HybridVerifier.Message msg,
                                           byte[] pq,byte[] classical) throws SQLException {
-        try(var p=c.prepareStatement("SELECT * FROM locked_ingress_credentials(?,?,?)")) {
+        try(var p=c.prepareStatement("SELECT * FROM gateway_credentials(?,?,?)")) {
             p.setString(1,actor); p.setString(2,msg.keyId()); p.setString(3,cert);
             try(var r=p.executeQuery()) {
                 if (!r.next()) return false;
@@ -81,23 +82,12 @@ public final class ParticipantAuthenticator {
                     var verifier=new HybridVerifier(Clock.fixed(r.getObject("checked_at",OffsetDateTime.class).toInstant(),ZoneOffset.UTC));
                     if (!verifier.verify(actor,keys,msg,pq,classical)) return false;
                     byte[] digest=MessageDigest.getInstance("SHA-256").digest(HybridVerifier.signingInput(msg));
-                    try(var insert=c.prepareStatement("""
-                        INSERT INTO authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at)
-                        VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
-                        """)) {
-                        insert.setString(1,actor); insert.setObject(2,msg.requestId()); insert.setString(3,msg.keyId());
-                        insert.setString(4,cert); insert.setString(5,msg.operation()); insert.setBytes(6,digest);
-                        insert.setObject(7,OffsetDateTime.ofInstant(msg.timestamp(),ZoneOffset.UTC));
-                        if (insert.executeUpdate()!=1) return false;
-                    }
-                    try(var inbox=c.prepareStatement("""
-                        INSERT INTO ingress_inbox(participant,request_id,body,pq_signature,ec_signature)
-                        VALUES (?,?,?,?,?)
-                        """)) {
-                        inbox.setString(1,actor); inbox.setObject(2,msg.requestId());
-                        inbox.setBytes(3,msg.body()); inbox.setBytes(4,pq); inbox.setBytes(5,classical);
-                        if(inbox.executeUpdate()!=1) throw new SQLException("inbox insert failed");
-                        return true;
+                    try(var claim=c.prepareStatement("SELECT gateway_claim(?,?,?,?,?,?,?,?,?,?,?)")){
+                        claim.setString(1,actor);claim.setObject(2,msg.requestId());claim.setString(3,msg.keyId());
+                        claim.setString(4,cert);claim.setString(5,msg.operation());claim.setBytes(6,digest);
+                        claim.setString(7,msg.timestamp().toString());claim.setObject(8,r.getObject("checked_at",OffsetDateTime.class));
+                        claim.setBytes(9,msg.body());claim.setBytes(10,pq);claim.setBytes(11,classical);
+                        try(var result=claim.executeQuery()){return result.next()&&result.getBoolean(1);}
                     }
                 } catch (GeneralSecurityException | IllegalArgumentException e) {
                     return false;

@@ -53,13 +53,19 @@ public final class IngressChecks {
         SSLContext server=context(dir,"server","server-trust");
         SSLContext clientA=context(dir,"a","client-trust"),clientB=context(dir,"b","client-trust");
         SSLContext foreign=context(dir,"foreign","client-trust"),anonymous=context(dir,null,"client-trust");
-        var auth=new ParticipantAuthenticator(runtime);
-        try(var gateA=new ParticipantIngress(server,"BANK-A",auth,0,1,1,100);
-            var gateB=new ParticipantIngress(server,"BANK-B",auth,0,1,1,100)){
+        var dbA=gatewayLogin("test_gateway_a","BANK-A");
+        var dbB=gatewayLogin("test_gateway_b","BANK-B");
+        isolationChecks(dbA,dbB);
+        nativeHttps(server,clientA,clientB,a,b,dbA,dbB);
+        try(var gateA=new ParticipantIngress(server,"BANK-A",new ParticipantAuthenticator(dbA),0,1,1,100);
+            var gateB=new ParticipantIngress(server,"BANK-B",new ParticipantAuthenticator(dbB),0,1,1,100)){
             Signed first=signed("BANK-A",a);
             check(send(clientA,gateA.port(),first)==1,"TLS admission");
             check(send(clientA,gateA.port(),first)==0,"replay");
             check(count(first.m().requestId())==1,"durable exact inbox");
+            Signed unsupported=command("BANK-A",a,"iso8583.reserve","synthetic");
+            check(send(clientA,gateA.port(),unsupported)==0,"retired protocol rejected at signed admission");
+            check(claimCount(unsupported.m().requestId())==0,"retired protocol never enters inbox");
             check(denied(clientB,gateA.port(),signed("BANK-B",b)),"wrong participant certificate");
             check(denied(foreign,gateA.port(),signed("BANK-A",a)),"untrusted certificate");
             check(denied(anonymous,gateA.port(),signed("BANK-A",a)),"missing certificate");
@@ -84,6 +90,228 @@ public final class IngressChecks {
             check(send(clientB,gateB.port(),broken)==1,"retry after atomic rollback");
             System.out.println("PASS: replay claim and inbox commit or roll back together");
         }
+    }
+    private PGSimpleDataSource gatewayLogin(String login,String actor)throws Exception{
+        // Disposable roles only; production credentials are supplied by the deployment secret manager.
+        if(!login.matches("test_gateway_[ab]"))throw new IllegalArgumentException("fixture");
+        execute("CREATE ROLE "+login+" LOGIN IN ROLE ipn_gateway NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 6 PASSWORD 'disposable-gateway-test-password'");
+        try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO gateway_principals VALUES(?::name,?)")){
+            p.setString(1,login);p.setString(2,actor);p.executeUpdate();
+        }
+        var db=new PGSimpleDataSource();db.setURL(owner.getURL());db.setUser(login);
+        db.setPassword("disposable-gateway-test-password");db.setConnectTimeout(5);db.setSocketTimeout(10);
+        return db;
+    }
+    private void isolationChecks(PGSimpleDataSource dbA,PGSimpleDataSource dbB)throws Exception{
+        GatewayIsolation.check(dbA,"BANK-A");GatewayIsolation.check(dbB,"BANK-B");
+        try{GatewayIsolation.check(dbA,"BANK-B");throw new AssertionError("foreign gateway boot");}
+        catch(IllegalStateException expected){/* fail closed */}
+        try{GatewayIsolation.check(runtime,"BANK-A");throw new AssertionError("core gateway boot");}
+        catch(IllegalStateException expected){/* fail closed */}
+        UUID id=UUID.randomUUID();
+        try(var c=dbA.getConnection();var st=c.createStatement()){
+            st.execute("SET ipn.participant='BANK-B'");
+            for(String query:List.of(
+                "SELECT * FROM journal","SELECT * FROM positions","SELECT * FROM participant_certificates",
+                "SELECT * FROM participant_signing_keys","SELECT * FROM ingress_inbox","SELECT * FROM gateway_principals",
+                "SELECT * FROM iso_processing_results","SELECT * FROM participant_event","SELECT * FROM native_cop_answers",
+                "UPDATE positions SET available=available","SET ROLE ipn_app","CREATE TABLE public.gateway_escape(id int)",
+                "SELECT * FROM native_locked_dispatch('BANK-A','"+id+"')",
+                "SELECT claim_native_dispatch('BANK-A')",
+                "SELECT * FROM gateway_status('BANK-B','"+id+"')",
+                "SELECT * FROM gateway_events('BANK-B',0)",
+                "SELECT * FROM gateway_delivery('BANK-B','"+id+"')",
+                "SELECT * FROM gateway_cop_status('BANK-B','"+id+"')",
+                "SELECT * FROM gateway_cop_pending('BANK-B')",
+                "SELECT * FROM gateway_liquidity('BANK-B')",
+                "SELECT gateway_directory('BANK-B','BANK-C')",
+                "SELECT * FROM gateway_credentials('BANK-B','tls-test','"+"0".repeat(64)+"')",
+                "SELECT gateway_claim('BANK-B','"+id+"','tls-test','"+"0".repeat(64)+"','pacs.008',decode('00','hex'),now()::text,now(),decode('00','hex'),decode('00','hex'),decode('00','hex'))")){
+                try{st.execute(query);throw new AssertionError("gateway privilege escape: "+query);}
+                catch(java.sql.SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+            }
+            try(var rows=st.executeQuery("SELECT gateway_bound_actor()")){rows.next();check("BANK-A".equals(rows.getString(1)),"database identity cannot be overridden");}
+            try(var rows=st.executeQuery("SELECT * FROM gateway_liquidity('BANK-A')")){check(rows.next(),"own balance readable");}
+        }
+        // Exhaust A's database login connection budget, then verify B still has capacity.
+        var occupied=new ArrayList<java.sql.Connection>();
+        try{
+            for(int i=0;i<6;i++)occupied.add(dbA.getConnection());
+            try(var excess=dbA.getConnection()){throw new AssertionError("connection limit exceeded: "+excess);}
+            catch(java.sql.SQLException denied){check("53300".equals(denied.getSQLState()),denied.toString());}
+            GatewayIsolation.check(dbB,"BANK-B");
+        }finally{for(var connection:occupied)connection.close();}
+        System.out.println("PASS: separate participant SQL identities, cross-bank denial, no ledger access, independent login connection budgets");
+    }
+    private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b,PGSimpleDataSource dbA,PGSimpleDataSource dbB)throws Exception{
+        Signing outbound=signing(),outboundB=signing();
+        registerResponse("BANK-A","test_gateway_a","switch-test",outbound);
+        registerResponse("BANK-B","test_gateway_b","switch-test",outboundB);
+        var responseSigner=new NativeResponseSigner(dbA,"BANK-A","switch-test",ResponseSigningBackend.software(outbound.pq().getPrivate(),outbound.ec().getPrivate()));
+        var responseSignerB=new NativeResponseSigner(dbB,"BANK-B","switch-test",ResponseSigningBackend.software(outboundB.pq().getPrivate(),outboundB.ec().getPrivate()));
+        for(String actor:List.of("BANK-A","BANK-B")){
+            try{registerResponse(actor,actor.equals("BANK-A")?"test_gateway_a":"test_gateway_b","reused",outbound);throw new AssertionError("reused outbound key");}
+            catch(java.sql.SQLException denied){check("23505".equals(denied.getSQLState()),denied.toString());}
+        }
+        try{registerResponse("BANK-A","test_gateway_a","ingress-reuse",a);throw new AssertionError("ingress key reused");}
+        catch(java.sql.SQLException denied){check("23505".equals(denied.getSQLState()),denied.toString());}
+        try{registerResponse("BANK-A","test_gateway_b","wrong-binding",signing());throw new AssertionError("foreign key binding");}
+        catch(java.sql.SQLException denied){check("23514".equals(denied.getSQLState()),denied.toString());}
+        try(var c=dbA.getConnection();var st=c.createStatement()){
+            try{st.execute("SELECT * FROM gateway_response_key('BANK-B','switch-test')");throw new AssertionError("foreign response registry");}
+            catch(java.sql.SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+        }
+        var failureBackend=new ResponseSigningBackend(){
+            public byte[] signPq(byte[] input)throws java.security.GeneralSecurityException{throw new java.security.GeneralSecurityException("test token offline");}
+            public byte[] signEc(byte[] input){throw new AssertionError("must not fall back");}
+        };
+        try{new NativeResponseSigner(dbA,"BANK-A","switch-test",failureBackend);throw new AssertionError("unavailable token accepted");}
+        catch(java.security.GeneralSecurityException expected){/* fail closed */}
+        try{new NativeResponseSigner(dbA,"BANK-A","switch-test",ResponseSigningBackend.software(outboundB.pq().getPrivate(),outboundB.ec().getPrivate()));throw new AssertionError("wrong private keys");}
+        catch(java.security.GeneralSecurityException expected){/* fail closed */}
+        try{responseSigner.sign(command("BANK-B",b,"ipn.liquidity","0").m(),200,new byte[]{1});throw new AssertionError("foreign response signer");}
+        catch(java.security.GeneralSecurityException expected){/* fail closed */}
+        try(var gateway=new NativeParticipantGateway(server,"BANK-A",new ParticipantAuthenticator(dbA),new NativeParticipantApi(dbA),responseSigner,0,2,8);
+            var gatewayB=new NativeParticipantGateway(server,"BANK-B",new ParticipantAuthenticator(dbB),new NativeParticipantApi(dbB),responseSignerB,0,2,8);
+            var client=java.net.http.HttpClient.newBuilder().sslContext(clientA).version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(java.time.Duration.ofSeconds(5)).build();
+            var wrong=java.net.http.HttpClient.newBuilder().sslContext(clientB).version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(java.time.Duration.ofSeconds(5)).build()){
+            Signed submit=signed("BANK-A",a);
+            var accepted=client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(accepted.statusCode()==202&&accepted.body().contains(submit.m().requestId().toString()),"HTTPS durable admission");
+            verifyReply(outbound,submit,accepted);
+            Signed retired=command("BANK-A",a,"iso8583.reserve","synthetic");
+            check(client.send(http(gateway.port(),"/v1/messages",retired),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"retired protocol rejected on HTTPS");
+            check(claimCount(retired.m().requestId())==0,"retired HTTPS request not admitted");
+            check(client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS replay denied");
+            Signed foreign=signed("BANK-B",b);
+            check(wrong.send(http(gateway.port(),"/v1/messages",foreign),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS wrong participant");
+            var m=new HybridVerifier.Message("BANK-A","tls-test","ipn.directory",UUID.randomUUID(),Instant.now(),"BANK-B".getBytes(StandardCharsets.US_ASCII));
+            var read=new Signed(m,sign("ML-DSA-65",a.pq(),m),sign("SHA256withECDSA",a.ec(),m));
+            check(client.send(http(gateway.port(),"/v1/messages",read),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"path operation binding");
+            var directory=client.send(http(gateway.port(),"/v1/participants/resolve",read),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(directory.statusCode()==200&&directory.body().contains("\"available\":true"),"signed HTTPS directory");
+            verifyReply(outbound,read,directory);
+            var lookup=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567890");
+            var requested=client.send(http(gateway.port(),"/v1/cop/request",lookup),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(requested.statusCode()==202&&requested.body().contains("QUEUED"),"queued payee lookup");
+            var cop=new VerifiedCopDispatch(runtime);
+            check(cop.runOnce("BANK-A"),"independent lookup verification");
+            verifyReply(outbound,lookup,requested);
+            var pending=command("BANK-B",b,"ipn.cop.pending","0");
+            var inbox=wrong.send(http(gatewayB.port(),"/v1/cop/pending",pending),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(inbox.statusCode()==200&&inbox.body().contains("1234567890"),"receiver lookup queue");
+            verifyReply(outboundB,pending,inbox);
+            UUID lookupId;
+            try(var c=owner.getConnection();var p=c.prepareStatement("SELECT lookup_id FROM native_cop_queries WHERE requester='BANK-A' AND request_id=?")){
+                p.setObject(1,lookup.m().requestId());try(var result=p.executeQuery()){result.next();lookupId=result.getObject(1,UUID.class);}
+            }
+            var wrongAnswer=command("BANK-A",a,"ipn.cop.answer",lookupId+"|NOT_FOUND|-");
+            check(client.send(http(gateway.port(),"/v1/cop/answer",wrongAnswer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"foreign answer queued");
+            check(cop.runOnce("BANK-A"),"foreign answer processed");
+            check(copOutcome("BANK-A",wrongAnswer.m().requestId()).equals("DENIED"),"foreign lookup answer denied");
+            var answer=command("BANK-B",b,"ipn.cop.answer",lookupId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Synthetic Customer".getBytes(StandardCharsets.UTF_8)));
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",answer),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"payee answer queued");
+            check(cop.runOnce("BANK-B"),"independent answer verification");
+            check(copOutcome("BANK-B",answer.m().requestId()).equals("ACCEPTED"),"payee answered by owning participant");
+            var checkStatus=command("BANK-A",a,"ipn.cop.status",lookup.m().requestId().toString());
+            var status=client.send(http(gateway.port(),"/v1/cop/status",checkStatus),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(status.statusCode()==200&&status.body().contains("Synthetic Customer"),"requester receives payee name");
+            verifyReply(outbound,checkStatus,status);
+            var foreignRead=command("BANK-B",b,"ipn.cop.status",lookup.m().requestId().toString());
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/status",foreignRead),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==404,"name not visible to foreign requester");
+            var conflict=command("BANK-B",b,"ipn.cop.answer",lookupId+"|NOT_FOUND|-");
+            check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",conflict),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"conflicting answer queued");
+            check(cop.runOnce("BANK-B"),"conflicting answer processed");
+            check(copOutcome("BANK-B",conflict.m().requestId()).equals("DENIED"),"immutable answer");
+            // Simulate a compromised gateway SQL login submitting forged signature evidence.
+            UUID forged=UUID.randomUUID();String cert;
+            try(var c=owner.getConnection();var st=c.createStatement();var rows=st.executeQuery("SELECT fingerprint FROM participant_certificates WHERE participant='BANK-A' AND revoked_at IS NULL ORDER BY valid_from DESC LIMIT 1")){
+                rows.next();cert=rows.getString(1);
+            }
+            try(var c=dbA.getConnection();var p=c.prepareStatement("SELECT gateway_claim('BANK-A',?,'tls-test',?,'ipn.cop.request',decode(repeat('00',32),'hex'),clock_timestamp()::text,clock_timestamp(),convert_to('BANK-B|1234567899','UTF8'),decode(repeat('00',3309),'hex'),decode(repeat('00',8),'hex'))")){
+                p.setObject(1,forged);p.setString(2,cert);try(var rows=p.executeQuery()){rows.next();check(rows.getBoolean(1),"forged gateway evidence queued");}
+            }
+            check(cop.runOnce("BANK-A"),"forged lookup independently inspected");
+            check(copOutcome("BANK-A",forged).equals("DENIED"),"forged lookup denied");
+            try(var c=owner.getConnection();var p=c.prepareStatement("SELECT count(*) FROM native_cop_queries WHERE request_id=?")){
+                p.setObject(1,forged);try(var rows=p.executeQuery()){rows.next();check(rows.getInt(1)==0,"forged lookup no side effect");}
+            }
+            execute("INSERT INTO native_request_limits VALUES('BANK-A',200,1)");
+            try{
+                var denied=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567891");
+                // Seed the current minute so the test is deterministic across minute rollover.
+                execute("INSERT INTO native_request_budget VALUES('BANK-A','COP',floor(extract(epoch FROM clock_timestamp())/60)::bigint,1),('BANK-A','COP',floor(extract(epoch FROM clock_timestamp())/60)::bigint+1,1) ON CONFLICT DO NOTHING");
+                check(client.send(http(gateway.port(),"/v1/cop/request",denied),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==429,"database payee rate limit");
+                check(claimCount(denied.m().requestId())==0,"quota denial rolls back replay claim");
+            }finally{execute("DELETE FROM native_request_limits WHERE participant='BANK-A'");}
+            var liq=command("BANK-A",a,"ipn.liquidity","0");
+            var balances=client.send(http(gateway.port(),"/v1/liquidity",liq),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(balances.statusCode()==200&&balances.body().contains("reserved"),"own liquidity view");
+            verifyReply(outbound,liq,balances);
+            // Scheduled overlapping rotation; fresh keys are never shared between gateways.
+            Signing next=signing();registerResponse("BANK-A","test_gateway_a","switch-next",next);
+            var rotated=new NativeResponseSigner(dbA,"BANK-A","switch-next",ResponseSigningBackend.software(next.pq().getPrivate(),next.ec().getPrivate()));
+            var proof=rotated.sign(liq.m(),200,new byte[]{1});
+            check("switch-next".equals(proof.keyId()),"new configured key");
+            check(NativeResponseSigner.verifyBound("BANK-A","switch-next",next.pq().getPublic(),next.ec().getPublic(),
+                Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now(),liq.m(),200,new byte[]{1},proof),"bound rotated key");
+            check(!NativeResponseSigner.verifyBound("BANK-A","switch-next",next.pq().getPublic(),next.ec().getPublic(),
+                Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now().plusSeconds(31),liq.m(),200,new byte[]{1},proof),"stale response rejected");
+            execute("UPDATE gateway_response_keys SET revoked_at=clock_timestamp() WHERE participant='BANK-A' AND key_id='switch-test'");
+            var after=command("BANK-A",a,"ipn.liquidity","0");
+            var refused=client.send(http(gateway.port(),"/v1/liquidity",after),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(refused.statusCode()==503&&refused.headers().firstValue("X-IPN-Response-PQ").isEmpty(),"revoked key fails closed");
+            var stillHealthy=command("BANK-B",b,"ipn.liquidity","0");
+            var healthy=wrong.send(http(gatewayB.port(),"/v1/liquidity",stillHealthy),java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(healthy.statusCode()==200,"other participant signing unaffected");
+            verifyReply(outboundB,stillHealthy,healthy);
+        }
+        System.out.println("PASS: native HTTPS mTLS, signed admission, replay, path binding and directory");
+    }
+    private static Signed command(String actor,Signing keys,String operation,String body)throws Exception{
+        var m=new HybridVerifier.Message(actor,"tls-test",operation,UUID.randomUUID(),Instant.now(),body.getBytes(StandardCharsets.US_ASCII));
+        return new Signed(m,sign("ML-DSA-65",keys.pq(),m),sign("SHA256withECDSA",keys.ec(),m));
+    }
+    private String copOutcome(String actor,UUID id)throws Exception{
+        try(var c=owner.getConnection();var p=c.prepareStatement("SELECT outcome FROM verified_cop_receipts WHERE participant=? AND request_id=?")){
+            p.setString(1,actor);p.setObject(2,id);try(var r=p.executeQuery()){r.next();return r.getString(1);}
+        }
+    }
+    private void registerResponse(String actor,String login,String id,Signing signing)throws Exception{
+        try(var c=owner.getConnection();var p=c.prepareStatement("""
+            INSERT INTO gateway_response_keys(participant,login,key_id,ml_dsa,ecdsa,valid_from,valid_until)
+            VALUES(?,?::name,?,?,?,now()-interval '1 hour',now()+interval '1 hour')
+            """)){
+            p.setString(1,actor);p.setString(2,login);p.setString(3,id);p.setBytes(4,signing.pq().getPublic().getEncoded());
+            p.setBytes(5,signing.ec().getPublic().getEncoded());p.executeUpdate();
+        }
+    }
+    private static void verifyReply(Signing keys,Signed request,java.net.http.HttpResponse<String> reply)throws Exception{
+        var headers=reply.headers();var b64=java.util.Base64.getDecoder();
+        var proof=new NativeResponseSigner.Proof(headers.firstValue("X-IPN-Response-Key").orElseThrow(),
+            Instant.parse(headers.firstValue("X-IPN-Response-Time").orElseThrow()),
+            b64.decode(headers.firstValue("X-IPN-Response-PQ").orElseThrow()),
+            b64.decode(headers.firstValue("X-IPN-Response-EC").orElseThrow()));
+        var m=request.m();
+        byte[] input=NativeResponseSigner.input(m.participant(),m.requestId(),m.operation(),reply.statusCode(),proof.keyId(),proof.time(),reply.body().getBytes(StandardCharsets.UTF_8));
+        check(NativeResponseSigner.verify(keys.pq().getPublic(),keys.ec().getPublic(),input,proof),"dual signed reply");
+        check(NativeResponseSigner.verifyBound(m.participant(),proof.keyId(),keys.pq().getPublic(),keys.ec().getPublic(),
+            Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now(),m,reply.statusCode(),reply.body().getBytes(StandardCharsets.UTF_8),proof),"trusted bound reply");
+        check(!NativeResponseSigner.verifyBound("BANK-C",proof.keyId(),keys.pq().getPublic(),keys.ec().getPublic(),
+            Instant.now().minusSeconds(60),Instant.now().plusSeconds(60),false,Instant.now(),m,reply.statusCode(),reply.body().getBytes(StandardCharsets.UTF_8),proof),"foreign response rejected");
+        input[input.length-1]^=1;
+        check(!NativeResponseSigner.verify(keys.pq().getPublic(),keys.ec().getPublic(),input,proof),"tampered reply rejected");
+    }
+    private static java.net.http.HttpRequest http(int port,String path,Signed s){
+        var m=s.m();var b64=java.util.Base64.getEncoder();
+        return java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://localhost:"+port+path))
+            .timeout(java.time.Duration.ofSeconds(8)).header("X-IPN-Operation",m.operation())
+            .header("X-IPN-Key",m.keyId()).header("X-IPN-Request",m.requestId().toString())
+            .header("X-IPN-Time",m.timestamp().toString()).header("X-IPN-PQ",b64.encodeToString(s.pq()))
+            .header("X-IPN-EC",b64.encodeToString(s.ec()))
+            .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(m.body())).build();
     }
     private static void generate(Path dir,String alias,String san,String eku)throws Exception{
         keytool("-genkeypair","-alias",alias,"-keyalg","EC","-groupname","secp256r1",

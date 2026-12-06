@@ -49,7 +49,8 @@ public final class IsoProfile {
         String messageId(); UUID uetr();
     }
     public record Credit(String messageId,UUID uetr,String sender,String receiver,String endToEnd,
-                         String transactionId,BigDecimal amount,String partyDigest) implements Message {}
+                         String transactionId,BigDecimal amount,String partyDigest,String debtorAccount,String creditorAccount,
+                         CustomerPaymentControl.Context customerContext) implements Message {}
     public record Original(String version,String messageId,String endToEnd,String transactionId,UUID uetr) {}
     public record PaymentReturn(String messageId,UUID uetr,Original original,String returnId,String receiver,
                                 BigDecimal originalAmount,BigDecimal amount,String reason) implements Message {}
@@ -267,7 +268,7 @@ public final class IsoProfile {
     }
 
     private static Credit credit(Element payload,Element group,String msg,String actor,String target,Instant created){
-        allowed(payload,"GrpHdr","CdtTrfTxInf");
+        allowed(payload,"GrpHdr","CdtTrfTxInf","SplmtryData");
         allowed(group,"MsgId","CreDtTm","NbOfTxs","CtrlSum","TtlIntrBkSttlmAmt","IntrBkSttlmDt","SttlmInf","InstgAgt","InstdAgt");
         if(!"1".equals(text(group,"NbOfTxs"))||actor.equals(target)||SWITCH.equals(target))throw invalid();
         Element settlement=one(group,"SttlmInf");
@@ -295,9 +296,18 @@ public final class IsoProfile {
         }
         Element ids=one(tx,"PmtId");
         allowed(ids,"InstrId","EndToEndId","TxId","UETR");
-        return new Credit(msg,uuid(text(ids,"UETR")),actor,target,id(text(ids,"EndToEndId")),id(text(ids,"TxId")),amount,optionalPartyDigest(tx,tx));
+        return new Credit(msg,uuid(text(ids,"UETR")),actor,target,id(text(ids,"EndToEndId")),id(text(ids,"TxId")),amount,optionalPartyDigest(tx,tx),accountKey(tx,"DbtrAcct"),accountKey(tx,"CdtrAcct"),CustomerPaymentControl.parse(one(payload,"SplmtryData"),created));
     }
 
+    private static String accountKey(Element tx,String name){
+        Element account=one(tx,name);allowed(account,"Id");Element ident=one(account,"Id");
+        if(has(ident,"IBAN")){
+            allowed(ident,"IBAN");String iban=text(ident,"IBAN");
+            if(!iban.matches("[A-Z0-9]{15,34}"))throw invalid();
+            return "IBAN:"+iban;
+        }
+        return "LOCAL:"+simpleAccount(tx,name);
+    }
     private static PaymentReturn paymentReturn(Element payload,Element group,String msg,String actor,String target,Instant created){
         allowed(payload,"GrpHdr","TxInf");
         allowed(group,"MsgId","CreDtTm","NbOfTxs","CtrlSum","GrpRtr","TtlRtrdIntrBkSttlmAmt","IntrBkSttlmDt","SttlmInf","InstgAgt","InstdAgt");
@@ -375,8 +385,8 @@ public final class IsoProfile {
         if(!"GHS".equals(e.getAttribute("Ccy")))throw new ClearingException("iso_currency");
         BigDecimal amount=Money.parse(e.getTextContent());
         // GHS ISO 4217 minor unit is two; internal ledger retains four decimal places.
-        try{WireValues.minorUnits(amount,2,18);}
-        catch(ClearingException precision){throw new ClearingException("iso_currency_precision");}
+        try{amount.movePointRight(2).toBigIntegerExact();}
+        catch(ArithmeticException precision){throw new ClearingException("iso_currency_precision");}
         return amount;
     }
     private static UUID uuid(String value){

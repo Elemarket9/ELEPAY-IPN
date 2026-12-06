@@ -1,0 +1,75 @@
+package com.elepay.ipn;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+
+/** Signed scheme supplement, not a direct NIA connection or a verified NIA response. */
+final class CustomerPaymentControl {
+    private static final String NS="urn:elepay:ipn:customer-security:v1";
+    private CustomerPaymentControl(){}
+    record Context(String channel,Instant payeeAdded,String document,UUID verificationRef,Instant verifiedAt){}
+    static Context parse(Element supplement,Instant created){
+        Element envelope=only(supplement,"Envlp",supplement.getNamespaceURI());
+        Element security=only(envelope,"CustomerSecurity",NS);
+        Map<String,String> fields=new HashMap<>();
+        for(Node n=security.getFirstChild();n!=null;n=n.getNextSibling()){
+            if(n instanceof Element e){
+                if(!NS.equals(e.getNamespaceURI())||e.hasAttributes()||!Set.of("Channel","PayeeAddedAt","VerificationMethod","DocumentType","VerificationRef","VerifiedAt").contains(e.getLocalName()))
+                    throw invalid();
+                for(Node inner=e.getFirstChild();inner!=null;inner=inner.getNextSibling())if(inner instanceof Element)throw invalid();
+                if(fields.putIfAbsent(e.getLocalName(),e.getTextContent())!=null)throw invalid();
+            }else if(n.getNodeType()==Node.TEXT_NODE&&!n.getTextContent().isBlank())throw invalid();
+        }
+        try{
+            String channel=fields.get("Channel"),added=fields.get("PayeeAddedAt");
+            if(channel==null||added==null||!Set.of("DIGITAL","BRANCH").contains(channel))throw invalid();
+            Instant payee="UNKNOWN".equals(added)?null:Instant.parse(added);
+            if(payee!=null&&payee.isAfter(created))throw invalid();
+            if("DIGITAL".equals(channel)){
+                if(fields.size()!=2)throw invalid();
+                return new Context(channel,payee,null,null,null);
+            }
+            if(fields.size()!=6||!"NIA_IVSP_BIOMETRIC".equals(fields.get("VerificationMethod")))throw invalid();
+            String document=fields.get("DocumentType");
+            if(document==null||!Set.of("GHANA_CARD","NON_CITIZEN_CARD","REFUGEE_ID_CARD").contains(document))throw invalid();
+            UUID ref=UUID.fromString(fields.get("VerificationRef"));
+            if(!ref.toString().equals(fields.get("VerificationRef")))throw invalid();
+            Instant verified=Instant.parse(fields.get("VerifiedAt"));
+            if(verified.isAfter(created)||Duration.between(verified,created).compareTo(Duration.ofMinutes(5))>0)throw invalid();
+            return new Context(channel,payee,document,ref,verified);
+        }catch(java.time.DateTimeException|IllegalArgumentException|NullPointerException e){throw invalid();}
+    }
+    private static Element only(Element p,String name,String ns){
+        Element result=null;
+        for(Node n=p.getFirstChild();n!=null;n=n.getNextSibling()){
+            if(n instanceof Element e){
+                if(result!=null||!name.equals(e.getLocalName())||!ns.equals(e.getNamespaceURI()))throw invalid();result=e;
+            }else if(n.getNodeType()==Node.TEXT_NODE&&!n.getTextContent().isBlank())throw invalid();
+        }
+        if(result==null)throw invalid();return result;
+    }
+    static void observe(Connection c,IsoProfile.Credit payment)throws SQLException{
+        var x=payment.customerContext();
+        try(var p=c.prepareStatement("SELECT customer_observe(?,?,?,?,?,?,?,?,?,?)")){
+            p.setString(1,payment.sender());p.setString(2,payment.receiver());p.setObject(3,payment.uetr());
+            p.setBigDecimal(4,payment.amount());p.setString(5,payment.debtorAccount());p.setString(6,payment.creditorAccount());
+            p.setString(7,x.channel());p.setObject(8,x.payeeAdded()==null?null:OffsetDateTime.ofInstant(x.payeeAdded(),ZoneOffset.UTC));
+            p.setObject(9,x.verificationRef());p.setObject(10,x.verifiedAt()==null?null:OffsetDateTime.ofInstant(x.verifiedAt(),ZoneOffset.UTC));
+            try{p.execute();}catch(SQLException e){
+                if("P3101".equals(e.getSQLState()))throw new ClearingException("branch_identity_verification_required");
+                throw e;
+            }
+        }
+    }
+    private static ClearingException invalid(){return new ClearingException("customer_security_invalid");}
+}

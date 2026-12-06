@@ -5,7 +5,7 @@ CREATE TABLE governance_controls (
 INSERT INTO governance_controls VALUES ('*',false,0);
 CREATE TABLE governance_proposals (
  id uuid PRIMARY KEY, maker text NOT NULL,
- action text NOT NULL CHECK(action IN ('RESUME','MAC_PROVISION','MAC_REVOKE')),
+ action text NOT NULL CHECK(action='RESUME'),
  target text NOT NULL, key_id text, handle text,
  valid_from timestamptz, valid_until timestamptz, expected_revision bigint,
  reason text NOT NULL CHECK(length(reason) BETWEEN 1 AND 500),
@@ -95,13 +95,6 @@ BEGIN
    PERFORM pg_advisory_xact_lock_shared(140014,1);
    SELECT revision INTO rev FROM public.governance_controls WHERE scope=target_scope AND paused;
    IF NOT FOUND THEN RAISE EXCEPTION 'scope not suspended' USING ERRCODE='P1403'; END IF;
- ELSIF op IN ('MAC_PROVISION','MAC_REVOKE') THEN
-   IF NOT EXISTS(SELECT 1 FROM public.participants WHERE id=target_scope)
-   OR kid IS NULL OR kid !~ '^[A-Za-z0-9_-]{1,64}$' OR kh IS NULL OR kh !~ '^[A-Za-z0-9_.:-]{1,128}$'
-   THEN RAISE EXCEPTION 'invalid key reference' USING ERRCODE='22023'; END IF;
-   IF (op='MAC_PROVISION' AND (starts IS NULL OR ends IS NULL OR starts>=ends OR ends<=clock_timestamp()))
-   OR (op='MAC_REVOKE' AND (starts IS NOT NULL OR ends IS NOT NULL))
-   THEN RAISE EXCEPTION 'invalid key validity' USING ERRCODE='22023'; END IF;
  ELSE RAISE EXCEPTION 'unsupported action' USING ERRCODE='22023'; END IF;
  stamp=clock_timestamp();
  fingerprint=encode(sha256(convert_to(jsonb_build_array('IPN-GOV-V1',pid,session_user::text,op,target_scope,kid,kh,
@@ -130,14 +123,6 @@ BEGIN
    UPDATE public.governance_controls SET paused=false,revision=revision+1
    WHERE scope=p.target AND paused AND revision=p.expected_revision;
    IF NOT FOUND THEN RAISE EXCEPTION 'pause revision changed' USING ERRCODE='P1403'; END IF;
- ELSIF p.action='MAC_PROVISION' THEN
-   IF p.valid_until<=clock_timestamp() THEN RAISE EXCEPTION 'key expired' USING ERRCODE='P1403'; END IF;
-   INSERT INTO public.iso8583_mac_keys(participant,key_id,handle,valid_from,valid_until)
-   VALUES(p.target,p.key_id,p.handle,p.valid_from,p.valid_until);
- ELSIF p.action='MAC_REVOKE' THEN
-   UPDATE public.iso8583_mac_keys SET revoked_at=clock_timestamp()
-   WHERE participant=p.target AND key_id=p.key_id AND handle=p.handle AND revoked_at IS NULL;
-   IF NOT FOUND THEN RAISE EXCEPTION 'key reference changed or revoked' USING ERRCODE='P1403'; END IF;
  END IF;
  IF p.expires_at<=clock_timestamp() THEN RAISE EXCEPTION 'expired approval' USING ERRCODE='P1403'; END IF;
  INSERT INTO public.governance_approvals(proposal,checker,digest) VALUES(pid,session_user,p.digest);

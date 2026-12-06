@@ -39,7 +39,7 @@ public final class Main {
         return db;
     }
 
-    private static void checkIsolation(PGSimpleDataSource db) throws SQLException {
+    static void checkIsolation(PGSimpleDataSource db) throws SQLException {
         try (var c=db.getConnection(); var statement=c.createStatement();
              var r=statement.executeQuery("""
                 SELECT current_database() ~ '^elepay_ipn_[a-z0-9_]+$'

@@ -23,11 +23,6 @@ public final class IsoChecks {
     private final IsoClearingProcessor processor;
     private final ParticipantAuthenticator auth=new ParticipantAuthenticator(runtime);
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
-    private final java.util.Map<String,javax.crypto.SecretKey> macKeys=new java.util.HashMap<>();
-    private final ParticipantMac mac=new ParticipantMac((handle,input,tag)->{
-        if(!macKeys.containsKey(handle))throw new java.security.GeneralSecurityException("test token missing");
-        return java.security.MessageDigest.isEqual(testMac(handle,input),tag);
-    });
     private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
     private record Payment(UUID id,String msg,String end,String tx,Instant at){}
     private IsoChecks()throws Exception{profile=new IsoProfile();processor=new IsoClearingProcessor(runtime,profile);}
@@ -35,10 +30,12 @@ public final class IsoChecks {
 
     private void run()throws Exception{
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));
+        ordinaryCustomerFixtures();
         allSchemasRejectMalformed();
+        nativeNetwork(a,b);
+        nativeRisk(a,b);
         bahChecks(a,b);
         rtpChecks(a,b,c);
-        iso8583Routing(a,b,c);
         Payment p=payment();
         String xml=credit(p,"10.25");
         check(profile.parse("pacs.008",A,p.at(),bytes(xml)) instanceof IsoProfile.Credit,"schema and business validation");
@@ -61,6 +58,11 @@ public final class IsoChecks {
         expect(processor.process(A,req),"PDNG");
         expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
         check(ledger.inquiry(A,p.id()).state()==JdbcClearingStore.State.AWAITING,"reserved");
+        try(var identityDb=runtime.getConnection()){
+            check(p.id().equals(TransactionIdentity.resolve(identityDb,A,TransactionIdentity.Key.uetr(p.id()))),"native UETR identity");
+            check(p.id().equals(TransactionIdentity.resolve(identityDb,B,TransactionIdentity.Key.messageId(A,p.msg()))),"receiver identity correlation");
+            check(TransactionIdentity.resolve(identityDb,C,TransactionIdentity.Key.uetr(p.id()))==null,"foreign identity hidden");
+        }
         error(processor.process(A,admit(a,"pacs.008",p.at(),xml.replace("10.25","11.25"))),"iso_message_id_conflict");
         Payment duplicate=new Payment(p.id(),shortId(),p.end(),shortId(),p.at());
         error(processor.process(A,admit(a,"pacs.008",p.at(),credit(duplicate,"10.25"))),"iso_uetr_conflict");
@@ -91,16 +93,10 @@ public final class IsoChecks {
         expect(processor.process(A,admit(a,"pacs.008",p.at(),xml)),"PDNG");
         expect(processor.process(A,admit(a,"pacs.028",p.at(),inquiry(p,A))),"ACSC");
         check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"original receipt replay after settlement");
-        Instant bridgeAt=Instant.now();
-        var bridgeRouter=new Iso8583Router(runtime,mac);
-        byte[] collision=wire8583("0200",p.id(),B,"000000001025","CROSS0000001","TERMA001",null,bridgeAt,Iso8583Codec.Bitmap.BINARY);
-        UUID cross=admitMac(a,Iso8583Router.RESERVE,bridgeAt,collision,"v2","test-a-2",false);
-        check("iso8583_duplicate_conflict".equals(bridgeRouter.process(A,cross).error()),"8583 cannot adopt a 20022 UUID");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"cross-protocol conflict no double post");
         Payment insufficient=payment();
         error(processor.process(A,admit(a,"pacs.008",insufficient.at(),credit(insufficient,"2000.00"))),"insufficient_prefund");
         check(count("SELECT count(*) FROM transfers WHERE id=?",insufficient.id())==0,"actual insufficient prefund rolls back");
-        System.out.println("PASS: post-finality original receipt replay, cross-protocol UUID exclusion and real insufficient prefund");
+        System.out.println("PASS: post-finality original receipt replay, real insufficient prefund");
         byte[] finalReport=reports.report(B,decision);
         check(new String(finalReport,StandardCharsets.UTF_8).contains("<TxSts>ACSC</TxSts>"),"final report");
         check(java.util.Arrays.equals(finalReport,reports.report(B,decision)),"stable report");
@@ -140,8 +136,234 @@ public final class IsoChecks {
         error(processor.process(B,admit(b,"camt.029",p.at(),resolutionXml(p,finalCase.cancellationId(),"10.25",B,A,"RJCR"))),"recall_already_resolved");
         try{reports.report(B,resolved);throw new AssertionError("resolution rendered as payment status");}catch(ClearingException e){check("iso_report_not_available".equals(e.code()),e.code());}
         accountReports();
+        execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");
+        customerControls(a,b);
+        customerReviewGate(a,b);
+        defaultFloodHold(a,b);
+        ordinaryCustomerFixtures();
+        queuedSecurity(a,b);
         check(ledger.reconcile(),"independent ledger reconciliation");
         System.out.println("PASS: rejected payment, receipt failure rollback and independent reconciliation");
+    }
+    private void ordinaryCustomerFixtures()throws Exception{
+        // Ordinary protocol fixtures deliberately reuse the same synthetic account.
+        execute("INSERT INTO customer_risk_policy(participant,large_amount,new_payee_amount,flood_count,flood_amount) VALUES('BANK-A',1000000,1000000,1000,1000000),('BANK-B',1000000,1000000,1000,1000000)");
+    }
+    private String approvedBody(Payment payment)throws Exception{
+        try(var c=admin.getConnection();var p=c.prepareStatement("SELECT payload_hash FROM transfers WHERE id=?")){
+            p.setObject(1,payment.id());try(var r=p.executeQuery()){r.next();return payment.id()+"|APPROVE|"+UUID.randomUUID()+"|REGISTERED_CONTACT_CALLBACK|"+Instant.now()+"|"+r.getString(1);}
+        }
+    }
+    private void customerControls(Keys a,Keys b)throws Exception{
+        execute("INSERT INTO customer_risk_policy VALUES('BANK-A',20,10,24,5,60,10000),('BANK-B',5000,1000,24,2,600,25)");
+        try{
+            var p=payment();
+            String digital=credit(p,"25.00").replace("TEST2","REVIEW-NEW");
+            expect(processor.process(A,admit(a,"pacs.008",p.at(),digital)),"PDNG");
+            check(count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND recipient='BANK-A' AND reason IN ('LARGE_PAYMENT','NEW_PAYEE_LARGE_PAYMENT')",p.id())==2,"large new payee alerts");
+            expect(processor.process(A,admit(a,"pacs.008",p.at(),digital)),"PDNG");
+            check(count("SELECT count(*) FROM customer_payment_observations WHERE transfer=?",p.id())==1,"idempotent observation");
+            expect(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"RJCT");
+            var repeated=payment();
+            String repeat=credit(repeated,"1.00").replace("TEST2","REVIEW-NEW").replace("TEST1","OTHER-PAYER");
+            expect(processor.process(A,admit(a,"pacs.008",repeated.at(),repeat)),"PDNG");
+            check(count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND reason='PAYEE_FLOOD_COUNT'",repeated.id())==2,"same payee across different payer accounts");
+            expect(processor.process(B,admit(b,"pacs.002",repeated.at(),status(repeated,B,"RJCT","AC01"))),"RJCT");
+            var api=new NativeParticipantApi(runtime);
+            check(nativeRead(api,A,"ipn.customer.alerts","0").json().contains("NEW_PAYEE_LARGE_PAYMENT"),"sender alert feed");
+            check(!nativeRead(api,C,"ipn.customer.alerts","0").json().contains(p.id().toString()),"unrelated bank no alert");
+            var invalid=payment();
+            String noProof=credit(invalid,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",null,null));
+            error(processor.process(A,admit(a,"pacs.008",invalid.at(),noProof)),"customer_security_invalid");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",invalid.id())==0,"missing branch identity no reservation");
+            var stale=payment();UUID staleRef=UUID.randomUUID();
+            String staleXml=credit(stale,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",staleRef,stale.at().minusSeconds(301)));
+            error(processor.process(A,admit(a,"pacs.008",stale.at(),staleXml)),"customer_security_invalid");
+            var branch=payment();UUID proof=UUID.randomUUID();
+            String branchXml=credit(branch,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",proof,branch.at()));
+            expect(processor.process(A,admit(a,"pacs.008",branch.at(),branchXml)),"PDNG");
+            check(count("SELECT count(*) FROM customer_payment_observations WHERE transfer=? AND channel='BRANCH' AND verification_ref IS NOT NULL",branch.id())==1,"branch evidence bound");
+            expect(processor.process(B,admit(b,"pacs.002",branch.at(),status(branch,B,"RJCT","AC01"))),"RJCT");
+            var reused=payment();
+            String reusedXml=credit(reused,"1.00").replace(customerContext("DIGITAL","UNKNOWN",null,null),customerContext("BRANCH","UNKNOWN",proof,reused.at()));
+            error(processor.process(A,admit(a,"pacs.008",reused.at(),reusedXml)),"branch_identity_verification_required");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",reused.id())==0,"verification replay no reserve");
+            check(ledger.reconcile(),"customer controls zero drift");
+        }finally{execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");}
+        System.out.println("PASS: large and new payee alerts, account-level flood, idempotency, mandatory fresh branch attestation, replay rejection, scoped alerts and zero drift");
+    }
+    private void customerReviewGate(Keys a,Keys b)throws Exception{
+        var ec=KeyPairGenerator.getInstance("EC");ec.initialize(new ECGenParameterSpec("secp256r1"));
+        var review=new Keys(A,a.cert(),KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),ec.generateKeyPair());
+        try(var c=admin.getConnection();var p=c.prepareStatement("""
+            INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until)
+            VALUES('BANK-A','review-test',?,?,now()-interval '1 hour',now()+interval '1 hour')
+            """)){
+            p.setBytes(1,review.pq().getPublic().getEncoded());p.setBytes(2,review.ec().getPublic().getEncoded());p.executeUpdate();
+        }
+        var receivingReview=new Keys(B,b.cert(),KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),ec.generateKeyPair());
+        try(var c=admin.getConnection();var p=c.prepareStatement("""
+            INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until)
+            VALUES('BANK-B','review-test',?,?,now()-interval '1 hour',now()+interval '1 hour')
+            """)){
+            p.setBytes(1,receivingReview.pq().getPublic().getEncoded());p.setBytes(2,receivingReview.ec().getPublic().getEncoded());p.executeUpdate();
+        }
+        execute("INSERT INTO customer_review_authorities VALUES('BANK-A','review-test'),('BANK-B','review-test')");
+        execute("INSERT INTO customer_risk_policy VALUES('BANK-B',5000,1000,24,5,60,20,true)");
+        execute("INSERT INTO customer_risk_policy VALUES('BANK-A',20,10,24,5,60,10000,true)");
+        try{
+            var payment=payment();String xml=credit(payment,"25.00").replace("TEST2","HOLD-REVIEW");
+            expect(processor.process(A,admit(a,"pacs.008",payment.at(),xml)),"PDNG");
+            check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-A'",payment.id())==1,"one sender mandatory review");
+            check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-B'",payment.id())==0,"receiver has no review authority");
+            check(nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.alerts","0").json().contains("ADVISORY"),"receiver alert advisory");
+            UUID acceptance=admit(b,"pacs.002",payment.at(),status(payment,B,"ACSP",null));
+            try{processor.process(B,acceptance);throw new AssertionError("settled before review");}
+            catch(SQLException denied){check("P3102".equals(denied.getSQLState()),denied.toString());}
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",payment.id())==0,"no premature journal");
+            check(ledger.inquiry(A,payment.id()).state()==JdbcClearingStore.State.AWAITING,"reservation retained");
+            String body=approvedBody(payment);
+            try{reviewAdmit(a,"iso-test","ipn.customer.review",body);throw new AssertionError("payment key approved review");}
+            catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+            try{reviewAdmit(review,"review-test","ipn.liquidity","0");throw new AssertionError("review key used as normal key");}
+            catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+            var worker=new CustomerReviewDispatch(runtime);
+            UUID foreign=reviewAdmit(receivingReview,"review-test","ipn.customer.review",body);
+            check(worker.runOnce(B),"recipient review attempt inspected");
+            check(nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.review.status",foreign.toString()).json().contains("DENIED"),"receiving bank cannot approve");
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",payment.id())==0,"recipient approval cannot settle");
+            UUID missing=reviewAdmit(review,"review-test","ipn.customer.review",payment.id()+"|APPROVE|"+UUID.randomUUID());
+            check(worker.runOnce(A),"missing verification inspected");
+            check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",missing.toString()).json().contains("DENIED"),"no customer evidence denied");
+            UUID wrong=reviewAdmit(review,"review-test","ipn.customer.review",body.substring(0,body.length()-64)+"0".repeat(64));
+            check(worker.runOnce(A),"wrong digest inspected");
+            check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",wrong.toString()).json().contains("DENIED"),"wrong payment digest denied");
+            UUID req=reviewAdmit(review,"review-test","ipn.customer.review",body);
+            check(worker.runOnce(A),"review worker");
+            check(!worker.runOnce(A),"review processed once");
+            check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",req.toString()).json().contains("ACCEPTED"),"own review status");
+            check(nativeRead(new NativeParticipantApi(runtime),B,"ipn.customer.review.status",req.toString()).status()==404,"foreign review status hidden");
+            expect(processor.process(B,acceptance),"ACSC");
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",payment.id())==1,"settlement after review");
+            var deny=payment();expect(processor.process(A,admit(a,"pacs.008",deny.at(),credit(deny,"25.00").replace("TEST2","HOLD-DENIED"))),"PDNG");
+            UUID deniedReq=reviewAdmit(review,"review-test","ipn.customer.review",deny.id()+"|DENY|"+UUID.randomUUID());
+            check(worker.runOnce(A),"deny worker");
+            check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.customer.review.status",deniedReq.toString()).json().contains("ACCEPTED"),"deny decision recorded");
+            UUID settle=admit(b,"pacs.002",deny.at(),status(deny,B,"ACSP",null));
+            try{processor.process(B,settle);throw new AssertionError("denied review settled");}
+            catch(SQLException rejected){check("P3102".equals(rejected.getSQLState()),rejected.toString());}
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",deny.id())==0,"denial cannot post");
+            expect(processor.process(B,admit(b,"pacs.002",deny.at(),status(deny,B,"RJCT","AC01"))),"RJCT");
+            check(ledger.reconcile(),"mandatory review preserves ledger");
+        }finally{execute("DELETE FROM customer_risk_policy WHERE participant IN ('BANK-A','BANK-B')");}
+        System.out.println("PASS: mandatory sender bank review hold, separate review-key authority, independent signed decision, no premature settlement, denied review and zero drift");
+    }
+    private void defaultFloodHold(Keys a,Keys b)throws Exception{
+        Payment last=null;
+        for(int i=0;i<5;i++){
+            last=payment();
+            expect(processor.process(A,admit(a,"pacs.008",last.at(),credit(last,"1.00").replace("TEST2","DEFAULT-FLOOD").replace("TEST1","PAYER-"+i))),"PDNG");
+            if(i<4)expect(processor.process(B,admit(b,"pacs.002",last.at(),status(last,B,"RJCT","AC01"))),"RJCT");
+        }
+        if(last==null)throw new AssertionError("missing flood fixture");
+        check(count("SELECT count(*) FROM customer_review_requirements WHERE transfer=? AND recipient='BANK-A'",last.id())==1,"default flood requires sender review");
+        UUID acceptance=admit(b,"pacs.002",last.at(),status(last,B,"ACSP",null));
+        try{processor.process(B,acceptance);throw new AssertionError("default fraud alert settled");}
+        catch(SQLException denied){check("P3102".equals(denied.getSQLState()),denied.toString());}
+        expect(processor.process(B,admit(b,"pacs.002",last.at(),status(last,B,"RJCT","AC01"))),"RJCT");
+        check(ledger.reconcile(),"default fraud hold reconciles");
+        System.out.println("PASS: default mandatory fraud hold without participant policy");
+    }
+    private UUID reviewAdmit(Keys key,String kid,String operation,String body)throws Exception{
+        var m=new HybridVerifier.Message(key.actor(),kid,operation,UUID.randomUUID(),Instant.now(),bytes(body));
+        check(auth.authenticateTrustedFingerprint(key.actor(),key.cert(),m,sign("ML-DSA-65",key.pq(),m),sign("SHA256withECDSA",key.ec(),m)),"review admission");
+        return m.requestId();
+    }
+    private void queuedSecurity(Keys a,Keys b)throws Exception{
+        var p=payment();
+        expect(processor.process(A,admit(a,"pacs.008",p.at(),credit(p,"1.00"))),"PDNG");
+        UUID queued=admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null));
+        execute("UPDATE participants SET status='QUARANTINED' WHERE id='BANK-A'");
+        try{
+            try{processor.process(B,queued);throw new AssertionError("quarantined sender settled");}
+            catch(SQLException e){check("P1901".equals(e.getSQLState()),e.toString());}
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==0,"quarantine no posting");
+            check(ledger.inquiry(B,p.id()).state()==JdbcClearingStore.State.AWAITING,"quarantine retains reserve");
+        }finally{execute("UPDATE participants SET status='ACTIVE' WHERE id='BANK-A'");}
+        expect(processor.process(B,queued),"ACSC");
+        // A malicious database writer cannot manufacture a valid signed payment.
+        var forged=payment();UUID forgedReq=admit(a,"pacs.008",forged.at(),credit(forged,"1.00"));
+        // Disposable owner simulates stored evidence corruption, not a runtime operation.
+        execute("ALTER TABLE ingress_inbox DISABLE TRIGGER no_ingress_mutation");
+        try{execute("UPDATE ingress_inbox SET pq_signature=decode(repeat('00',3309),'hex') WHERE request_id='"+forgedReq+"'");}
+        finally{execute("ALTER TABLE ingress_inbox ENABLE TRIGGER no_ingress_mutation");}
+        error(processor.process(A,forgedReq),"admission_credential_invalid");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",forged.id())==0,"invalid signature no reserve");
+        var rev=payment();UUID revReq=admit(a,"pacs.008",rev.at(),credit(rev,"1.00"));
+        execute("UPDATE participant_signing_keys SET revoked_at=clock_timestamp() WHERE participant='BANK-A' AND key_id='iso-test'");
+        error(processor.process(A,revReq),"admission_credential_invalid");
+        check(count("SELECT count(*) FROM transfers WHERE id=?",rev.id())==0,"revoked queued key no reserve");
+        check(ledger.reconcile(),"security tests leave ledger clean");
+        System.out.println("PASS: queued signatures reverified, revoked key denied, quarantine retains funds, valid recovery posts once");
+    }
+    private void nativeRisk(Keys a,Keys b)throws Exception{
+        execute("INSERT INTO native_velocity_policy VALUES('BANK-A',1)");
+        try{
+            execute("INSERT INTO native_velocity_usage VALUES('BANK-A',floor(extract(epoch FROM clock_timestamp())/60)::bigint,1),('BANK-A',floor(extract(epoch FROM clock_timestamp())/60)::bigint+1,1)");
+            var p=payment();UUID request=admit(a,"pacs.008",p.at(),credit(p,"1.00"));
+            error(processor.process(A,request),"velocity_limit");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",p.id())==0,"velocity rejects before reservation");
+            check(ledger.reconcile(),"risk rejection has zero drift");
+        }finally{execute("DELETE FROM native_velocity_policy WHERE participant='BANK-A'");}
+        var p=payment();
+        expect(processor.process(A,admit(a,"pacs.008",p.at(),credit(p,"1.00"))),"PDNG");
+        expect(processor.process(B,admit(b,"pacs.002",p.at(),status(p,B,"RJCT","AC01"))),"RJCT");
+        execute("INSERT INTO native_liquidity_threshold VALUES('BANK-A',100000)");
+        try{check(nativeRead(new NativeParticipantApi(runtime),A,"ipn.liquidity","0").json().contains("\"lowLiquidity\":true"),"liquidity threshold");}
+        finally{execute("DELETE FROM native_liquidity_threshold WHERE participant='BANK-A'");}
+        System.out.println("PASS: velocity control atomic rollback and own liquidity threshold");
+    }
+    private void nativeNetwork(Keys a,Keys b)throws Exception{
+        var dispatch=new NativeDispatch(runtime,profile);
+        var api=new NativeParticipantApi(runtime);
+        for(String actor:java.util.List.of(A,B)){
+            for(int i=0;i<100&&dispatch.runOnce(actor);i++){/* drain earlier test admissions */}
+        }
+        Payment p=payment();
+        String xml=credit(p,"1.00");
+        UUID req=admit(a,"pacs.008",p.at(),xml);
+        check(nativeRead(api,A,"ipn.status",req.toString()).status()==202,"admitted not processed");
+        check(nativeRead(api,B,"ipn.status",req.toString()).status()==404,"foreign receipt");
+        // Simulate worker death after durable claim. A new worker must recover the same request.
+        try(var c=runtime.getConnection();var s=c.prepareStatement("SELECT claim_native_dispatch(?)")){
+            s.setString(1,A);try(var r=s.executeQuery()){r.next();check(req.equals(r.getObject(1,UUID.class)),"durable claim");}
+        }
+        check(!dispatch.runOnce(A),"active lease prevents repeat claim");
+        try(var c=admin.getConnection();var s=c.prepareStatement("UPDATE native_dispatch_leases SET next_attempt=clock_timestamp()-interval '1 second' WHERE participant=? AND request_id=?")){
+            s.setString(1,A);s.setObject(2,req);check(s.executeUpdate()==1,"expire crashed lease");
+        }
+        check(new NativeDispatch(runtime,profile).runOnce(A),"restart recovers request");
+        check(nativeRead(api,A,"ipn.status",req.toString()).json().contains("\"status\":\"PDNG\""),"reserved receipt");
+        check(nativeRead(api,C,"ipn.delivery",p.id().toString()).status()==404,"foreign delivery");
+        check(nativeRead(api,A,"ipn.delivery",p.id().toString()).status()==404,"sender cannot pull receiver delivery");
+        var delivery=nativeRead(api,B,"ipn.delivery",p.id().toString());
+        check(delivery.status()==200&&delivery.json().contains("envelopeBase64"),"receiver gets original payment envelope");
+        check(delivery.equals(nativeRead(api,B,"ipn.delivery",p.id().toString())),"stable redelivery");
+        check(nativeRead(api,B,"ipn.events","0").json().contains(p.id().toString()),"receiver event");
+        check(nativeRead(api,C,"ipn.events","0").json().indexOf(p.id().toString())<0,"foreign event isolation");
+        check(nativeRead(api,A,"ipn.directory",B).json().contains("\"available\":true"),"directory available");
+        UUID decision=admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null));
+        check(dispatch.runOnce(B),"receiver decision dispatched");
+        check(nativeRead(api,B,"ipn.status",decision.toString()).json().contains("\"status\":\"ACSC\""),"final receipt");
+        check(nativeRead(api,B,"ipn.delivery",p.id().toString()).status()==404,"no new delivery after finality");
+        check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"single posting");
+        check(!dispatch.runOnce(A)&&!dispatch.runOnce(B),"completed requests not reclaimed");
+        check(ledger.reconcile(),"native interoperability reconciliation");
+        System.out.println("PASS: native dispatch crash recovery, directory, scoped pull delivery, finality and zero drift");
+    }
+    private static NativeParticipantApi.Reply nativeRead(NativeParticipantApi api,String actor,String op,String value)throws Exception{
+        // Internal test seam; real mTLS and signed HTTP exercised in IngressChecks.
+        return api.respond(new HybridVerifier.Message(actor,"test",op,UUID.randomUUID(),Instant.now(),bytes(value)));
     }
     private void allSchemasRejectMalformed()throws Exception{
         for(String version:java.util.List.of(IsoProfile.CREDIT,IsoProfile.STATUS,IsoProfile.INQUIRY,IsoProfile.RETURN,
@@ -156,183 +378,6 @@ public final class IsoChecks {
             }
         }
         System.out.println("PASS: all eleven pinned XML schemas reject XXE, invalid structures, malformed bytes and oversized documents");
-    }
-    private void iso8583Routing(Keys a,Keys b,Keys c)throws Exception{
-        execute("INSERT INTO iso8583_dev_profiles VALUES ('BANK-A','BINARY','TERMA001'),('BANK-B','HEX_ASCII','TERMB001')");
-        provisionMac(A,"v1","test-a-1","now()-interval '1 hour'","now()+interval '1 hour'");
-        provisionMac(B,"v1","test-b-1","now()-interval '1 hour'","now()+interval '1 hour'");
-        var router=new Iso8583Router(runtime,mac);
-        UUID id=UUID.randomUUID();Instant at=Instant.now();
-        String rrn="TEST00000001";
-        byte[] raw=wire8583("0200",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
-        UUID q1=admit8583(a,Iso8583Router.RESERVE,at,raw),q2=admit8583(a,Iso8583Router.RESERVE,at,raw);
-        try(var pool=Executors.newFixedThreadPool(2)){
-            var x=pool.submit(()->router.process(A,q1));var y=pool.submit(()->router.process(A,q2));
-            response8583(x.get(),Iso8583Codec.Bitmap.BINARY,"0210","09");
-            response8583(y.get(),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        }
-        check(java.util.Arrays.equals(router.process(A,q1).response(),router.process(A,q2).response()),"exact duplicate response");
-        check(count("SELECT count(*) FROM transfers WHERE id=?",id)==1,"one reserve");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==0,"no premature settlement");
-        check(ledger.inquiry(A,id).amount().toPlainString().equals("10.2500"),"GHS minor units");
-        UUID conflicting=admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",id,B,"000000001026",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY));
-        check("iso8583_duplicate_conflict".equals(router.process(A,conflicting).error()),"conflicting amount");
-        UUID unauth=admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",id,B,"000000001025",rrn,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY));
-        check("iso8583_transfer_not_found".equals(router.process(A,unauth).error()),"sender cannot settle");
-        UUID noProfile=admit8583(c,Iso8583Router.INQUIRE,at,raw);
-        check("iso8583_profile_not_enabled".equals(router.process(C,noProfile).error()),"not enrolled");
-        byte[] wrong=wire8583("0220",id,A,"000000001026",rrn,"TERMB001","00",at,Iso8583Codec.Bitmap.HEX_ASCII);
-        check("iso8583_original_reference_mismatch".equals(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wrong)).error()),"exact original amount");
-        byte[] accept=wire8583("0220",id,A,"000000001025",rrn,"TERMB001","00",at,Iso8583Codec.Bitmap.HEX_ASCII);
-        UUID r1=admit8583(b,Iso8583Router.DECIDE,at,accept),r2=admit8583(b,Iso8583Router.DECIDE,at,accept);
-        try(var pool=Executors.newFixedThreadPool(2)){
-            var x=pool.submit(()->router.process(B,r1));var y=pool.submit(()->router.process(B,r2));
-            response8583(x.get(),Iso8583Codec.Bitmap.HEX_ASCII,"0230","00");
-            response8583(y.get(),Iso8583Codec.Bitmap.HEX_ASCII,"0230","00");
-        }
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"one final posting");
-        Payment cross=new Payment(id,shortId(),shortId(),shortId(),Instant.now());
-        error(processor.process(A,admit(a,"pacs.008",cross.at(),credit(cross,"10.25"))),"iso_uetr_conflict");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",id)==1,"20022 cannot adopt 8583 UUID");
-        response8583(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,raw)),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        byte[] inquiry=wire8583("0600",id,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
-        response8583(router.process(A,admit8583(a,Iso8583Router.INQUIRE,at,inquiry)),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        byte[] reject=wire8583("0220",id,A,"000000001025",rrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII);
-        check("decision_conflict".equals(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,reject)).error()),"finality preserved");
-        UUID rejectId=UUID.randomUUID();String rejectRrn="TEST00000002";
-        response8583(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",rejectId,B,"000000000100",rejectRrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",rejectId,A,"000000000100",rejectRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",rejectId)==0,"rejected reserve released without posting");
-        UUID other=UUID.randomUUID();
-        check("iso8583_duplicate_conflict".equals(router.process(A,admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",other,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY))).error()),"RRN collision");
-        check(count("SELECT count(*) FROM transfers WHERE id=?",other)==0,"duplicate no reserve");
-        UUID failed=UUID.randomUUID();String failedRrn="TEST00000003";
-        UUID retry=admit8583(a,Iso8583Router.RESERVE,at,wire8583("0200",failed,B,"000000000100",failedRrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY));
-        execute("CREATE FUNCTION fixture_8583_failure() RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN RAISE EXCEPTION 'fixture'; END; $fixture$");
-        execute("CREATE TRIGGER fixture_8583_failure BEFORE INSERT ON iso8583_results FOR EACH ROW EXECUTE FUNCTION fixture_8583_failure()");
-        try{
-            try{router.process(A,retry);throw new AssertionError("expected failure");}catch(SQLException e){check("P0001".equals(e.getSQLState()),e.toString());}
-            check(count("SELECT count(*) FROM transfers WHERE id=?",failed)==0,"receipt failure rolls back reserve");
-        }finally{execute("DROP TRIGGER fixture_8583_failure ON iso8583_results");execute("DROP FUNCTION fixture_8583_failure()");}
-        response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0210","09");
-        response8583(router.process(B,admit8583(b,Iso8583Router.DECIDE,at,wire8583("0220",failed,A,"000000000100",failedRrn,"TERMB001","05",at,Iso8583Codec.Bitmap.HEX_ASCII))),Iso8583Codec.Bitmap.HEX_ASCII,"0230","05");
-        iso8583Reversals(a,b,id,rrn);
-        macChecks(a,id,rrn);
-        check(ledger.reconcile(),"8583 journal reconciles");
-        System.out.println("PASS: ISO8583 signed routing, binary/hex participant profiles, replay, receiver authority, finality, rejection and atomic rollback");
-    }
-    private void iso8583Reversals(Keys a,Keys b,UUID original,String originalRrn)throws Exception{
-        var router=new Iso8583Router(runtime,mac);
-        Instant at=Instant.now();
-        UUID v1=UUID.randomUUID(),v2=UUID.randomUUID();
-        String r1="REV000000001",r2="REV000000002";
-        byte[] one=reverse8583(v1,original,originalRrn,"000000000600",r1,at);
-        byte[] two=reverse8583(v2,original,originalRrn,"000000000600",r2,at);
-        UUID q1=admit8583(b,Iso8583Router.REVERSE,at,one),q2=admit8583(b,Iso8583Router.REVERSE,at,two);
-        Iso8583Router.Result x,y;
-        try(var pool=Executors.newFixedThreadPool(2)){
-            var f=pool.submit(()->router.process(B,q1));var g=pool.submit(()->router.process(B,q2));
-            x=f.get();y=g.get();
-        }
-        boolean first=x.error()==null;
-        response8583(first?x:y,Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        check("iso8583_reversal_limit".equals((first?y:x).error()),"concurrent cap");
-        UUID winner=first?v1:v2;String rrn=first?r1:r2;
-        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,first?one:two)),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        check(count("SELECT count(*) FROM iso8583_reversals WHERE original_transfer=?",original)==1,"single immutable link");
-        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",winner,B,"000000000600",rrn,"TERMA001","05",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","05");
-        UUID partial=UUID.randomUUID();String pr="REV000000003";
-        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(partial,original,originalRrn,"000000000425",pr,at))),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",partial,B,"000000000425",pr,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","00");
-        UUID remaining=UUID.randomUUID();String rem="REV000000004";
-        response8583(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(remaining,original,originalRrn,"000000000600",rem,at))),Iso8583Codec.Bitmap.HEX_ASCII,"0430","09");
-        response8583(router.process(A,admit8583(a,Iso8583Router.DECIDE,at,wire8583("0220",remaining,B,"000000000600",rem,"TERMA001","00",at,Iso8583Codec.Bitmap.BINARY))),Iso8583Codec.Bitmap.BINARY,"0230","00");
-        UUID excess=UUID.randomUUID();
-        check("iso8583_reversal_limit".equals(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(excess,original,originalRrn,"000000000001","REV000000005",at))).error()),"cap exhausted");
-        check("iso8583_original_reference_mismatch".equals(router.process(B,admit8583(b,Iso8583Router.REVERSE,at,reverse8583(UUID.randomUUID(),original,"WRONG0000000","000000000001","REV000000006",at))).error()),"exact original reference");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",original)==1&&ledger.inquiry(A,original).state()==JdbcClearingStore.State.SETTLED_FINAL,"original unchanged");
-        check(count("SELECT count(*) FROM journal WHERE transfer=?",partial)==1&&count("SELECT count(*) FROM journal WHERE transfer=?",remaining)==1,"two compensating postings");
-        System.out.println("PASS: ISO8583 synthetic reversals, concurrent cap, replay, rejection recovery, exact original reference and immutable finality");
-    }
-    private static byte[] reverse8583(UUID id,UUID original,String originalRrn,String amount,String rrn,Instant at){
-        var codec=Iso8583Router.codec(Iso8583Codec.Bitmap.HEX_ASCII);
-        var fields=new java.util.TreeMap<>(codec.decode(wire8583("0420",id,A,amount,rrn,"TERMB001",null,at,Iso8583Codec.Bitmap.HEX_ASCII)).fields());
-        fields.put(61,bytes("123456"+originalRrn));fields.put(63,bytes(original.toString()));
-        return codec.encode(new Iso8583Codec.Message("0420",fields));
-    }
-    private void macChecks(Keys a,UUID original,String rrn)throws Exception{
-        var router=new Iso8583Router(runtime,mac);
-        Instant at=Instant.now();
-        byte[] inquiry=wire8583("0600",original,B,"000000001025",rrn,"TERMA001",null,at,Iso8583Codec.Bitmap.BINARY);
-        UUID old=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",false);
-        response8583(router.process(A,old),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        check("iso8583_mac_frame_invalid".equals(router.process(A,admitMacRaw(a,Iso8583Router.INQUIRE,at,UUID.randomUUID(),inquiry)).error()),"bare signed ISO cannot bypass MAC");
-        check("iso8583_mac_invalid".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",true)).error()),"tampered MAC");
-        check("iso8583_mac_invalid".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-b-1",false)).error()),"cross-participant key");
-        check("iso8583_mac_key_unavailable".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"missing","test-a-1",false)).error()),"unknown key");
-        UUID replayId=UUID.randomUUID();
-        byte[] tag=testMac("test-a-1",ParticipantMac.input(A,Iso8583Router.INQUIRE,replayId,"v1",inquiry));
-        byte[] frame=ParticipantMac.pack(new ParticipantMac.Frame("v1",inquiry,tag));
-        check("iso8583_mac_invalid".equals(router.process(A,admitMacRaw(a,Iso8583Router.INQUIRE,at,UUID.randomUUID(),frame)).error()),"MAC binds request UUID");
-        provisionMac(A,"v2","test-a-2","now()-interval '1 hour'","now()+interval '1 hour'");
-        response8583(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false)),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        UUID beforeRevoke=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v1","test-a-1",false);
-        execute("UPDATE iso8583_mac_keys SET revoked_at=now() WHERE participant='BANK-A' AND key_id='v1'");
-        check("iso8583_mac_key_unavailable".equals(router.process(A,beforeRevoke).error()),"revocation blocks admitted unprocessed message");
-        response8583(router.process(A,old),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        response8583(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false)),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        try{execute("UPDATE iso8583_mac_keys SET revoked_at=NULL WHERE participant='BANK-A' AND key_id='v1'");throw new AssertionError("unrevoked key");}
-        catch(SQLException e){check("23514".equals(e.getSQLState()),e.toString());}
-        provisionMac(A,"expired","test-a-expired","now()-interval '2 hours'","now()-interval '1 hour'");
-        check("iso8583_mac_key_unavailable".equals(router.process(A,admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"expired","test-a-expired",false)).error()),"expired key");
-        try(var c=runtime.getConnection();var s=c.createStatement()){
-            try{s.executeQuery("SELECT * FROM iso8583_mac_keys");throw new AssertionError("registry exposed");}
-            catch(SQLException e){check("42501".equals(e.getSQLState()),e.toString());}
-        }
-        UUID retry=admitMac(a,Iso8583Router.INQUIRE,at,inquiry,"v2","test-a-2",false);
-        var outage=new Iso8583Router(runtime,new ParticipantMac((handle,input,t)->{throw new java.security.GeneralSecurityException("test outage");}));
-        try{outage.process(A,retry);throw new AssertionError("outage accepted");}
-        catch(java.sql.SQLTransientException e){check("08006".equals(e.getSQLState()),e.toString());}
-        check(count("SELECT count(*) FROM iso8583_results WHERE request_id=?",retry)==0,"outage no terminal receipt");
-        response8583(router.process(A,retry),Iso8583Codec.Bitmap.BINARY,"0610","00");
-        System.out.println("PASS: mandatory ISO8583 MAC, participant/request binding, rotation, revocation, expiry, registry isolation and outage retry");
-    }
-    private byte[] testMac(String handle,byte[] input)throws java.security.GeneralSecurityException{
-        var h=javax.crypto.Mac.getInstance("HmacSHA256");h.init(macKeys.get(handle));return h.doFinal(input);
-    }
-    private void provisionMac(String actor,String kid,String handle,String from,String until)throws Exception{
-        var generator=javax.crypto.KeyGenerator.getInstance("HmacSHA256");generator.init(256);
-        macKeys.put(handle,generator.generateKey());
-        execute("INSERT INTO iso8583_mac_keys(participant,key_id,handle,valid_from,valid_until) VALUES ('"+actor+"','"+kid+"','"+handle+"',"+from+","+until+")");
-    }
-    private UUID admit8583(Keys k,String op,Instant at,byte[] body)throws Exception{
-        if(k.actor().equals(C))return admitMacRaw(k,op,at,UUID.randomUUID(),body);
-        return admitMac(k,op,at,body,"v1",k.actor().equals(A)?"test-a-1":"test-b-1",false);
-    }
-    private UUID admitMac(Keys k,String op,Instant at,byte[] body,String kid,String handle,boolean tamper)throws Exception{
-        UUID id=UUID.randomUUID();
-        byte[] tag=testMac(handle,ParticipantMac.input(k.actor(),op,id,kid,body));
-        if(tamper)tag[0]^=1;
-        return admitMacRaw(k,op,at,id,ParticipantMac.pack(new ParticipantMac.Frame(kid,body,tag)));
-    }
-    private UUID admitMacRaw(Keys k,String op,Instant at,UUID requestId,byte[] body)throws Exception{
-        var m=new HybridVerifier.Message(k.actor(),"iso-test",op,requestId,at,body);
-        check(auth.authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"8583 signed admission");
-        return m.requestId();
-    }
-    private static byte[] wire8583(String mti,UUID id,String peer,String amount,String rrn,String terminal,String code,Instant at,Iso8583Codec.Bitmap bitmap){
-        var fields=new java.util.TreeMap<Integer,byte[]>();
-        fields.put(3,bytes("400000"));fields.put(4,bytes(amount));
-        fields.put(7,bytes(java.time.format.DateTimeFormatter.ofPattern("MMddHHmmss").withZone(java.time.ZoneOffset.UTC).format(at)));
-        fields.put(11,bytes("123456"));fields.put(37,bytes(rrn));fields.put(41,bytes(terminal));
-        fields.put(48,bytes(peer));fields.put(49,bytes("936"));fields.put(62,bytes(id.toString()));
-        if(code!=null)fields.put(39,bytes(code));
-        return Iso8583Router.codec(bitmap).encode(new Iso8583Codec.Message(mti,fields));
-    }
-    private static void response8583(Iso8583Router.Result result,Iso8583Codec.Bitmap bitmap,String mti,String code){
-        check(result.error()==null,"8583 error: "+result.error());
-        var m=Iso8583Router.codec(bitmap).decode(result.response());
-        check(mti.equals(m.mti())&&code.equals(new String(m.field(39),StandardCharsets.US_ASCII)),"8583 response");
     }
     private void rtpChecks(Keys a,Keys b,Keys c)throws Exception{
         var view=new IsoRequestToPay(runtime);
@@ -637,7 +682,13 @@ public final class IsoChecks {
     private static String credit(Payment p,String amount){
         String g="<GrpHdr><MsgId>"+p.msg()+"</MsgId><CreDtTm>"+p.at()+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+"</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day(p)+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+agent("InstgAgt",A)+agent("InstdAgt",B)+"</GrpHdr>";
         String t="<CdtTrfTxInf><PmtId><EndToEndId>"+p.end()+"</EndToEndId><TxId>"+p.tx()+"</TxId><UETR>"+p.id()+"</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Test Sender</Nm></Dbtr><DbtrAcct><Id><Othr><Id>TEST1</Id></Othr></Id></DbtrAcct>"+agent("DbtrAgt",A)+agent("CdtrAgt",B)+"<Cdtr><Nm>Test Receiver</Nm></Cdtr><CdtrAcct><Id><Othr><Id>TEST2</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>";
-        return doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf",g+t);
+        return doc(IsoProfile.CREDIT,"FIToFICstmrCdtTrf",g+t+customerContext("DIGITAL","UNKNOWN",null,null));
+    }
+    private static String customerContext(String channel,String added,UUID ref,Instant verified){
+        return "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>"+channel+
+            "</Channel><PayeeAddedAt>"+added+"</PayeeAddedAt>"+
+            (ref==null?"":"<VerificationMethod>NIA_IVSP_BIOMETRIC</VerificationMethod><DocumentType>GHANA_CARD</DocumentType><VerificationRef>"+ref+
+             "</VerificationRef><VerifiedAt>"+verified+"</VerifiedAt>")+"</CustomerSecurity></Envlp></SplmtryData>";
     }
     private static String original(Payment p){return "<OrgnlGrpInf><OrgnlMsgId>"+p.msg()+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.CREDIT+"</OrgnlMsgNmId></OrgnlGrpInf><OrgnlEndToEndId>"+p.end()+"</OrgnlEndToEndId><OrgnlTxId>"+p.tx()+"</OrgnlTxId><OrgnlUETR>"+p.id()+"</OrgnlUETR>";}
     private static String status(Payment p,String actor,String code,String reason){return doc(IsoProfile.STATUS,"FIToFIPmtStsRpt","<GrpHdr>"+header(shortId(),p.at(),actor,"IPN")+"</GrpHdr><TxInfAndSts>"+original(p)+"<TxSts>"+code+"</TxSts>"+(reason==null?"":"<StsRsnInf><Rsn><Cd>"+reason+"</Cd></Rsn></StsRsnInf>")+"</TxInfAndSts>");}

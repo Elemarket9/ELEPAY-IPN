@@ -18,15 +18,28 @@ public final class Governance {
             try(var r=p.executeQuery()){if(!r.next())throw new SQLException("pause missing result");return r.getLong(1);}
         }
     }
+    /** Irreversible credential revocation; emergency authority only. Commit monetary pause separately first. */
+    public static int revokeParticipantCredentials(Connection c,String scope,String reason)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_revoke_participant_credentials(?,?)")){
+            p.setString(1,scope);p.setString(2,reason);
+            try(var r=p.executeQuery()){if(!r.next())throw new SQLException("revocation missing result");return r.getInt(1);}
+        }
+    }
+    /** Permanently disable the participant's current gateway login binding. */
+    public static int disableGateway(Connection c,String actor,String reason)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_disable_gateway(?,?)")){
+            p.setString(1,actor);p.setString(2,reason);
+            try(var r=p.executeQuery()){if(!r.next())throw new SQLException("disable missing result");return r.getInt(1);}
+        }
+    }
+    public static int revokeResponseKeys(Connection c,String actor,String reason)throws SQLException{
+        try(var p=c.prepareStatement("SELECT gov_revoke_response_keys(?,?)")){
+            p.setString(1,actor);p.setString(2,reason);
+            try(var r=p.executeQuery()){if(!r.next())throw new SQLException("response revocation missing result");return r.getInt(1);}
+        }
+    }
     public static Proposal resume(Connection c,UUID id,String scope,String reason)throws SQLException{
         return propose(c,id,"RESUME",scope,null,null,null,null,reason);
-    }
-    public static Proposal provisionMac(Connection c,UUID id,String participant,String keyId,String handle,
-                                        OffsetDateTime from,OffsetDateTime until,String reason)throws SQLException{
-        return propose(c,id,"MAC_PROVISION",participant,keyId,handle,from,until,reason);
-    }
-    public static Proposal revokeMac(Connection c,UUID id,String participant,String keyId,String handle,String reason)throws SQLException{
-        return propose(c,id,"MAC_REVOKE",participant,keyId,handle,null,null,reason);
     }
     private static Proposal propose(Connection c,UUID id,String action,String target,String keyId,String handle,
                                      OffsetDateTime from,OffsetDateTime until,String reason)throws SQLException{

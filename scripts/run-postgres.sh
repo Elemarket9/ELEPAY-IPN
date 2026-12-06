@@ -24,16 +24,32 @@ mkdir -p "$workspace/classes"
 mapfile -t SOURCES < <(find src/main/java src/test/java -name '*.java' | sort)
 javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR" -d "$workspace/classes" "${SOURCES[@]}"
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.SecurityChecks
-java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Iso8583Checks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.PostgresChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.ParticipantAuthChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.IngressChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:src/main/resources" com.elepay.ipn.IsoChecks
-java -cp "$workspace/classes:$PGJDBC_JAR:src/main/resources" com.elepay.ipn.InteropChecks
-java -cp "$workspace/classes:$PGJDBC_JAR:src/main/resources" com.elepay.ipn.InteropPostgresChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.FinalityChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.SecurityMonitorChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.GovernanceChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.FinancialRiskChecks
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.RecoveryChecks
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit
 if IPN_ENV=production java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.Main audit; then
   echo 'Unexpected acceptance of production mode' >&2
   exit 1
 fi
+# Offline logical restore drill on the disposable local cluster.
+export IPN_RECOVERY_DB_URL="$IPN_OWNER_URL" IPN_RECOVERY_DB_USER=test_recovery_reader
+anchor=$(java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.RecoveryCheckpoint)
+[[ "$anchor" =~ ^[a-f0-9]{64}$ ]]
+pg_dump -U ipn_owner -d elepay_ipn_java_test -Fc > "$workspace/backup.dump"
+createdb elepay_ipn_restore_test
+pg_restore -U ipn_owner -d elepay_ipn_restore_test --exit-on-error "$workspace/backup.dump"
+export IPN_RECOVERY_DB_URL="jdbc:postgresql://127.0.0.1:$port/elepay_ipn_restore_test"
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.RecoveryCheckpoint "$anchor"
+psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_restore_test -c "UPDATE risk_policy_v1 SET burst_count=burst_count+1 WHERE participant='RISK-A'"
+if java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.RecoveryCheckpoint "$anchor"; then
+  echo 'Unexpected acceptance of modified restored data' >&2
+  exit 1
+fi
+echo 'PASS: real backup restore checkpoint and tamper rejection'

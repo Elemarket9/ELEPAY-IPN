@@ -96,6 +96,7 @@ public final class JdbcClearingStore {
                     """, JdbcClearingStore::readTransfer, id,sender,receiver,amount,digest);
             } catch (SQLException e) {
                 if ("P1001".equals(e.getSQLState())) throw new ClearingException("daily_limit");
+                if ("P1703".equals(e.getSQLState())) throw new ClearingException("velocity_limit");
                 throw e;
             }
             if (created == null) {
@@ -126,6 +127,9 @@ public final class JdbcClearingStore {
                 throw new ClearingException("decision_conflict");
 
             assertOpen(c,row.sender(),row.receiver());
+            try(var p=c.prepareStatement("SELECT native_assert_participants_active(?,?)")){
+                p.setString(1,row.sender());p.setString(2,row.receiver());p.execute();
+            }
             lockPositions(c, row.sender(), row.receiver());
             if (desired == State.SETTLED_FINAL) {
                 int debited = update(c, """
@@ -286,19 +290,14 @@ public final class JdbcClearingStore {
                    SELECT 1 FROM iso_rtp_decisions d JOIN iso_rtp_requests r USING(uetr)
                    WHERE d.payer<>r.payer OR d.decided_at>=r.expires_at
                 ) OR EXISTS (
-                   SELECT 1 FROM iso8583_transfer_refs r JOIN transfers t ON t.id=r.transfer
-                   WHERE r.sender<>t.sender OR r.receiver<>t.receiver OR r.body_hash<>t.payload_hash
-                   OR EXISTS(SELECT 1 FROM iso_transfer_reference f WHERE f.uetr=t.id)
-                   OR EXISTS(SELECT 1 FROM iso_rtp_requests q WHERE q.uetr=t.id)
+                   SELECT 1 FROM iso_transfer_reference f JOIN transfers t ON t.id=f.uetr
+                   WHERE f.sender<>t.sender
+                   OR resolve_transaction_identity(f.sender,'ISO20022_UETR','*',f.uetr::text) IS DISTINCT FROM f.uetr
+                   OR resolve_transaction_identity(f.sender,'ISO20022_MSGID',f.sender,f.original_message_id) IS DISTINCT FROM f.uetr
+                   OR resolve_transaction_identity(f.sender,'ISO20022_TXID',f.sender,f.transaction_id) IS DISTINCT FROM f.uetr
                 ) OR EXISTS (
-                   SELECT 1 FROM iso8583_reversals r JOIN transfers o ON o.id=r.original_transfer
-                   JOIN transfers v ON v.id=r.reverse_transfer
-                   WHERE o.state<>'SETTLED_FINAL' OR v.sender<>o.receiver OR v.receiver<>o.sender
-                   OR EXISTS(SELECT 1 FROM iso8583_reversals q WHERE q.reverse_transfer=o.id)
-                ) OR EXISTS (
-                   SELECT 1 FROM iso8583_reversals r JOIN transfers o ON o.id=r.original_transfer
-                   JOIN transfers v ON v.id=r.reverse_transfer WHERE v.state<>'REJECTED'
-                   GROUP BY o.id,o.amount HAVING sum(v.amount)>o.amount
+                   SELECT 1 FROM iso_payment_returns r JOIN transfers t ON t.id=r.reverse_transfer
+                   WHERE resolve_transaction_identity(t.sender,'ISO20022_RTRID',t.sender,r.return_id) IS DISTINCT FROM t.id
                 ) OR EXISTS (
                    SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
                    WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events

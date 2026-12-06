@@ -111,7 +111,7 @@ public final class ParticipantIngress implements AutoCloseable {
         finally{connections.remove(socket);}
     }
 
-    private static boolean identityMatches(X509Certificate peer,String participant)
+    static boolean identityMatches(X509Certificate peer,String participant)
             throws java.security.cert.CertificateParsingException {
         List<String> eku=peer.getExtendedKeyUsage();
         if(eku==null || !eku.contains("1.3.6.1.5.5.7.3.2"))return false;
