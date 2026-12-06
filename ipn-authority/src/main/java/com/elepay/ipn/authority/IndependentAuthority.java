@@ -1,5 +1,6 @@
 package com.elepay.ipn.authority;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.iso.IsoEnvelope;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.Database;
@@ -37,7 +38,7 @@ public final class IndependentAuthority {
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='3s'");s.execute("SET LOCAL statement_timeout='5s'");}
+                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
                 var e=VerifiedInbox.read(c,actor,request);
                 if(!e.valid()){
                     try(var p=c.prepareStatement("SELECT authority_ignore(?,?)")){p.setString(1,actor);p.setObject(2,request);p.execute();}
@@ -99,7 +100,7 @@ public final class IndependentAuthority {
     }
     public static void main(String[] args)throws Exception{
         if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
-        var db=Database.pooled("IPN_AUTHORITY_DB","authority",4);var service=new IndependentAuthority(db,new IsoProfile());service.checkReady();
+        var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));var service=new IndependentAuthority(db,new IsoProfile());service.checkReady();
         while(!Thread.currentThread().isInterrupted()){
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){
@@ -108,7 +109,7 @@ public final class IndependentAuthority {
             for(var next:pending)try{service.verify(next.getKey(),next.getValue());}
                 catch(SQLException e){System.err.println("Authority deferred: "+e.getSQLState());}
                 catch(RuntimeException e){System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
-            Thread.sleep(250);
+            Thread.sleep(Settings.get(Settings.Key.AUTHORITY_POLL_MS));
         }
     }
 }

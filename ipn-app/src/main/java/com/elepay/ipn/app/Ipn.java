@@ -4,6 +4,7 @@ import com.elepay.ipn.authority.IndependentAuthority;
 import com.elepay.ipn.clearing.NativeClearingService;
 import com.elepay.ipn.finality.CoreFinalityService;
 import com.elepay.ipn.gateway.NativeParticipantService;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.monitoring.FinancialRiskService;
 import com.elepay.ipn.monitoring.SecurityAuditExport;
 import com.elepay.ipn.monitoring.SecurityMonitorService;
@@ -41,6 +42,7 @@ public final class Ipn {
             System.err.println("Usage: ipn <role> [args]\nRoles: " + String.join(", ", ROLES.keySet()));
             System.exit(2);
         }
+        Settings.validate(); // a bad IPN_* value stops the process here, before any role starts
         ROLES.get(args[0]).run(Arrays.copyOfRange(args, 1, args.length));
     }
 }

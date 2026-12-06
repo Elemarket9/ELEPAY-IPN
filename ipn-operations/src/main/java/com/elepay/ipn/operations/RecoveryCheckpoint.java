@@ -1,5 +1,6 @@
 package com.elepay.ipn.operations;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.ledger.JdbcClearingStore;
 
@@ -21,7 +22,7 @@ public final class RecoveryCheckpoint {
         try(var c=db.getConnection()){
             c.setReadOnly(true);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             try(var s=c.createStatement()){
-                s.execute("SET LOCAL statement_timeout='120s'");s.execute("SET LOCAL lock_timeout='3s'");
+                s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");
                 s.execute("SET LOCAL timezone='UTC'");s.execute("SET LOCAL datestyle='ISO, YMD'");
                 s.execute("SET LOCAL bytea_output='hex'");s.execute("SET LOCAL extra_float_digits=3");
             }

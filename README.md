@@ -27,7 +27,7 @@ mvn -B clean package
 bash scripts/run-postgres.sh
 ```
 
-The build produces one deployable, `ipn-app/target/ipn-app.jar`; run it without arguments to list its process roles. Module layout and boundary rules: [Architecture](docs/ARCHITECTURE.md).
+The build produces one deployable, `ipn-app/target/ipn-app.jar`; run it without arguments to list its process roles. Module layout and boundary rules: [Architecture](docs/ARCHITECTURE.md). Every tunable value and how to change it: [Configuration](docs/CONFIGURATION.md).
 
 The script starts a temporary loopback-only PostgreSQL cluster with synthetic prefunds, runs settlement and failure-path tests as the restricted app role, independently reconciles the resulting journal and event streams, and destroys the test cluster. Do not use its test authentication, fixtures, or database configuration outside this test. The JDBC driver and JDK versions used for the baseline are in [Verification](docs/VERIFICATION.md).
 

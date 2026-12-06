@@ -1,5 +1,7 @@
 package com.elepay.ipn.gateway;
 
+import com.elepay.ipn.kernel.ProtocolLimits;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.HybridVerifier;
 
 import java.security.GeneralSecurityException;
@@ -54,15 +56,15 @@ public final class ParticipantAuthenticator {
                                            byte[] pq,byte[] classical) throws SQLException {
         if (message==null || !ALLOWED_OPERATIONS.contains(message.operation()) || actor==null || !actor.equals(message.participant()) ||
                 cert==null || !FINGERPRINT.matcher(cert).matches() || pq==null || classical==null ||
-                pq.length!=3309 || classical.length<8 || classical.length>72) return false;
+                pq.length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES || classical.length<ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES || classical.length>ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES) return false;
         byte[] pqCopy=pq.clone(), ecCopy=classical.clone();
         try(Connection c=source.getConnection()) {
             c.setAutoCommit(false);
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             try {
                 try(var s=c.createStatement()) {
-                    s.execute("SET LOCAL lock_timeout='3s'");
-                    s.execute("SET LOCAL statement_timeout='5s'");
+                    s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");
+                    s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");
                 }
                 if (!verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy) || !mandate(c,actor,message)) {
                     c.rollback();

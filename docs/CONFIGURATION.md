@@ -1,0 +1,72 @@
+# Configuration
+
+Operational values are configuration, not code. They fall into three groups, each with one home:
+
+1. **Process settings** (Java): timeouts, pool sizes, worker counts, rate limits, poll intervals. Defined once in `com.elepay.ipn.kernel.Settings`, each with a default, hard bounds and a description. Override one with its environment variable. Every process validates all of them at startup and refuses to start if a value is not a whole number or is out of bounds, naming the variable.
+2. **Database operating parameters**: values used inside database functions, stored in the `ipn_settings` table (V038). Change one without a migration; every change is recorded in `ipn_settings_history`.
+3. **Protocol limits**: fixed parts of the participant wire contract in `com.elepay.ipn.kernel.ProtocolLimits`. These are deliberately not configurable, because banks build against them.
+
+`ConfigurationChecks` (in CI) fails if this page drifts from the code, if bad values are accepted, or if a hard-coded timeout, pool size or sleep appears in main sources. When you add a tunable value, add it to `Settings` (or `ipn_settings`), then regenerate the table below from `Settings.markdown()`.
+
+## 1. Process settings
+
+Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ipn-app/target/ipn-app.jar gateway BANK-A 8443`
+
+| Environment variable | Default | Allowed | Meaning |
+| --- | --- | --- | --- |
+| `IPN_DB_CONNECT_TIMEOUT_SECONDS` | 5 | 1–60 | Seconds to wait when opening a database connection. |
+| `IPN_DB_SOCKET_TIMEOUT_SECONDS` | 10 | 1–300 | Seconds a database read may block before the connection is dropped. |
+| `IPN_DB_LOCK_TIMEOUT_MS` | 3000 | 100–60000 | Milliseconds a transaction waits for a row or advisory lock before failing (SET LOCAL lock_timeout). |
+| `IPN_DB_STATEMENT_TIMEOUT_MS` | 5000 | 100–60000 | Milliseconds a single statement may run (SET LOCAL statement_timeout). |
+| `IPN_MONITOR_LOCK_TIMEOUT_MS` | 2000 | 100–60000 | Lock timeout for the security monitor and risk worker, kept shorter so telemetry never queues behind payments. |
+| `IPN_RECOVERY_STATEMENT_TIMEOUT_MS` | 120000 | 1000–3600000 | Statement timeout for the recovery checkpoint, which reads whole tables. |
+| `IPN_POOL_CLEARING` | 16 | 1–64 | Connection pool size of the clearing runtime. |
+| `IPN_POOL_AUTHORITY` | 4 | 1–8 | Connection pool size of the independent authority. Must not exceed its login connection limit (1 to 8). |
+| `IPN_POOL_FINALITY` | 2 | 1–8 | Connection pool size of the finality service. Must not exceed its login connection limit. |
+| `IPN_POOL_SECURITY_MONITOR` | 2 | 1–8 | Connection pool size of the security monitor. Must not exceed its login connection limit. |
+| `IPN_POOL_RISK` | 2 | 1–8 | Connection pool size of the financial risk worker. Must not exceed its login connection limit. |
+| `IPN_GATEWAY_WORKERS` | 4 | 1–32 | Worker threads per participant gateway; also its connection pool size. The bank's gateway login limit must be at least this. |
+| `IPN_GATEWAY_QUEUE` | 32 | 1–256 | Requests a participant gateway queues while all workers are busy; beyond this it refuses. |
+| `IPN_GATEWAY_REQUESTS_PER_SECOND` | 200 | 1–10000 | Requests per second a participant gateway accepts before answering 429. |
+| `IPN_CIRCUIT_FAILURES` | 3 | 1–100 | Consecutive database failures that open a gateway's or ingress listener's circuit breaker. |
+| `IPN_CIRCUIT_OPEN_MS` | 5000 | 100–600000 | Milliseconds an open circuit breaker refuses work before trying again. |
+| `IPN_INGRESS_READ_TIMEOUT_MS` | 3000 | 100–60000 | Milliseconds the development ingress listener waits for each read. |
+| `IPN_INGRESS_CONNECTION_DEADLINE_MS` | 5000 | 500–60000 | Milliseconds the development ingress listener allows for a whole connection. |
+| `IPN_AUTHORITY_POLL_MS` | 250 | 10–60000 | Milliseconds the independent authority sleeps between polls when idle. |
+| `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per run of the operator overdue sweep. |
+
+Pool sizes must not exceed the connection limit of the role's database login. `GatewayIsolation` refuses to start a gateway whose login allows fewer connections than `IPN_GATEWAY_WORKERS`.
+
+Database connection details stay in the existing per-role variables (`IPN_DB_URL`, `IPN_DB_USER`, `IPN_DB_PASSWORD`, `IPN_GATEWAY_DB_*`, `IPN_AUTHORITY_DB_*`, …). Secrets are read from files by `SecretFiles`, never from this table.
+
+## 2. Database operating parameters (`ipn_settings`)
+
+| Key | Default | Allowed | Meaning |
+| --- | --- | --- | --- |
+| `payee_response_deadline_seconds` | 3 | 1–60 | Time the receiving bank has to answer before a transfer moves to PENDING_INQUIRY. Funds stay reserved either way. |
+| `debit_mandate_window_seconds` | 120 | 10–900 | How long a bank's signed debit instruction stays usable after admission. Older instructions fail as `instruction_expired`. |
+| `dispatch_lease_seconds` | 15 | 1–300 | How long a worker holds a queued message before another worker may retry it (clearing, customer review, CoP). |
+| `authority_batch_size` | 64 | 1–1000 | How many unverified messages the independent authority takes per poll. |
+
+To change one, as the database owner:
+
+```sql
+UPDATE ipn_settings SET value = 5 WHERE key = 'payee_response_deadline_seconds';
+SELECT * FROM ipn_settings_history ORDER BY sequence DESC LIMIT 5;   -- who changed what, when
+```
+
+The database refuses values outside the bounds, and refuses changes to a setting's bounds or unit (those change only by migration). Settings cannot be deleted. Per-bank limits (`participants.daily_limit`, `participants.per_transfer`) and risk and customer-alert thresholds were already data in their own tables, and stay there.
+
+**Still fixed in SQL** (security freshness windows and retention). These remain literals in their migrations for now, because each sits inside a large security function that would have to be copied whole to change. Move them to `ipn_settings` when those functions are next revised: gateway claim freshness (10 s, V019/V021/V022), customer review freshness (5 min, V032/V033), governance approval window (15 min, V014/V030), evidence retention (90 days, V023/V025), CoP and risk observation windows (V024, V028/V029).
+
+## 3. Protocol limits (fixed)
+
+| Limit | Value | Why fixed |
+| --- | --- | --- |
+| `MAX_MESSAGE_BYTES` | 65,536 | Largest signed body and ISO 20022 document; banks size their clients to it |
+| `MAX_COMMAND_BYTES` | 1,024 | Largest non-ISO participant command body |
+| `MAX_SIGNATURE_SKEW` | 30 s | Clock difference accepted on signed messages and responses; a security parameter |
+| `ML_DSA_65_SIGNATURE_BYTES` | 3,309 | FIPS 204 signature size |
+| ECDSA signature bounds | 8–72 bytes | DER-encoded P-256 |
+
+Changing one is a protocol change: a new profile version, notice to banks and recertification.

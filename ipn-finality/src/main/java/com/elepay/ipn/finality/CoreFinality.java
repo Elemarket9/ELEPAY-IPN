@@ -1,5 +1,6 @@
 package com.elepay.ipn.finality;
 
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.JournalDigest;
 import com.elepay.ipn.kernel.Money;
 import com.elepay.ipn.kernel.NativeResponseSigner;
@@ -91,7 +92,7 @@ public final class CoreFinality {
             c.setAutoCommit(false);
             try{
                 try(var s=c.createStatement()){
-                    s.execute("SET LOCAL lock_timeout='3s'");s.execute("SET LOCAL statement_timeout='5s'");
+                    s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");
                     s.execute("SET LOCAL idle_in_transaction_session_timeout='10s'");
                 }
                 PublicKey pq,ec;

@@ -26,6 +26,7 @@ mkdir -p "$workspace/classes"
 mapfile -t SOURCES < <(find ipn-*/src -name '*.java' | sort)
 javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR" -d "$workspace/classes" "${SOURCES[@]}"
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.verification.ArchitectureChecks .
+java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.verification.ConfigurationChecks .
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.SecurityChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.PostgresChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.ParticipantAuthChecks
