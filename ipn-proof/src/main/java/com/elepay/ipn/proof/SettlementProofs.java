@@ -28,7 +28,7 @@ public final class SettlementProofs {
                     r.getObject("a_request",UUID.class),r.getString("a_signed"),r.getBytes("a_body"),r.getBytes("a_pq"),r.getBytes("a_ec"),
                     r.getBytes("a_ml_dsa"),r.getBytes("a_ecdsa"),aAtt);
                 return new SettlementProof(transfer,r.getString("sender"),r.getString("receiver"),r.getBigDecimal("amount"),
-                    r.getLong("journal_seq"),hex.formatHex(r.getBytes("journal_prev")),hex.formatHex(r.getBytes("journal_hash")),
+                    r.getInt("journal_shard"),r.getLong("journal_seq"),hex.formatHex(r.getBytes("journal_prev")),hex.formatHex(r.getBytes("journal_hash")),
                     instruction,acceptance);
             }
         }

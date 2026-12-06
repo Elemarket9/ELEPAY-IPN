@@ -38,26 +38,47 @@ public final class Witness {
     public record Alarm(String participant,String kind,String detail){
         public String key(){return participant+"|"+kind;}
     }
-    /** What the witness had verified when it last wrote its log: ledger position and funding history. */
-    public record Checkpoint(long sequence,String head,int fundings,String fundingsDigest){}
+    /**
+     * What the witness had verified when it last wrote its log: ledger position and funding history. sequence and
+     * head are journal shard 0's (the only chain before V048); shards lists the other shards that have entries as
+     * "shard:sequence:head" joined by ";", empty when there are none.
+     */
+    public record Checkpoint(long sequence,String head,int fundings,String fundingsDigest,String shards){
+        public Checkpoint{if(shards==null||!shards.matches("([0-9]{1,2}:[0-9]{1,19}:[0-9a-f]{64}(;|$))*"))throw new IllegalArgumentException("shards");}
+        public Checkpoint(long sequence,String head,int fundings,String fundingsDigest){this(sequence,head,fundings,fundingsDigest,"");}
+        /** Shard -> {sequence, head} for every shard named, shard 0 included when it has entries. */
+        Map<Integer,Object[]> heads(){
+            var m=new HashMap<Integer,Object[]>();
+            if(sequence>0)m.put(0,new Object[]{sequence,head});
+            if(!shards.isEmpty())for(String e:shards.split(";")){String[] f=e.split(":");m.put(Integer.parseInt(f[0]),new Object[]{Long.parseLong(f[1]),f[2]});}
+            return m;
+        }
+    }
+    /** One ledger entry read from IPN, with its settlement proof assembled (or the reason it could not be). */
+    private record Entry(int shard,long seq,UUID transfer,String debit,String credit,BigDecimal amount,byte[] prev,byte[] hash,
+                         UUID instructionRequest,SettlementProof proof,String problem){}
 
     private static final byte[] GENESIS=new byte[32];
     private final DataSource db;
     private final TrustAnchor anchor;
     private final SettlementVerifier verifier;
     private final Checkpoint remembered;
-    private long sequence;
-    private byte[] head=GENESIS.clone();
+    private final Map<Integer,Object[]> rememberedHeads;
+    private static final int SHARDS=com.elepay.ipn.kernel.ProtocolLimits.MAX_JOURNAL_SHARD+1;
+    private final long[] sequence=new long[SHARDS];          // V048: verified position per journal shard
+    private final byte[][] head=new byte[SHARDS][];
+    { for(int i=0;i<SHARDS;i++)head[i]=GENESIS.clone(); }
     private final Map<String,BigDecimal> booked=new HashMap<>();
     private final Map<String,Alarm> standing=new HashMap<>();   // ledger-entry alarms persist once found
     private final Map<UUID,String> seenFundings=new LinkedHashMap<>();
-    private final Map<String,Long> instructionUse=new HashMap<>();   // signed instruction -> the one entry it backs
+    private final Map<String,String> instructionUse=new HashMap<>();   // signed instruction -> the one entry it backs
     private Map<String,Alarm> active=new LinkedHashMap<>();
     private List<UUID> fundingOrder=List.of();
 
     public Witness(DataSource db,TrustAnchor anchor,SettlementVerifier verifier,Checkpoint remembered){
         this.db=Objects.requireNonNull(db);this.anchor=Objects.requireNonNull(anchor);this.verifier=Objects.requireNonNull(verifier);
         this.remembered=remembered;
+        this.rememberedHeads=remembered==null?Map.of():remembered.heads();
     }
 
     /** One pass: read a consistent snapshot, verify, compare; then record alarms that started or cleared. */
@@ -111,64 +132,101 @@ public final class Witness {
 
     private void journal(Connection c,Map<String,Alarm> found)throws SQLException{
         int batch=Settings.getInt(Settings.Key.WITNESS_JOURNAL_BATCH);
-        if(sequence>0){         // what was verified must still be there, unchanged
-            try(var p=c.prepareStatement("SELECT seq,entry_hash FROM witness_journal(?,1)")){
-                p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setLong(1,sequence-1);
+        for(int shard=0;shard<SHARDS;shard++){
+            if(sequence[shard]==0)continue;     // what was verified must still be there, unchanged
+            try(var p=c.prepareStatement("SELECT seq,entry_hash FROM witness_journal(?::smallint,?,1)")){
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setInt(1,shard);p.setLong(2,sequence[shard]-1);
                 try(var r=p.executeQuery()){
-                    if(!r.next()||r.getLong(1)!=sequence||!MessageDigest.isEqual(r.getBytes(2),head))
-                        standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+sequence+" changed or vanished after it was verified"));
+                    if(!r.next()||r.getLong(1)!=sequence[shard]||!MessageDigest.isEqual(r.getBytes(2),head[shard]))
+                        standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+shard+"/"+sequence[shard]+" changed or vanished after it was verified"));
                 }
             }
         }
-        while(true){
-            int rows=0;
-            try(var p=c.prepareStatement("SELECT * FROM witness_journal(?,?)")){
-                p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setLong(1,sequence);p.setInt(2,batch);
-                try(var r=p.executeQuery()){while(r.next()){rows++;entry(r);}}
-            }
-            if(rows<batch)break;
+        // Heads first: the snapshot is repeatable read, so the pages below end exactly at these heads.
+        long[] headSeq=new long[SHARDS];byte[][] headHash=new byte[SHARDS][];int heads=0;
+        try(var p=c.prepareStatement("SELECT shard,seq,hash FROM witness_journal_heads()")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=p.executeQuery()){while(r.next()){int sh=r.getInt(1);if(sh>=0&&sh<SHARDS){headSeq[sh]=r.getLong(2);headHash[sh]=r.getBytes(3);heads++;}}}
         }
-        try(var p=c.prepareStatement("SELECT seq,hash FROM witness_chain_head()");var r=p.executeQuery()){
-            if(!r.next()||r.getLong(1)!=sequence||!MessageDigest.isEqual(r.getBytes(2),head))
-                add(found,"*","BROKEN_CHAIN","ledger head does not match the verified chain");
+        if(heads!=SHARDS)add(found,"*","BROKEN_CHAIN","the ledger reports "+heads+" journal shard heads, expected "+SHARDS);
+        int threads=Settings.getInt(Settings.Key.WITNESS_VERIFY_THREADS);
+        try(var pool=threads>1?java.util.concurrent.Executors.newFixedThreadPool(threads,Thread.ofPlatform().daemon().name("witness-verify-",0).factory()):null){
+            for(int shard=0;shard<SHARDS;shard++){
+                while(sequence[shard]<headSeq[shard]){
+                    var page=new ArrayList<Entry>();
+                    try(var p=c.prepareStatement("SELECT * FROM witness_journal(?::smallint,?,?)")){
+                        p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setInt(1,shard);p.setLong(2,sequence[shard]);p.setInt(3,batch);
+                        try(var r=p.executeQuery()){while(r.next())page.add(read(shard,r));}
+                    }
+                    if(page.isEmpty())break;
+                    // Signature checks are the expensive part and independent per entry: run them in parallel,
+                    // then apply the results in ledger order so chains, totals and reuse checks stay sequential.
+                    var verdicts=new ArrayList<java.util.concurrent.Future<String>>();
+                    for(var e:page)verdicts.add(pool==null?java.util.concurrent.CompletableFuture.completedFuture(verify(e)):pool.submit(()->verify(e)));
+                    for(int i=0;i<page.size();i++){
+                        String why;
+                        try{why=verdicts.get(i).get();}
+                        catch(InterruptedException ie){Thread.currentThread().interrupt();throw new SQLException("witness interrupted",ie);}
+                        catch(java.util.concurrent.ExecutionException ee){why="unreadable settlement evidence";}
+                        apply(page.get(i),why);
+                    }
+                    if(page.size()<batch)break;
+                }
+            }
+        }
+        for(int shard=0;shard<SHARDS;shard++){
+            if(headHash[shard]==null)continue;
+            if(headSeq[shard]!=sequence[shard]||!MessageDigest.isEqual(headHash[shard],head[shard]))
+                add(found,"*","BROKEN_CHAIN","ledger head of journal shard "+shard+" does not match the verified chain");
         }
     }
 
-    private void entry(ResultSet r)throws SQLException{
+    private Entry read(int shard,ResultSet r)throws SQLException{
         long seq=r.getLong("seq");UUID transfer=r.getObject("transfer",UUID.class);
         String debit=r.getString("debit"),credit=r.getString("credit");BigDecimal amount=r.getBigDecimal("amount");
-        byte[] prev=r.getBytes("prev_hash"),hash=r.getBytes("entry_hash");
-        if(seq!=sequence+1||!MessageDigest.isEqual(prev,head)||!MessageDigest.isEqual(hash,JournalDigest.hash(prev,seq,transfer,debit,credit,amount)))
-            standing.putIfAbsent("*|BROKEN_CHAIN",new Alarm("*","BROKEN_CHAIN","ledger entry "+seq+" does not continue the verified chain"));
-        if(remembered!=null&&seq==remembered.sequence()&&!HexFormat.of().formatHex(hash).equals(remembered.head()))
-            standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+seq+" differs from the witness log"));
-        String why=proofProblem(r,transfer,debit,credit,amount,seq,prev,hash);
-        if(why==null){      // one signed instruction backs at most one ledger entry (returns carry no signed transfer ID)
-            Long earlier=instructionUse.putIfAbsent(debit+"|"+r.getObject("i_request",UUID.class),seq);
-            if(earlier!=null)why="its signed instruction already backs ledger entry "+earlier;
-        }
-        if(why==null){
-            booked.merge(debit,amount.negate(),BigDecimal::add);booked.merge(credit,amount,BigDecimal::add);
-        }else{
-            standing.putIfAbsent(credit+"|UNSIGNED_SETTLEMENT",new Alarm(credit,"UNSIGNED_SETTLEMENT","ledger entry "+seq+" ("+transfer+"): "+why));
-        }
-        sequence=seq;head=hash;
-    }
-
-    /** Null when the entry carries a settlement proof that verifies against the pinned scheme authority. */
-    private String proofProblem(ResultSet r,UUID transfer,String debit,String credit,BigDecimal amount,long seq,byte[] prev,byte[] hash)throws SQLException{
-        if(r.getString("i_operation")==null||r.getString("a_operation")==null)return "no signed instruction and acceptance behind it";
-        if(r.getString("i_attestation")==null||r.getString("a_attestation")==null)return "a signing key has no scheme-authority attestation";
+        byte[] prev=r.getBytes("prev_hash"),hash=r.getBytes("entry_hash");UUID iRequest=r.getObject("i_request",UUID.class);
+        if(r.getString("i_operation")==null||r.getString("a_operation")==null)
+            return new Entry(shard,seq,transfer,debit,credit,amount,prev,hash,iRequest,null,"no signed instruction and acceptance behind it");
+        if(r.getString("i_attestation")==null||r.getString("a_attestation")==null)
+            return new Entry(shard,seq,transfer,debit,credit,amount,prev,hash,iRequest,null,"a signing key has no scheme-authority attestation");
         try{
             var hex=HexFormat.of();
-            var instruction=new SettlementProof.Signed(debit,r.getString("i_key_id"),r.getString("i_operation"),r.getObject("i_request",UUID.class),
+            var instruction=new SettlementProof.Signed(debit,r.getString("i_key_id"),r.getString("i_operation"),iRequest,
                 r.getString("i_signed"),r.getBytes("i_body"),r.getBytes("i_pq"),r.getBytes("i_ec"),r.getBytes("i_ml_dsa"),r.getBytes("i_ecdsa"),r.getString("i_attestation"));
             var acceptance=new SettlementProof.Signed(credit,r.getString("a_key_id"),r.getString("a_operation"),r.getObject("a_request",UUID.class),
                 r.getString("a_signed"),r.getBytes("a_body"),r.getBytes("a_pq"),r.getBytes("a_ec"),r.getBytes("a_ml_dsa"),r.getBytes("a_ecdsa"),r.getString("a_attestation"));
-            var proof=new SettlementProof(transfer,debit,credit,amount,seq,hex.formatHex(prev),hex.formatHex(hash),instruction,acceptance);
-            var verdict=verifier.verify(proof.encode(),debit,SettlementVerifier.Role.SENDER);
+            var proof=new SettlementProof(transfer,debit,credit,amount,shard,seq,hex.formatHex(prev),hex.formatHex(hash),instruction,acceptance);
+            return new Entry(shard,seq,transfer,debit,credit,amount,prev,hash,iRequest,proof,null);
+        }catch(RuntimeException e){return new Entry(shard,seq,transfer,debit,credit,amount,prev,hash,iRequest,null,"unreadable settlement evidence");}
+    }
+
+    /** Null when the entry's settlement proof verifies against the pinned scheme authority. Thread-safe. */
+    private String verify(Entry e){
+        if(e.problem()!=null)return e.problem();
+        try{
+            var verdict=verifier.verify(e.proof().encode(),e.debit(),SettlementVerifier.Role.SENDER);
             return verdict.valid()?null:verdict.reason();
-        }catch(RuntimeException e){return "unreadable settlement evidence";}
+        }catch(RuntimeException x){return "unreadable settlement evidence";}
+    }
+
+    private void apply(Entry e,String why){
+        int shard=e.shard();long seq=e.seq();String at=shard+"/"+seq;
+        if(seq!=sequence[shard]+1||!MessageDigest.isEqual(e.prev(),head[shard])
+                ||!MessageDigest.isEqual(e.hash(),JournalDigest.hash(shard,e.prev(),seq,e.transfer(),e.debit(),e.credit(),e.amount())))
+            standing.putIfAbsent("*|BROKEN_CHAIN",new Alarm("*","BROKEN_CHAIN","ledger entry "+at+" does not continue the verified chain"));
+        Object[] known=rememberedHeads.get(shard);
+        if(known!=null&&seq==(Long)known[0]&&!HexFormat.of().formatHex(e.hash()).equals(known[1]))
+            standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+at+" differs from the witness log"));
+        if(why==null){      // one signed instruction backs at most one ledger entry (returns carry no signed transfer ID)
+            String earlier=instructionUse.putIfAbsent(e.debit()+"|"+e.instructionRequest(),at);
+            if(earlier!=null)why="its signed instruction already backs ledger entry "+earlier;
+        }
+        if(why==null){
+            booked.merge(e.debit(),e.amount().negate(),BigDecimal::add);booked.merge(e.credit(),e.amount(),BigDecimal::add);
+        }else{
+            standing.putIfAbsent(e.credit()+"|UNSIGNED_SETTLEMENT",new Alarm(e.credit(),"UNSIGNED_SETTLEMENT","ledger entry "+at+" ("+e.transfer()+"): "+why));
+        }
+        sequence[shard]=seq;head[shard]=e.hash();
     }
 
     private void positions(Connection c,Map<String,BigDecimal> funded,Map<String,Alarm> found)throws SQLException{
@@ -206,7 +264,11 @@ public final class Witness {
         }
     }
 
-    public Checkpoint checkpoint(){return new Checkpoint(sequence,HexFormat.of().formatHex(head),fundingOrder.size(),digest(fundingOrder));}
+    public Checkpoint checkpoint(){
+        var hex=HexFormat.of();var shards=new StringBuilder();
+        for(int i=1;i<SHARDS;i++)if(sequence[i]>0)shards.append(shards.isEmpty()?"":";").append(i).append(':').append(sequence[i]).append(':').append(hex.formatHex(head[i]));
+        return new Checkpoint(sequence[0],hex.formatHex(head[0]),fundingOrder.size(),digest(fundingOrder),shards.toString());
+    }
     public List<Alarm> active(){return List.copyOf(active.values());}
 
     private static void add(Map<String,Alarm> found,String who,String kind,String detail){found.putIfAbsent(who+"|"+kind,new Alarm(who,kind,detail));}

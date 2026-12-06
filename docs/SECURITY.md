@@ -169,3 +169,10 @@ Throughput work that must not weaken any money invariant.
 - **Daily cap.** The cap is split into per-stripe allowances that always sum to `daily_limit`; an exhausted allowance triggers an ordered rebalance, and changing `daily_limit` re-spreads at once, so a lowered cap applies immediately.
 - **Overload.** Under saturation a reservation can hit `lock_timeout` or `statement_timeout`; nothing is reserved and the bank retries the same ID. Deadlocks are treated as defects.
 
+## V048 sharded journal
+- **Chains.** The journal is split into shards chosen by transfer ID; each shard is a contiguous hash chain with its own head (`journal_heads`). Shard 0 uses the original V1 hash, unchanged; other shards use a V2 domain that includes the shard number, so an entry cannot be moved into another shard's chain. `chain_head` is now a view: a root over all shard heads, equal to shard 0's head while no other shard has entries, so recovery fences and checkpoints written earlier still match.
+- **Proofs.** Settlement proofs and core finality evidence keep their V1 encoding for shard 0 and use V2 (adding `journal_shard`) otherwise. The bank-side verifier binds the shard into the ledger hash. Its trust path is unchanged: the pinned scheme authority and the banks' signatures only.
+- **Witness.** The witness keeps a cursor and head per shard, checks every shard head against the chain it verified, and records per-shard heads in its log (older log lines still parse). Proof signatures are checked in parallel; results are applied in ledger order, so chain, double-use and balance checks stay sequential.
+- **Deadlock fix.** With settlements no longer serialized on one head, a latent V047 bug surfaced: a `SKIP LOCKED` read can keep a lock on a row it skips after a failed recheck, which deadlocked two reservations rebalancing the same participant. Both quick paths in `position_take` now run in a subtransaction that is rolled back unless it takes the funds. Five repeated 64-thread runs: no deadlocks, no timeouts.
+- **Runtime roles** still have no write on `journal`, `journal_heads` or any money table; settlements still go only through `ipn_decide`.
+

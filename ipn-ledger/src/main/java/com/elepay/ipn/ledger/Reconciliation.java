@@ -1,6 +1,7 @@
 package com.elepay.ipn.ledger;
 
 import com.elepay.ipn.kernel.JournalDigest;
+import com.elepay.ipn.kernel.ProtocolLimits;
 import java.math.BigDecimal;
 import java.security.MessageDigest;
 import java.sql.Connection;
@@ -21,25 +22,37 @@ final class Reconciliation {
     record Head(long sequence, byte[] hash) {}
 
     static boolean check(Connection c) throws SQLException {
-            long seen = 0;
-            byte[] previous = new byte[32];
-            try (var statement = c.prepareStatement("SELECT * FROM journal ORDER BY seq")) {
+            // V048: one contiguous hash chain per journal shard, each ending at that shard's head.
+            var seen = new java.util.HashMap<Integer,Long>();
+            var previous = new java.util.HashMap<Integer,byte[]>();
+            try (var statement = c.prepareStatement("SELECT * FROM journal ORDER BY shard,shard_seq")) {
                 statement.setFetchSize(512);
                 try (var rows = statement.executeQuery()) {
                     while (rows.next()) {
-                        var row = new JournalRow(rows.getLong("seq"),rows.getObject("transfer",UUID.class),
+                        int shard = rows.getInt("shard");
+                        var row = new JournalRow(rows.getLong("shard_seq"),rows.getObject("transfer",UUID.class),
                             rows.getString("debit"),rows.getString("credit"),rows.getBigDecimal("amount"),
                             rows.getBytes("prev_hash"),rows.getBytes("entry_hash"));
-                        seen++;
-                        byte[] computed = JournalDigest.hash(previous,seen,row.transfer(),row.debit(),row.credit(),row.amount());
-                        if (row.sequence()!=seen || !MessageDigest.isEqual(row.previous(),previous)
+                        long next = seen.merge(shard,1L,Long::sum);
+                        byte[] before = previous.getOrDefault(shard,new byte[32]);
+                        byte[] computed = JournalDigest.hash(shard,before,next,row.transfer(),row.debit(),row.credit(),row.amount());
+                        if (row.sequence()!=next || !MessageDigest.isEqual(row.previous(),before)
                                 || !MessageDigest.isEqual(row.hash(),computed)) return false;
-                        previous = computed;
+                        previous.put(shard,computed);
                     }
                 }
             }
-            Head head = one(c,"SELECT seq,hash FROM chain_head WHERE singleton",rs -> new Head(rs.getLong(1),rs.getBytes(2)));
-            if (head == null || head.sequence()!=seen || !MessageDigest.isEqual(head.hash(),previous)) return false;
+            try (var statement = c.prepareStatement("SELECT shard,seq,hash FROM journal_heads ORDER BY shard");
+                 var heads = statement.executeQuery()) {
+                int count = 0;
+                while (heads.next()) {
+                    count++;
+                    int shard = heads.getInt(1);
+                    if (heads.getLong(2)!=seen.getOrDefault(shard,0L)
+                            || !MessageDigest.isEqual(heads.getBytes(3),previous.getOrDefault(shard,new byte[32]))) return false;
+                }
+                if (count!=ProtocolLimits.MAX_JOURNAL_SHARD+1) return false;
+            }
             return !Boolean.TRUE.equals(one(c, """
                 WITH legs AS (
                    SELECT debit AS participant,-amount AS delta FROM journal UNION ALL SELECT credit,amount FROM journal

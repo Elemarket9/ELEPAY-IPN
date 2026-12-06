@@ -23,7 +23,8 @@ import javax.sql.DataSource;
 
 /** Isolated attester, no network-facing signing API and no financial mutation authority. */
 public final class CoreFinality {
-    private static final String DOMAIN="ELEPAY-IPN-CORE-LEDGER-FINALITY-DEVELOPMENT-V1";
+    /** V1: journal shard 0 (all evidence before V048, unchanged). V2: a journal_shard field follows SETTLED_FINAL. */
+    private static final String DOMAIN="ELEPAY-IPN-CORE-LEDGER-FINALITY-DEVELOPMENT-V1",DOMAIN_V2="ELEPAY-IPN-CORE-LEDGER-FINALITY-DEVELOPMENT-V2";
     private final DataSource source;
     private final String keyId;
     private final ResponseSigningBackend backend;
@@ -31,12 +32,19 @@ public final class CoreFinality {
         if(keyId==null||!keyId.matches("[A-Za-z0-9_-]{1,64}"))throw new IllegalArgumentException("key ID");
         this.source=Objects.requireNonNull(source);this.keyId=keyId;this.backend=Objects.requireNonNull(backend);
     }
-    public record Evidence(String keyId,UUID transfer,String sender,String receiver,BigDecimal amount,long sequence,
+    public record Evidence(String keyId,UUID transfer,String sender,String receiver,BigDecimal amount,int shard,long sequence,
                            String previousHash,String journalHash,String paymentDigest,Instant decidedAt){}
     public static Evidence parse(byte[] body){
         if(body==null||body.length>2048)throw new IllegalArgumentException("evidence");
         for(byte b:body)if(b!=10&&(b<32||b>126))throw new IllegalArgumentException("evidence encoding");
-        String[] f=new String(body,StandardCharsets.US_ASCII).split("\\n",-1);
+        String[] raw=new String(body,StandardCharsets.US_ASCII).split("\\n",-1);
+        int shard=0;String[] f=raw;
+        if(raw.length==14&&DOMAIN_V2.equals(raw[0])){
+            if(!raw[8].matches("[1-9][0-9]?"))throw new IllegalArgumentException("journal shard");
+            shard=Integer.parseInt(raw[8]);
+            if(shard>com.elepay.ipn.kernel.ProtocolLimits.MAX_JOURNAL_SHARD)throw new IllegalArgumentException("journal shard");
+            f=new String[13];System.arraycopy(raw,0,f,0,8);System.arraycopy(raw,9,f,8,5);f[0]=DOMAIN;
+        }
         if(f.length!=13||!DOMAIN.equals(f[0])||!f[1].matches("[A-Za-z0-9_-]{1,64}")
             ||!"GHS".equals(f[6])||!"SETTLED_FINAL".equals(f[7])||!f[8].matches("[1-9][0-9]{0,18}")
             ||!f[9].matches("[0-9a-f]{64}")||!f[10].matches("[0-9a-f]{64}")||!f[11].matches("[0-9a-f]{64}")
@@ -46,9 +54,9 @@ public final class CoreFinality {
         BigDecimal amount=Money.parse(f[5]);long sequence=Long.parseLong(f[8]);
         if(f[3].equals(f[4]))throw new IllegalArgumentException("same participant");
         var hex=HexFormat.of();
-        if(!MessageDigest.isEqual(hex.parseHex(f[10]),JournalDigest.hash(hex.parseHex(f[9]),sequence,id,f[3],f[4],amount)))
+        if(!MessageDigest.isEqual(hex.parseHex(f[10]),JournalDigest.hash(shard,hex.parseHex(f[9]),sequence,id,f[3],f[4],amount)))
             throw new IllegalArgumentException("journal digest mismatch");
-        return new Evidence(f[1],id,f[3],f[4],amount,sequence,f[9],f[10],f[11],Instant.parse(f[12]));
+        return new Evidence(f[1],id,f[3],f[4],amount,shard,sequence,f[9],f[10],f[11],Instant.parse(f[12]));
     }
     /** Client must use independently provisioned core keys, not gateway response keys. */
     public static boolean verify(byte[] body,byte[] pqSignature,byte[] ecSignature,PublicKey pq,PublicKey ec,

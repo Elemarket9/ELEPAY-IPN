@@ -50,7 +50,7 @@ public final class SettlementVerifier {
         if(why!=null)return Verdict.fail("receiver acceptance: "+why);
         why=semantics(p);
         if(why!=null)return Verdict.fail(why);
-        byte[] expected=JournalDigest.hash(SettlementProof.hex(p.journalPrevious()),p.journalSequence(),p.transfer(),p.sender(),p.receiver(),p.amount());
+        byte[] expected=JournalDigest.hash(p.journalShard(),SettlementProof.hex(p.journalPrevious()),p.journalSequence(),p.transfer(),p.sender(),p.receiver(),p.amount());
         if(!MessageDigest.isEqual(expected,SettlementProof.hex(p.journalHash())))return Verdict.fail("ledger entry does not bind these parties and amount");
         return new Verdict(true,"verified",p.transfer(),p.sender(),p.receiver(),p.amount());
     }

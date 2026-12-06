@@ -61,6 +61,7 @@ public final class Settings {
         RISK_POLL_MS(1000, 100, 60000, "Milliseconds between financial risk worker passes."),
         WITNESS_POLL_MS(1000, 100, 60000, "Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance."),
         WITNESS_JOURNAL_BATCH(500, 1, 10000, "Ledger entries the witness reads per query while catching up."),
+        WITNESS_VERIFY_THREADS(4, 1, 64, "Threads the witness uses to check settlement proof signatures in parallel. Results are applied in ledger order."),
         OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per run of the operator overdue sweep.");
 
         private final long defaultValue, min, max;

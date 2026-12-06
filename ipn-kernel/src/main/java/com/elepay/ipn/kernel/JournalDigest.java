@@ -13,10 +13,20 @@ public final class JournalDigest {
     private JournalDigest() {}
 
     public static byte[] hash(byte[] previous, long sequence, UUID transfer, String debit, String credit, BigDecimal amount) {
+        return hash(0, previous, sequence, transfer, debit, credit, amount);
+    }
+
+    /**
+     * Entry hash within one journal shard (V048). Shard 0 is the original V1 chain, unchanged; other shards use a
+     * V2 domain that binds the shard number, so an entry cannot be replayed into another shard's chain.
+     */
+    public static byte[] hash(int shard, byte[] previous, long sequence, UUID transfer, String debit, String credit, BigDecimal amount) {
+        if (shard < 0 || shard > ProtocolLimits.MAX_JOURNAL_SHARD) throw new IllegalArgumentException("journal shard");
         try {
             var encoded = new ByteArrayOutputStream();
             try (var data = new DataOutputStream(encoded)) {
-                data.write("ELEPAY-IPN-JOURNAL-JAVA-V1\0".getBytes(StandardCharsets.US_ASCII));
+                if (shard == 0) data.write("ELEPAY-IPN-JOURNAL-JAVA-V1\0".getBytes(StandardCharsets.US_ASCII));
+                else { data.write("ELEPAY-IPN-JOURNAL-JAVA-V2\0".getBytes(StandardCharsets.US_ASCII)); data.writeShort(shard); }
                 data.write(previous);
                 data.writeLong(sequence);
                 data.writeLong(transfer.getMostSignificantBits());
