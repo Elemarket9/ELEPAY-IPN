@@ -3,6 +3,7 @@ package com.elepay.ipn.witness;
 import com.elepay.ipn.kernel.JournalDigest;
 import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.proof.FundingInstruction;
+import com.elepay.ipn.proof.SettlementStatement;
 import com.elepay.ipn.proof.SettlementProof;
 import com.elepay.ipn.proof.SettlementVerifier;
 import com.elepay.ipn.proof.TrustAnchor;
@@ -87,6 +88,7 @@ public final class Witness {
         try(Connection c=db.getConnection()){
             c.setAutoCommit(false);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setReadOnly(true);
             Map<String,BigDecimal> funded=fundings(c,found);
+            settlementAccount(c,found);
             journal(c,found);
             positions(c,funded,found);
             c.commit();
@@ -96,8 +98,38 @@ public final class Witness {
         return List.copyOf(found.values());
     }
 
+    private record Movement(java.time.Instant signedAt,BigDecimal amount){}
+    private List<Movement> movements=List.of();
+
+    /**
+     * V069: the settlement account at the RTGS must hold exactly the liquidity the agent signed into IPN. For each
+     * agent-signed statement, the balance must equal every verified FUND minus every verified DEFUND the agent signed
+     * up to the statement's moment. Trusts only the pinned scheme authority, never the IPN database's totals.
+     */
+    private void settlementAccount(Connection c,Map<String,Alarm> found)throws SQLException{
+        try(var p=c.prepareStatement("SELECT * FROM witness_settlement_statements()")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    UUID id=r.getObject("statement_id",UUID.class);
+                    SettlementStatement s;
+                    try{s=SettlementStatement.decode(r.getString("encoded"));}
+                    catch(RuntimeException e){add(found,"*","INVALID_STATEMENT","settlement statement "+id+": unreadable");continue;}
+                    String why=!s.id().equals(id)||s.balance().compareTo(r.getBigDecimal("balance"))!=0?"stored terms differ from the signed statement":s.verify(anchor);
+                    if(why!=null){add(found,"*","INVALID_STATEMENT","settlement statement "+id+": "+why);continue;}
+                    BigDecimal signedIn=BigDecimal.ZERO;
+                    for(var m:movements)if(!m.signedAt().isAfter(s.asOf()))signedIn=signedIn.add(m.amount());
+                    if(signedIn.compareTo(s.balance())!=0)
+                        add(found,"*","SETTLEMENT_ACCOUNT_MISMATCH","settlement account "+s.account()+" held "+s.balance().toPlainString()
+                            +" GHS at "+s.asOf()+" but signed funding into IPN totals "+signedIn.toPlainString()+" GHS");
+                }
+            }
+        }
+    }
+
     private Map<String,BigDecimal> fundings(Connection c,Map<String,Alarm> found)throws SQLException{
         var funded=new HashMap<String,BigDecimal>();var order=new ArrayList<UUID>();var present=new LinkedHashSet<UUID>();
+        movements=new ArrayList<>();
         try(var p=c.prepareStatement("SELECT * FROM witness_fundings()")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var r=p.executeQuery()){
@@ -114,6 +146,7 @@ public final class Witness {
                         else why=f.verify(anchor);
                         if(why==null){
                             funded.merge(who,"FUND".equals(f.direction())?f.amount():f.amount().negate(),BigDecimal::add);
+                            movements.add(new Movement(f.signedAt(),"FUND".equals(f.direction())?f.amount():f.amount().negate()));
                             seenFundings.putIfAbsent(id,encoded);
                         }
                     }catch(RuntimeException e){why="unreadable funding instruction";}

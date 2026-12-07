@@ -70,6 +70,7 @@ public final class WitnessChecks {
         var clean=mine(witness.pass());
         check(clean.isEmpty(),"funded banks and a signed settlement are fully explained: "+clean);
         System.out.println("PASS: witness explains every balance from signed funding and a bank-signed settlement");
+        settlementAccount(witness);
         stripedUnderLoad(login);
 
         // The owner cannot simply raise an opening balance.
@@ -168,6 +169,35 @@ public final class WitnessChecks {
         check(passes.get()>0&&seen.isEmpty(),"witness found nothing across "+passes.get()+" concurrent passes and a final one: "+seen.stream().limit(3).toList());
         check(count("SELECT count(*) FROM position_stripes WHERE participant='"+h1+"' AND reserved<>0")==0,"no reservation left on any stripe");
         System.out.println("PASS: 50 threads through a 16-stripe participant; the witness found every balance explained in "+passes.get()+" concurrent passes");
+    }
+    /** V069: the settlement account at the RTGS must hold exactly the liquidity the agent signed into IPN. */
+    private void settlementAccount(Witness witness)throws Exception{
+        Instant now=Instant.now();
+        BigDecimal signedIn=BigDecimal.ZERO;      // every funding verified under this run's authority, across all tests
+        try(var c=owner.getConnection();var s=c.createStatement();var r=s.executeQuery("SELECT encoded FROM funding_instructions")){
+            while(r.next()){
+                FundingInstruction f;
+                try{f=FundingInstruction.decode(r.getString(1));}catch(RuntimeException unreadable){continue;}
+                if(f.verify(anchor)==null&&!f.signedAt().isAfter(now))signedIn=signedIn.add("FUND".equals(f.direction())?f.amount():f.amount().negate());
+            }
+        }
+        statement(signedIn,now,agentPq,agentEc,agentAttestation);
+        check(witness.pass().stream().noneMatch(a->a.kind().equals("SETTLEMENT_ACCOUNT_MISMATCH")||a.kind().equals("INVALID_STATEMENT")),
+            "a statement matching the signed funding raises nothing");
+        statement(signedIn.subtract(new BigDecimal("1.00")),now,agentPq,agentEc,agentAttestation);
+        check(witness.pass().stream().anyMatch(a->a.kind().equals("SETTLEMENT_ACCOUNT_MISMATCH")),"1 GHS short in the settlement account is caught");
+        KeyPair fakePq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),fakeEc=ec();
+        String rogue=KeyAttestation.issue(FundingInstruction.AGENT,"agent-1",fakePq.getPublic(),fakeEc.getPublic(),Instant.now().minus(Duration.ofHours(1)),
+            Instant.now().plus(Duration.ofDays(1)),"scheme-2026",fakePq.getPrivate(),fakeEc.getPrivate()).encode();
+        statement(signedIn,now,fakePq,fakeEc,rogue);
+        check(witness.pass().stream().anyMatch(a->a.kind().equals("INVALID_STATEMENT")),"a statement not signed under the scheme authority is refused");
+        try(var c=runtime.getConnection();var s=c.createStatement()){s.execute("SELECT ipn_record_settlement_statement('x')");throw new AssertionError("runtime recorded a statement");}
+        catch(SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+        System.out.println("PASS: settlement account statements reconcile against signed funding; a shortfall and a forged statement are caught");
+    }
+    private void statement(BigDecimal balance,Instant asOf,KeyPair pq,KeyPair ec,String attestation)throws Exception{
+        var s=com.elepay.ipn.proof.SettlementStatement.issue(UUID.randomUUID(),"IPN-SETTLEMENT",balance,asOf,"agent-1",pq.getPublic(),ec.getPublic(),attestation,pq.getPrivate(),ec.getPrivate());
+        try(var c=owner.getConnection();var p=c.prepareStatement("SELECT ipn_record_settlement_statement(?)")){p.setString(1,s.encode());p.execute();}
     }
     private void fund(String who,String direction,String amount,KeyPair pq,KeyPair ec,String attestation)throws Exception{
         var f=FundingInstruction.issue(UUID.randomUUID(),who,direction,new BigDecimal(amount),"agent-1",pq.getPublic(),ec.getPublic(),attestation,pq.getPrivate(),ec.getPrivate());

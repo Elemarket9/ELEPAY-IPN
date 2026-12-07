@@ -225,3 +225,8 @@ Throughput work that must not weaken any money invariant.
 - **Same claim rules.** The three clearing claim functions now read `dispatch_queue` (filled by triggers when a request becomes dispatchable, emptied when its receipt is written) instead of each bank's whole history. Every condition of the old query is still checked at claim time, and the same row lock and `native_dispatch_leases` lease are taken, so V060/V061 crash recovery is unchanged.
 - **Access.** Only the owner's triggers write the queue; the runtime cannot read or change it.
 - **Tested.** `DispatchQueueAdversarialTest` checks that the queue equals the old history definition across the whole test database, and that a claim stays under 250 ms with 100,000 processed requests behind it.
+
+## V069 settlement account reconciliation and indirect participants
+- **Trust path.** The witness verifies each settlement-account statement against the pinned scheme authority (the settlement agent's attested keys), exactly as for funding, and compares it with its own sum of verified signed funding, never with IPN's totals. A shortfall raises `SETTLEMENT_ACCOUNT_MISMATCH`; an unverifiable statement raises `INVALID_STATEMENT`. Both alert only; neither pauses anyone.
+- **Storage.** Statements are append-only and recorded by the owner (`ipn_record_settlement_statement`), like funding; the runtime and gateways cannot read or write them.
+- **Indirect register.** Owner-only and identifiers only. A direct participant cannot also be indirect, and a defaulted or exited participant cannot take on new indirect participants.
