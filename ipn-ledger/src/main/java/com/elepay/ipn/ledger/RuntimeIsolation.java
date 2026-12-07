@@ -16,7 +16,7 @@ public final class RuntimeIsolation {
                   AND NOT has_schema_privilege(session_user,'public','CREATE')
                   AND NOT EXISTS(SELECT 1 FROM pg_roles other_role
                     WHERE other_role.rolname IN ('ipn_finality','ipn_emergency','ipn_maker','ipn_checker',
-                      'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness')
+                      'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness','ipn_claim_intake')
                       AND pg_has_role(session_user,other_role.oid,'MEMBER'))
                   AND NOT EXISTS(
                     SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
@@ -28,7 +28,7 @@ public final class RuntimeIsolation {
                        'governance_proposals','governance_audit','customer_payment_observations',
                        'customer_review_requirements','customer_review_decisions','participants','participant_event_cursor',
                        'authenticated_requests','ingress_inbox','native_dispatch_leases','funding_instructions',
-                       'witness_alarms','recovery_reviews','recovery_approvals')
+                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations')
                     AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                       OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
@@ -43,6 +43,7 @@ public final class RuntimeIsolation {
                   AND NOT pg_has_role(current_user,'ipn_gateway','MEMBER')
                   AND NOT pg_has_role(current_user,'ipn_authority','MEMBER')
                   AND NOT has_function_privilege(current_user,'public.authority_record(text,uuid,text,jsonb)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_funding_record(uuid,text,uuid,text,text,text,text,bytea,bytea)','EXECUTE')
                 FROM pg_roles WHERE rolname=current_user
                 """)) {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");

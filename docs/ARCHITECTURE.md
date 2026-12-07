@@ -81,3 +81,5 @@ Roles: `gateway`, `clearing`, `authority`, `finality`, `security-monitor`, `audi
 Create `ipn-<name>/pom.xml` with the parent and only the dependencies the table allows. Add the module to the parent `pom.xml`, to `ArchitectureChecks.ALLOWED`, and to the tables above. Wire a role into `Ipn` if it runs as its own process.
 
 Claim-only restoration is described in [CLAIMABLE_GLOBAL_PAYOUTS.md](CLAIMABLE_GLOBAL_PAYOUTS.md). Intake has no ledger dependency and cannot mark funds available.
+
+V073 adds clearing-only claim holds to the existing ledger and independent witness verification through the claims module (which itself cannot reach the ledger). No claim redemption or automatic routing is enabled.

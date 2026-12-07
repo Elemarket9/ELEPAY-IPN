@@ -20,7 +20,7 @@ public final class ArchitectureChecks {
         Map.entry("ipn-clearing",Set.of("ipn-kernel","ipn-iso20022","ipn-ledger")),
         Map.entry("ipn-proof",Set.of("ipn-kernel","ipn-iso20022")),
         Map.entry("ipn-claims",Set.of("ipn-kernel","ipn-proof")),
-        Map.entry("ipn-witness",Set.of("ipn-kernel","ipn-iso20022","ipn-proof")),
+        Map.entry("ipn-witness",Set.of("ipn-kernel","ipn-iso20022","ipn-proof","ipn-claims")),
         Map.entry("ipn-gateway",Set.of("ipn-kernel","ipn-iso20022","ipn-proof")),
         Map.entry("ipn-authority",Set.of("ipn-kernel","ipn-iso20022","ipn-proof")),
         Map.entry("ipn-finality",Set.of("ipn-kernel")),
