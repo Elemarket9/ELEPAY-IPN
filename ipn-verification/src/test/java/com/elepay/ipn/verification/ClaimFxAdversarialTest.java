@@ -28,7 +28,7 @@ final class ClaimFxAdversarialTest extends AdversarialFixture{
         assertEquals(new BigDecimal("1.02"),ClaimFxQuote.Price.calculate(new BigDecimal("1"),new BigDecimal("1.015"),0).gross());
     }
     @Test void freshSignedQuoteBindsOnceWithoutCreatingLiquidity()throws Exception{
-        participant(BANK,"1000");
+        participant(BANK,"2000");
         exec(owner,"CREATE ROLE test_fx_intake LOGIN NOSUPERUSER CONNECTION LIMIT 4 IN ROLE ipn_claim_intake PASSWORD 'disposable-fx-intake-password'");
         exec(owner,"CREATE ROLE test_fx_authority LOGIN NOSUPERUSER CONNECTION LIMIT 4 IN ROLE ipn_authority PASSWORD 'disposable-fx-authority-password'");
         var intakeDb=login("test_fx_intake","disposable-fx-intake-password");
@@ -73,8 +73,63 @@ final class ClaimFxAdversarialTest extends AdversarialFixture{
         refused(runtime,"42501","SELECT * FROM claim_fx_quotes");
         refused(intakeDb,"42501","SELECT * FROM claim_fx_quotes");
         assertEquals(0,reserved(BANK).signum());
-        assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
+        assertEquals(0,total(BANK).compareTo(new BigDecimal("2000")));
         assertTrue(store.reconcile());
+        verifyExecution(claim,quote,signer,anchor,schemePq,schemeEc,authDb);
+    }
+    private void verifyExecution(ClaimIntent claim,ClaimFxQuote.Quote quote,TestMandates.Signer partner,TrustAnchor anchor,
+            KeyPair schemePq,KeyPair schemeEc,PGSimpleDataSource authDb)throws Exception{
+        var sponsor=mandates.signer(BANK);
+        var att=KeyAttestation.issue(BANK,sponsor.keyId(),sponsor.pq().getPublic(),sponsor.ec().getPublic(),
+            Instant.now().minusSeconds(60),Instant.now().plusSeconds(3600),anchor.keyId(),schemePq.getPrivate(),schemeEc.getPrivate());
+        try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES(?,?,?)")){
+            p.setString(1,BANK);p.setString(2,sponsor.keyId());p.setString(3,att.encode());p.executeUpdate();
+        }
+        var funds=new ClaimFundingAuthority(authDb,domain,anchor);
+        var money=new com.elepay.ipn.ledger.ClaimReservations(runtime);
+        assertEquals("P3501",assertThrows(SQLException.class,()->funds.authorize(funding(claim,sponsor))).getSQLState());
+        assertEquals("P3501",assertThrows(SQLException.class,()->money.reserve(claim.id())).getSQLState());
+        assertEquals(0,reserved(BANK).signum());
+        Instant at=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var evidence=new FxExecutionEvidence(quote.request(),PARTNER,quote.offer().partnerReference(),quote.offer().rate(),
+            quote.price(),claim.digest(domain),partner.keyId(),sponsor.keyId(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),at,at,at);
+        var ip=signExecution(evidence,partner,FxExecutionEvidence.Role.PARTNER);
+        var sp=signExecution(evidence,sponsor,FxExecutionEvidence.Role.SPONSOR);
+        var authority=new FxExecutionAuthority(authDb,domain,anchor);
+        var changed=new FxExecutionEvidence(evidence.request(),evidence.partner(),evidence.partnerReference(),evidence.rate(),
+            evidence.price(),evidence.intentDigest(),evidence.partnerKey(),evidence.sponsorKey(),UUID.randomUUID(),evidence.allocationReference(),
+            evidence.partnerProof(),evidence.sponsorProof(),at,at,at);
+        assertThrows(GeneralSecurityException.class,()->authority.confirm(changed,ip.pq(),ip.ec(),sp.pq(),sp.ec()));
+        assertThrows(GeneralSecurityException.class,()->authority.confirm(evidence,ip.pq(),ip.ec(),ip.pq(),ip.ec()));
+        try(var workers=Executors.newFixedThreadPool(2)){
+            var a=workers.submit(()->authority.confirm(evidence,ip.pq(),ip.ec(),sp.pq(),sp.ec()));
+            var b=workers.submit(()->authority.confirm(evidence,ip.pq(),ip.ec(),sp.pq(),sp.ec()));
+            assertEquals(claim.id(),a.get());assertEquals(a.get(),b.get());
+        }
+        var ci=signExecution(changed,partner,FxExecutionEvidence.Role.PARTNER);
+        var cs=signExecution(changed,sponsor,FxExecutionEvidence.Role.SPONSOR);
+        assertEquals("23505",assertThrows(SQLException.class,()->authority.confirm(changed,ci.pq(),ci.ec(),cs.pq(),cs.ec())).getSQLState());
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM claim_fx_execution_receipts WHERE claim_id='"+claim.id()+"'").intValueExact());
+        assertEquals(0,reserved(BANK).signum());
+        assertEquals(0,total(BANK).compareTo(new BigDecimal("2000")));
+        funds.authorize(funding(claim,sponsor));
+        assertEquals(com.elepay.ipn.ledger.ClaimReservations.State.RESERVED,money.reserve(claim.id()));
+        assertEquals(0,reserved(BANK).compareTo(claim.amount()));
+        assertEquals(0,total(BANK).compareTo(new BigDecimal("2000")));
+        assertTrue(store.reconcile());
+        try(var c=authDb.getConnection();var p=c.prepareStatement("SELECT state FROM claim_fx_reconciliation(?,NULL,10)")){
+            p.setString(1,BANK);try(var row=p.executeQuery()){assertTrue(row.next());assertEquals("RESERVATION_RECORDED",row.getString(1));assertFalse(row.next());}
+        }
+        refused(runtime,"42501","SELECT * FROM claim_fx_execution_receipts");
+    }
+    private ClaimFundingAuthorization.Request funding(ClaimIntent claim,TestMandates.Signer sponsor)throws Exception{
+        UUID id=UUID.randomUUID();Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);String digest=claim.digest(domain);
+        var m=ClaimFundingAuthorization.message(claim.id(),id,BANK,sponsor.keyId(),sponsor.cert(),now,digest,domain);
+        var sig=TestMandates.sign(sponsor,m.operation(),id,now,m.body());
+        return new ClaimFundingAuthorization.Request(claim.id(),id,BANK,sponsor.keyId(),sponsor.cert(),now,digest,sig.pq(),sig.ec());
+    }
+    private TestMandates.Signed signExecution(FxExecutionEvidence e,TestMandates.Signer k,FxExecutionEvidence.Role role)throws Exception{
+        var m=e.message(role,domain);return TestMandates.sign(k,m.operation(),m.requestId(),m.timestamp(),m.body());
     }
     private ClaimFxQuote.Request request(String amount){
         return new ClaimFxQuote.Request(UUID.randomUUID(),UUID.randomUUID(),"PLATFORM-FX",UUID.randomUUID(),BANK,"USD",new BigDecimal(amount));
