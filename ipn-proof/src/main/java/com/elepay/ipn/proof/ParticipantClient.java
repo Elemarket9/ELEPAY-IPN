@@ -1,0 +1,142 @@
+package com.elepay.ipn.proof;
+
+import com.elepay.ipn.kernel.HybridVerifier;
+import com.elepay.ipn.kernel.NativeResponseSigner;
+import com.elepay.ipn.kernel.SigningDomain;
+import com.elepay.ipn.kernel.ProtocolLimits;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.ByteBuffer;
+import java.security.*;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.Flow;
+import javax.net.ssl.SSLContext;
+
+/** Bank-side native transport. No database, server private keys, automatic payment retry or finality inference. */
+public final class ParticipantClient {
+    public enum Operation {
+        CREDIT("/v1/messages","pacs.008"), DECISION("/v1/messages","pacs.002"),
+        INQUIRY("/v1/messages","pacs.028"), RETURN("/v1/messages","pacs.004"),
+        STATUS("/v1/requests/status","ipn.status"), EVENTS("/v1/events","ipn.events"),
+        DELIVERY("/v1/delivery","ipn.delivery"), DIRECTORY("/v1/participants","ipn.directory.list"),
+        RESOLVE("/v1/participants/resolve","ipn.directory"), COP_REQUEST("/v1/cop/request","ipn.cop.request"),
+        COP_PENDING("/v1/cop/pending","ipn.cop.pending"), COP_ANSWER("/v1/cop/answer","ipn.cop.answer"),
+        COP_STATUS("/v1/cop/status","ipn.cop.status"), LIQUIDITY("/v1/liquidity","ipn.liquidity"),
+        LIQUIDITY_ALERTS("/v1/liquidity/alerts","ipn.liquidity.alerts"), FINALITY("/v1/finality","ipn.finality"),
+        SETTLEMENT_PROOF("/v1/settlement-proof","ipn.settlement.proof"),
+        RISK_ALERTS("/v1/risk/customer-alerts","ipn.customer.alerts"),
+        REVIEW("/v1/risk/customer-review","ipn.customer.review"),
+        REVIEW_STATUS("/v1/risk/customer-review/status","ipn.customer.review.status");
+        private final String path, code;
+        Operation(String path,String code){this.path=path;this.code=code;}
+    }
+    /** Institution supplies its own HSM/provider implementation; the transport never exports private keys. */
+    public interface Signer {
+        byte[] pq(byte[] input)throws GeneralSecurityException;
+        byte[] ec(byte[] input)throws GeneralSecurityException;
+    }
+    /** Must resolve current, independently provisioned participant-specific response key metadata. */
+    public interface Trust { ResponseKey resolve(String keyId)throws GeneralSecurityException; }
+    public record ResponseKey(String id,PublicKey pq,PublicKey ec,Instant from,Instant until,boolean revoked){}
+    public record Prepared(Operation operation,HybridVerifier.Message message,byte[] pq,byte[] ec){
+        public Prepared { Objects.requireNonNull(operation);Objects.requireNonNull(message);
+            if(!operation.code.equals(message.operation()))throw new IllegalArgumentException("operation mismatch");
+            pq=pq.clone();ec=ec.clone(); }
+        @Override public byte[] pq(){return pq.clone();}
+        @Override public byte[] ec(){return ec.clone();}
+    }
+    public record VerifiedResponse(int status,byte[] body){
+        public VerifiedResponse{body=body.clone();}
+        @Override public byte[] body(){return body.clone();}
+        /** Transport admission is never financial finality. */
+        public boolean queued(){return status==202;}
+    }
+    private final URI origin;
+    private final String participant,keyId;
+    private final SigningDomain domain;
+    private final Clock clock;
+    private final Signer signer;
+    private final Trust trust;
+    private final HttpClient http;
+    private final Duration timeout;
+    private static final int MAX_REPLY=2*1024*1024;
+    public ParticipantClient(URI origin,String participant,String keyId,SigningDomain domain,Clock clock,
+                             SSLContext mutualTls,Signer signer,Trust trust,Duration timeout){
+        if(!"https".equals(origin.getScheme())||origin.getHost()==null||origin.getUserInfo()!=null||
+            origin.getQuery()!=null||origin.getFragment()!=null||!(origin.getPath().isEmpty()||origin.getPath().equals("/")))
+            throw new IllegalArgumentException("HTTPS gateway origin required");
+        if(timeout.isZero()||timeout.isNegative()||timeout.compareTo(Duration.ofMinutes(2))>0)
+            throw new IllegalArgumentException("invalid timeout");
+        this.origin=origin;this.participant=Objects.requireNonNull(participant);this.keyId=Objects.requireNonNull(keyId);
+        this.domain=Objects.requireNonNull(domain);this.clock=Objects.requireNonNull(clock);
+        this.signer=Objects.requireNonNull(signer);this.trust=Objects.requireNonNull(trust);this.timeout=timeout;
+        var tls=new javax.net.ssl.SSLParameters();tls.setProtocols(new String[]{"TLSv1.3"});tls.setEndpointIdentificationAlgorithm("HTTPS");
+        this.http=HttpClient.newBuilder().sslContext(Objects.requireNonNull(mutualTls)).sslParameters(tls)
+            .connectTimeout(timeout).version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).build();
+    }
+    /** Persist the exact Prepared envelope before first submission; never generate a new UUID on ambiguous admission. */
+    public Prepared prepare(Operation op,byte[] body)throws GeneralSecurityException{
+        return prepareWithId(op,body,UUID.randomUUID());
+    }
+    /** Only the review connector may bind the transport UUID to a durable, independently issued grant. */
+    Prepared prepareReview(UUID id,byte[] body)throws GeneralSecurityException{
+        com.elepay.ipn.kernel.ParticipantProtocol.validateBody("ipn.customer.review",body);
+        return prepareWithId(Operation.REVIEW,body,id);
+    }
+    private Prepared prepareWithId(Operation op,byte[] body,UUID id)throws GeneralSecurityException{
+        var msg=new HybridVerifier.Message(participant,keyId,op.code,id,clock.instant(),body);
+        if(!op.path.equals("/v1/messages")&&body.length>ProtocolLimits.MAX_COMMAND_BYTES)
+            throw new IllegalArgumentException("command too large");
+        byte[] input=HybridVerifier.signingInput(msg,domain);
+        return new Prepared(op,msg,signer.pq(input.clone()),signer.ec(input.clone()));
+    }
+    public VerifiedResponse send(Prepared prepared)throws java.io.IOException,InterruptedException,GeneralSecurityException{
+        var m=prepared.message();
+        if(!participant.equals(m.participant())||!keyId.equals(m.keyId())||
+            Duration.between(clock.instant(),m.timestamp()).abs().compareTo(ProtocolLimits.MAX_SIGNATURE_SKEW)>0)
+            throw new GeneralSecurityException("wrong participant/key or stale envelope; query original request status");
+        var b64=Base64.getEncoder();
+        var request=HttpRequest.newBuilder(origin.resolve(prepared.operation().path)).timeout(timeout)
+            .header("Content-Type","application/octet-stream").header("X-IPN-Operation",m.operation())
+            .header("X-IPN-Key",m.keyId()).header("X-IPN-Request",m.requestId().toString())
+            .header("X-IPN-Time",m.timestamp().toString()).header("X-IPN-PQ",b64.encodeToString(prepared.pq()))
+            .header("X-IPN-EC",b64.encodeToString(prepared.ec())).POST(HttpRequest.BodyPublishers.ofByteArray(m.body())).build();
+        var response=http.send(request,info->boundedReply());
+        try{
+            var h=response.headers();String id=one(h,"X-IPN-Response-Key");
+            var proof=new NativeResponseSigner.Proof(id,Instant.parse(one(h,"X-IPN-Response-Time")),
+                Base64.getDecoder().decode(one(h,"X-IPN-Response-PQ")),Base64.getDecoder().decode(one(h,"X-IPN-Response-EC")));
+            var key=trust.resolve(id);
+            verifyResponse(domain,clock.instant(),m,response.statusCode(),response.body(),proof,key);
+            return new VerifiedResponse(response.statusCode(),response.body());
+        }catch(RuntimeException e){throw new GeneralSecurityException("unverified response; payment outcome unknown",e);}
+    }
+    public static void verifyResponse(SigningDomain domain,Instant now,HybridVerifier.Message request,int status,
+                                      byte[] body,NativeResponseSigner.Proof proof,ResponseKey key)throws GeneralSecurityException{
+        if(key==null||!NativeResponseSigner.verifyBound(request.participant(),key.id(),key.pq(),key.ec(),key.from(),key.until(),
+            key.revoked(),now,request,status,body,proof,domain))
+            throw new GeneralSecurityException("unverified response; payment outcome unknown");
+    }
+    private static String one(HttpHeaders h,String name)throws GeneralSecurityException{
+        var values=h.allValues(name);if(values.size()!=1)throw new GeneralSecurityException("missing or ambiguous response proof");
+        return values.getFirst();
+    }
+    private static HttpResponse.BodySubscriber<byte[]> boundedReply(){
+        var delegate=HttpResponse.BodySubscribers.ofByteArray();
+        return new HttpResponse.BodySubscriber<>(){
+            private Flow.Subscription subscription;private long received;private boolean failed;
+            public CompletionStage<byte[]> getBody(){return delegate.getBody();}
+            public void onSubscribe(Flow.Subscription s){subscription=s;delegate.onSubscribe(s);}
+            public void onNext(List<ByteBuffer> buffers){
+                if(failed)return;
+                for(var b:buffers){received+=b.remaining();if(received>MAX_REPLY){failed=true;subscription.cancel();
+                    delegate.onError(new java.io.IOException("IPN response exceeds size limit"));return;}}
+                delegate.onNext(buffers);
+            }
+            public void onError(Throwable t){if(!failed)delegate.onError(t);}
+            public void onComplete(){if(!failed)delegate.onComplete();}
+        };
+    }
+}

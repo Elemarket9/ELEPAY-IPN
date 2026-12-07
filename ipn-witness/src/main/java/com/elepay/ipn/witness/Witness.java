@@ -100,6 +100,10 @@ public final class Witness {
 
     private record Movement(java.time.Instant signedAt,BigDecimal amount){}
     private List<Movement> movements=List.of();
+    private int statementsSeen,statementsMatched;
+    private java.time.Instant latestMatchedStatement;
+    public record StatementCoverage(int seen,int matched,java.time.Instant latestMatched){}
+    public StatementCoverage statementCoverage(){return new StatementCoverage(statementsSeen,statementsMatched,latestMatchedStatement);}
 
     /**
      * V069: the settlement account at the RTGS must hold exactly the liquidity the agent signed into IPN. For each
@@ -107,10 +111,12 @@ public final class Witness {
      * up to the statement's moment. Trusts only the pinned scheme authority, never the IPN database's totals.
      */
     private void settlementAccount(Connection c,Map<String,Alarm> found)throws SQLException{
+        statementsSeen=0;statementsMatched=0;latestMatchedStatement=null;
         try(var p=c.prepareStatement("SELECT * FROM witness_settlement_statements()")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var r=p.executeQuery()){
                 while(r.next()){
+                    statementsSeen++;
                     UUID id=r.getObject("statement_id",UUID.class);
                     SettlementStatement s;
                     try{s=SettlementStatement.decode(r.getString("encoded"));}
@@ -122,6 +128,10 @@ public final class Witness {
                     if(signedIn.compareTo(s.balance())!=0)
                         add(found,"*","SETTLEMENT_ACCOUNT_MISMATCH","settlement account "+s.account()+" held "+s.balance().toPlainString()
                             +" GHS at "+s.asOf()+" but signed funding into IPN totals "+signedIn.toPlainString()+" GHS");
+                    else{
+                        statementsMatched++;
+                        if(latestMatchedStatement==null||s.asOf().isAfter(latestMatchedStatement))latestMatchedStatement=s.asOf();
+                    }
                 }
             }
         }

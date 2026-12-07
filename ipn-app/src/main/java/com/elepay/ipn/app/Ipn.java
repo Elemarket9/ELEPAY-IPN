@@ -36,6 +36,10 @@ public final class Ipn {
         ROLES.put("finality-production", CoreFinalityService::productionMain);
         ROLES.put("finality", CoreFinalityService::main);              // independent core finality evidence
         ROLES.put("governance-production", com.elepay.ipn.operations.ProductionGovernance::main);
+        ROLES.put("portal-production", com.elepay.ipn.proof.PortalService::main);
+        ROLES.put("governance-connector-production", com.elepay.ipn.operations.GovernanceConnector::main);
+        ROLES.put("regulatory-publication-production", com.elepay.ipn.operations.RegulatoryPublication::main);
+        ROLES.put("incident-publication-production", com.elepay.ipn.monitoring.IncidentPublication::main);
         ROLES.put("security-monitor-production", SecurityMonitorService::productionMain);
         ROLES.put("risk-production", FinancialRiskService::productionMain);
         ROLES.put("audit-export-production", SecurityAuditExport::productionMain);
@@ -47,6 +51,7 @@ public final class Ipn {
         ROLES.put("recovery-checkpoint-production", RecoveryCheckpoint::productionMain);
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
         ROLES.put("scheme-authority", SchemeAuthorityTool::main);
+        ROLES.put("onboarding-production", com.elepay.ipn.proof.ProductionOnboarding::main);
         ROLES.put("settlement-agent", com.elepay.ipn.proof.SettlementAgentTool::main);   // settlement account holder only: keygen | fund
         ROLES.put("identity-provider", com.elepay.ipn.proof.IdentityProviderTool::main); // development IVSP stand-in: keygen | verify
         ROLES.put("witness", com.elepay.ipn.witness.WitnessService::main);             // outside witness, not run by the IPN operator       // key custodian only: keygen | attest

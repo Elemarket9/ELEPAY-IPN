@@ -1,0 +1,255 @@
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport} from "./portal-model.mjs";
+const $=id=>document.getElementById(id);
+let session=null,view=null,epoch=0,aborter=null;
+const panels=new Map();
+const limit=2*1024*1024;
+class AccessError extends Error{}
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e;}
+function notice(text){$("notice").textContent=text;}
+let detail=null;
+function closeDetail(){if(detail){const old=detail;detail=null;old.remove();}}
+function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("content").replaceChildren();}
+function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
+async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
+ if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":intent==="operator-governance"?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(intent==="operator-governance"?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
+ if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
+ const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw new Error("Response too large");text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
+ finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ return JSON.parse(text);
+}
+function card(label,value){const d=el("div",undefined,"card");d.append(el("small",label),el("strong",value));return d;}
+function buildPanel(key){
+ const spec=SECTIONS[key],p=el("article",undefined,"panel"),head=el("div",undefined,"panel-head"),body=el("div"),stamp=el("small","","muted");
+ head.append(el("h2",spec.title),stamp);p.append(head,body);
+ const state={p,body,stamp,busy:false,history:[]};panels.set(key,state);$("content").append(p);return state;
+}
+function openDetail(key,item,data,trigger){
+ closeDetail();
+ const dialog=el("dialog",undefined,"record-detail");detail=dialog;
+ const title=el("h2",SECTIONS[key].title+" — record details");title.id="record-title";dialog.setAttribute("aria-labelledby",title.id);
+ const header=el("div",undefined,"panel-head"),close=el("button","Close","secondary");header.append(title,close);
+ const list=el("dl",undefined,"evidence");for(const [name,value] of recordDetails(key,item,data.currency))list.append(el("dt",name),el("dd",value));
+ dialog.append(header,el("p","Source timestamp: "+data.asOf,"muted"),list);
+ const id=evidenceReference(key,item);
+ if(id&&view==="participant"&&session.inquiries.finality){
+  const lookup=el("button","Check settlement evidence","secondary");
+  lookup.addEventListener("click",()=>{
+   const input=$("inquiry-finality");if(!input)return;
+   closeDetail();input.value=id;input.dispatchEvent(new Event("input"));input.focus();input.scrollIntoView({block:"center"});
+  });dialog.append(lookup,el("p","Checking evidence is a separate read-only inquiry. A record or its status is not independent proof of settlement.","muted"));
+ }
+ function dismiss(){if(detail!==dialog)return;closeDetail();if(trigger.isConnected)trigger.focus();}
+ close.addEventListener("click",dismiss);dialog.addEventListener("cancel",event=>{event.preventDefault();dismiss();});
+ document.body.append(dialog);dialog.showModal();close.focus();
+}
+function renderData(key,data,state){
+ const spec=SECTIONS[key];state.body.replaceChildren();state.stamp.textContent="As of "+data.asOf+(data.period?" · Period "+data.period.from+" to "+data.period.to:"")+(data.observationNote?" · "+data.observationNote:"");
+ if(spec.type==="metrics"){
+  const grid=el("div",undefined,"cards");
+  spec.fields.forEach(([field,label,type])=>grid.append(card(label,display(data.metrics[field],type,data.metrics.currency))));
+  state.body.append(grid);return;
+ }
+ const toolbar=el("div",undefined,"table-tools"),search=el("input"),filter=el("select"),count=el("span","","muted"),results=el("div");
+ search.type="search";search.maxLength=256;search.placeholder="Search this page";search.setAttribute("aria-label","Search "+spec.title);
+ filter.setAttribute("aria-label","Filter "+spec.title);const all=el("option","All states");all.value="";filter.append(all);
+ for(const value of statesFor(key,data.items)){const option=el("option",value);option.value=value;filter.append(option);}
+ filter.hidden=filter.options.length===1;toolbar.append(search,filter,count);state.body.append(toolbar,results);
+ function draw(){
+  const items=filterRows(key,data.items,search.value,filter.value,data.currency);
+  count.textContent=items.length+" of "+data.items.length+" records on this page";
+  results.replaceChildren();
+  if(!items.length){results.append(el("p",data.items.length?"No matching records on this page.":"No records returned.","muted"));return;}
+  const scroll=el("div",undefined,"table-scroll"),table=el("table"),thead=el("thead"),tr=el("tr"),tbody=el("tbody");
+  spec.fields.forEach(([,label])=>{const th=el("th",label);th.scope="col";tr.append(th);});const actions=el("th","Details");actions.scope="col";tr.append(actions);thead.append(tr);
+  for(const item of items){
+   const row=el("tr");spec.fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));
+   const cell=el("td"),button=el("button","View record","secondary");
+   button.setAttribute("aria-label","View record in "+spec.title);button.addEventListener("click",()=>openDetail(key,item,data,button));cell.append(button);row.append(cell);tbody.append(row);
+  }
+  table.append(thead,tbody);scroll.append(table);results.append(scroll);
+ }
+ search.addEventListener("input",draw);filter.addEventListener("change",draw);draw();
+ const paging=el("div",undefined,"table-tools");
+ if(state.history.length){const previous=el("button","Previous page","secondary");previous.addEventListener("click",()=>{
+   if(state.busy)return;const target=state.history.pop();loadSection(key,state,target,epoch,aborter.signal);
+ });paging.append(previous);}
+ if(data.next!==null){const next=el("button","Next page","secondary");next.addEventListener("click",()=>{
+   if(state.busy)return;state.history.push(state.cursor);loadSection(key,state,data.next,epoch,aborter.signal);
+ });paging.append(next);}
+ if(paging.childElementCount)state.body.append(paging);
+}
+async function loadSection(key,state,cursor,token,signal){
+ if(state.busy||token!==epoch)return;
+ closeDetail();state.busy=true;state.cursor=cursor;state.stamp.textContent="";state.body.replaceChildren(el("p","Loading…","muted"));
+ try{
+  const path=session.endpoints[view]?.[key];
+  if(!path){state.body.replaceChildren(el("p","Not available through this session's authorized interface.","muted"));return;}
+  const url=sameOriginPath(path,location.href);if(cursor!=="0")url.searchParams.set("cursor",cursor);
+  const payload=await readJson(url,signal);if(token!==epoch)return;
+  const data=parseSection(key,payload,session.identity.scope,cursor);renderData(key,data,state);
+ }catch(e){if(token!==epoch||signal.aborted)return;if(e instanceof AccessError||e instanceof ScopeError){invalidate("Session expired, access denied or scope mismatch. Reconnect to continue.");return;}
+ state.body.replaceChildren(el("p","Unable to retrieve data. No cached or assumed values are displayed.","muted"));
+ const retry=el("button","Retry","secondary");retry.addEventListener("click",()=>loadSection(key,state,cursor,epoch,aborter.signal));state.body.append(retry);
+ }finally{state.busy=false;}
+}
+function buildReview(token,signal){
+ if(!session.actions.review)return;
+ const panel=el("article",undefined,"panel");panel.append(el("h2","Sending-bank fraud decision"),el("p","Use only an independently authorized bank review grant. Approval requires actual customer confirmation and the original payment digest. A queued review is not settlement.","muted"));
+ const transfer=el("input"),grant=el("input"),decision=el("select"),confirm=el("input"),submit=el("button","Submit authorized review","secondary"),result=el("p");
+ for(const [input,id,label] of [[transfer,"review-transfer","Transfer UUID"],[grant,"review-grant","Independent grant UUID"]]){
+  input.id=id;input.type="text";input.maxLength=36;input.autocomplete="off";input.spellcheck=false;
+  const l=el("label",label);l.htmlFor=id;const row=el("div",undefined,"table-tools");row.append(l,input);panel.append(row);
+ }
+ for(const [value,label] of [["","Select decision"],["APPROVE","Approve"],["DENY","Deny"]]){const o=el("option",label);o.value=value;decision.append(o);}
+ decision.setAttribute("aria-label","Bank review decision");confirm.type="checkbox";confirm.id="review-confirm";
+ const label=el("label","I have checked this transfer and its independently issued review grant.");label.htmlFor=confirm.id;
+ const row=el("div",undefined,"table-tools");row.append(decision,confirm,label,submit);panel.append(row,result);result.setAttribute("role","status");
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  let transferId,grantId;try{transferId=reference(transfer.value.trim());grantId=reference(grant.value.trim());}catch{result.textContent="Enter canonical UUIDs.";return;}
+  if(!["APPROVE","DENY"].includes(decision.value)||!confirm.checked){result.textContent="Select a decision and confirm the independent grant.";return;}
+  const choice=decision.value;
+  submit.disabled=true;transfer.disabled=true;grant.disabled=true;decision.disabled=true;confirm.disabled=true;
+  result.textContent="Submitting one authorized review. Keep original request reference: "+grantId;
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.review,location.href),signal,{transferId,decision:choice,grantId},"bank-review");
+   if(token!==epoch)return;
+   const state=parseReviewResult(raw,session.identity.scope,transferId,grantId);
+   result.textContent=(state==="QUEUED"?"Review queued; not settlement.":"Outcome unknown; do not resubmit.")+" Original request reference: "+grantId+". Check fraud review receipt.";
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Review access denied or scope mismatch. Use the original grant reference to reconcile.");return;}
+   result.textContent="No verified outcome. Do not resubmit. Check fraud review receipt with original request reference: "+grantId;
+  }
+ });
+ panel.append(el("p","A review grant is single-use. Never issue another grant to resolve an ambiguous request.","muted"));$("content").append(panel);
+}
+function buildGovernance(token,signal){
+ if(!session.actions.governance||!session.governanceOperations.length)return;
+ const panel=el("article",undefined,"panel");panel.append(el("h2","Administrative control centre"),el("p","Actions use your individually assigned governance role. Pause is not revocation; resume and recovery require independent maker and checker decisions. Never repeat an uncertain action.","muted"));
+ const select=el("select"),inputs=[el("input"),el("input"),el("input")],labels=inputs.map(()=>el("label")),rows=inputs.map((input,i)=>{
+  input.id="gov-field-"+i;input.maxLength=128;input.autocomplete="off";input.spellcheck=false;labels[i].htmlFor=input.id;
+  const row=el("div",undefined,"table-tools");row.append(labels[i],input);return row;
+ });
+ select.setAttribute("aria-label","Governance operation");
+ for(const op of session.governanceOperations){const o=el("option",GOVERNANCE[op][0]);o.value=op;select.append(o);}
+ const confirmation=el("input");confirmation.id="gov-confirm";confirmation.maxLength=160;confirmation.autocomplete="off";
+ const confirmLabel=el("label");confirmLabel.htmlFor=confirmation.id;
+ const confirmRow=el("div",undefined,"table-tools");confirmRow.append(confirmLabel,confirmation);
+ const button=el("button","Execute selected operation","secondary"),result=el("div");result.className="governance-result";result.setAttribute("role","status");
+ const toolbar=el("div",undefined,"table-tools");toolbar.append(select);panel.append(toolbar,...rows,confirmRow,button,result);
+ function update(){
+  const spec=GOVERNANCE[select.value];inputs.forEach((input,i)=>{input.value="";rows[i].hidden=!spec[i+1];labels[i].textContent=spec[i+1]||"";});
+  confirmation.value="";confirmRow.hidden=!spec[4];confirmLabel.textContent="Type "+select.value+" to confirm";
+  button.disabled=false;result.textContent="";
+ }
+ select.addEventListener("change",update);update();
+ button.addEventListener("click",async()=>{
+  if(token!==epoch||button.disabled)return;
+  const op=select.value,spec=GOVERNANCE[op],values=inputs.map((input,i)=>spec[i+1]?input.value.trim():"");
+  if(values.some((value,i)=>spec[i+1]&&!value)||values.some(value=>!/^[A-Za-z0-9.*_:@-]{0,128}$/.test(value))){result.textContent="Complete the required fields with valid identifiers.";return;}
+  if(spec[4]&&confirmation.value!==op){result.textContent="Type the exact operation to confirm.";return;}
+  const id=crypto.randomUUID();
+  button.disabled=true;select.disabled=true;inputs.forEach(i=>i.disabled=true);confirmation.disabled=true;
+  result.textContent="Request "+id+" — waiting for verified result.";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.governance,location.href),signal,[op,id,...values].join("|"),"operator-governance");
+   if(token!==epoch)return;
+   const response=parseGovernanceResult(raw,session.identity.scope,op,id);
+   result.textContent="Request "+id+"\n"+response.state;
+   if(response.state==="READ"&&Object.hasOwn(REPORT_COLUMNS,op)){
+    const report=parseReport(response.output,op),table=el("table"),head=el("thead"),hr=el("tr"),body=el("tbody");
+    for(const c of report.columns)hr.append(el("th",c.replaceAll("_"," ")));head.append(hr);table.append(head);
+    for(const row of report.rows){const tr=el("tr");for(const v of row)tr.append(el("td",v===null?"Unavailable":v));body.append(tr);}
+    table.append(body);const wrap=el("div",undefined,"table-wrap");wrap.append(table);
+    result.append(el("p","Source timestamp: "+report.asOf),wrap);
+    if(!report.rows.length)result.append(el("p","No rows for this period; not a declaration of zero activity."));
+   }else result.append(document.createTextNode("\n"+response.output));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Governance access denied or scope mismatch; reconcile the original request.");return;}
+   result.textContent="Request "+id+" — outcome unknown. Reconcile before repeating.";
+  }finally{if(token===epoch){select.disabled=false;inputs.forEach(i=>i.disabled=false);confirmation.disabled=false;if(!spec[4])button.disabled=false;}}
+ });
+ $("content").append(panel);
+}
+function buildInquiries(token,signal){
+ const entries=Object.entries(session.inquiries);
+ if(!entries.length)return;
+ const p=el("article",undefined,"panel");p.append(el("h2","Transaction and settlement inquiries"));
+ for(const [kind,path] of entries){
+  const spec=INQUIRIES[kind],section=el("section",undefined,"inquiry"),label=el("label",spec.title),input=el("input"),button=el("button","Check reference","secondary"),result=el("div");
+  input.id="inquiry-"+kind;label.htmlFor=input.id;input.type="text";input.autocomplete="off";input.spellcheck=false;input.maxLength=36;input.placeholder="Original UUID";
+  result.setAttribute("role","status");result.setAttribute("aria-live","polite");
+  const tools=el("div",undefined,"table-tools");tools.append(input,button);section.append(label,el("p",spec.description,"muted"),tools,result);p.append(section);
+  let attempt=0;
+  input.addEventListener("input",()=>{attempt++;button.disabled=false;result.replaceChildren();});
+  async function lookup(){
+   if(token!==epoch||button.disabled)return;
+   const run=++attempt;result.replaceChildren();
+   let id;
+   try{id=reference(input.value.trim());}catch{result.textContent="Enter the original canonical UUID.";return;}
+   button.disabled=true;result.textContent="Retrieving authorized evidence…";
+   try{
+    const url=sameOriginPath(path,location.href);
+    // POST read-only inquiry keeps identifiers out of browser history and URL access logs.
+    const raw=await readJson(url,signal,{kind,reference:id});if(token!==epoch)return;
+    const data=parseInquiry(kind,raw,session.identity.scope,id);if(run!==attempt)return;
+    result.replaceChildren(el("p","Source timestamp: "+data.asOf,"muted"));
+    if(data.outcome==="absent")result.append(el("p","No matching evidence returned. The financial outcome is not established."));
+    else{const list=el("dl",undefined,"evidence");for(const [name,value] of data.fields)list.append(el("dt",name),el("dd",value));result.append(list);}
+    result.append(el("p","This view does not independently verify settlement or authorize a payment.","muted"));
+   }catch(e){
+    if(token!==epoch||signal.aborted)return;
+    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Session expired, access denied or scope mismatch. Reconnect to continue.");return;}
+    if(run===attempt)result.textContent="Inquiry unavailable. No financial conclusion can be drawn.";
+   }finally{if(run===attempt)button.disabled=false;}
+  }
+  button.addEventListener("click",lookup);input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();lookup();}});
+ }
+ $("content").append(p);
+}
+async function openView(key){
+ if(!session?.views.includes(key))return;
+ const token=++epoch;aborter?.abort();aborter=new AbortController();const signal=aborter.signal;view=key;reset();
+ const spec=VIEWS[key];$("heading").textContent=spec.title;$("description").textContent=spec.description;$("refresh").hidden=false;
+ for(const b of $("navigation").children)b.setAttribute("aria-current",String(b.dataset.view===key));
+ notice("Loading authorized data…");
+ const links=session.workflows[key];
+ if(links&&Object.keys(links).length){
+  const p=el("article",undefined,"panel");p.append(el("h2","Authorized institutional workflows"),el("p","Continue in the existing institution-controlled workflow. Opening a link does not approve or execute a financial action.","muted"));
+  const group=el("div",undefined,"table-tools");
+  for(const [id,path] of Object.entries(links)){const a=el("a",WORKFLOWS[key][id],"secondary workflow");a.href=sameOriginPath(path,location.href).href;group.append(a);}
+  p.append(group);$("content").append(p);
+ }
+ if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
+ if(key==="operator")buildGovernance(token,signal);
+ const work=spec.sections.map(section=>[section,buildPanel(section)]);
+ // Sequential requests bound gateway load and leave each section independently recoverable.
+ for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
+ if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
+}
+async function connect(preferred=null){
+ invalidate("Connecting to your institutional session…");const token=epoch;aborter=new AbortController();
+ try{
+  // Relative bootstrap is the browser contract, not a native IPN financial endpoint.
+  const raw=await readJson(new URL("./session",document.baseURI),aborter.signal);if(token!==epoch)return;
+  session=parseSession(raw,location.href);$("identity").textContent=session.identity.displayName+" · "+session.identity.scope;$("environment").textContent=session.environment;
+  for(const key of session.views){const b=el("button",VIEWS[key].title);b.dataset.view=key;b.addEventListener("click",()=>openView(key));$("navigation").append(b);}
+  $("nav-empty").hidden=session.views.length>0;
+  if(session.views.length)await openView(session.views.includes(preferred)?preferred:session.views[0]);else notice("No dashboard access has been granted to this session.");
+ }catch(e){if(token!==epoch)return;invalidate(e instanceof AccessError?"Authentication required or access denied.":"No authorized browser data interface is connected. No financial data is displayed.");}
+}
+$("refresh").addEventListener("click",()=>{if(view)connect(view);});
+$("reconnect").addEventListener("click",()=>connect());
+let resumeView=null;
+document.addEventListener("visibilitychange",()=>{
+ if(document.visibilityState==="hidden"){resumeView=view;invalidate("Workspace hidden. Reconnect on return.");}
+ else if(document.visibilityState==="visible"){const preferred=resumeView;resumeView=null;connect(preferred);}
+});
+window.addEventListener("pagehide",()=>invalidate("Disconnected."));
+window.addEventListener("pageshow",e=>{if(e.persisted)connect();});
+connect();

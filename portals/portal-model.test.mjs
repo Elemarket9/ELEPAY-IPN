@@ -1,0 +1,151 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {sameOriginPath,parseSession,parseSection,cursor,display,filterRows,statesFor,reference,parseInquiry,ScopeError} from "./portal-model.mjs";
+const base="https://portal.example.test/workspace/";
+function fixture(){return {schema:"ipn-portal-session-v1",identity:{displayName:"Test only",scope:"TEST-A"},environment:"test",views:["participant"],endpoints:{participant:{liquidity:"/read/liquidity",events:"/read/events"}}};}
+test("endpoints must remain same-origin and canonical",()=>{
+ assert.equal(sameOriginPath("/read/liquidity",base).href,"https://portal.example.test/read/liquidity");
+ for(const p of ["https://evil.test","//evil.test/x","/\\evil.test","/../read","/read?x=1","/%2e%2e/read","/x#fragment"])assert.throws(()=>sameOriginPath(p,base));
+});
+test("session only accepts granted view and section routes",()=>{
+ assert.equal(parseSession(fixture(),base).identity.scope,"TEST-A");
+ const f=fixture();f.endpoints.operator={network:"/network"};assert.throws(()=>parseSession(f,base));
+ const g=fixture();g.endpoints.participant.network="/network";assert.throws(()=>parseSession(g,base));
+ const h=fixture();h.views=["constructor"];assert.throws(()=>parseSession(h,base));
+});
+test("reject foreign scope, malformed payload and non-advancing pages",()=>{
+ const p={schema:"ipn-portal-data-v1",scope:"TEST-A",asOf:"2026-01-01T00:00:00Z",data:{events:[{sequence:"1"}],nextCursor:"1"}};
+ assert.equal(parseSection("events",p,"TEST-A").next,"1");
+ assert.throws(()=>parseSection("events",p,"TEST-B"));
+ assert.throws(()=>parseSection("events",p,"TEST-A","1"));
+ assert.throws(()=>parseSection("events",{...p,data:{events:[null]}},"TEST-A"));
+});
+test("large cursors and financial amounts stay exact",()=>{
+ assert.equal(cursor("9223372036854775807"),"9223372036854775807");
+ assert.throws(()=>cursor(9007199254740992));assert.throws(()=>cursor("9223372036854775808"));
+ assert.equal(display("9999999999999999.0001","money","GHS"),"GHS 9,999,999,999,999,999.0001");
+ assert.equal(display(0,"money","GHS"),"Unavailable");
+ assert.equal(display(null,"money","GHS"),"Unavailable");
+ assert.equal(display("0.0000","money","GHS"),"GHS 0.0000");
+});
+test("workflow destinations must be granted, known and same-origin",()=>{
+ const f=fixture();f.workflows={participant:{review:"/bank/review"}};
+ assert.equal(parseSession(f,base).workflows.participant.review,"/bank/review");
+ f.workflows.participant.review="//elsewhere.test";assert.throws(()=>parseSession(f,base));
+ f.workflows={operator:{governance:"/admin"}};assert.throws(()=>parseSession(f,base));
+});
+test("filter uses visible fields and states only, without mutating records",()=>{
+ const rows=[{transferId:"ABC",reviewState:"PENDING",secret:"hidden"},{transferId:"DEF",reviewState:"DENY"}];
+ assert.deepEqual(statesFor("risk",rows),["DENY","PENDING"]);
+ assert.deepEqual(filterRows("risk",rows,"abc","PENDING"),[rows[0]]);
+ assert.deepEqual(filterRows("risk",rows,"hidden",""),[]);
+ assert.equal(rows.length,2);
+});
+
+test("inquiry routes are participant scoped and same-origin",()=>{
+ const f=fixture();f.inquiries={request:"/authorized/receipt"};assert.equal(parseSession(f,base).inquiries.request,"/authorized/receipt");
+ f.inquiries={request:"//external.test/receipt"};assert.throws(()=>parseSession(f,base));
+ f.inquiries={money:"/authorized/receipt"};assert.throws(()=>parseSession(f,base));
+ f.views=[];f.endpoints={};f.inquiries={request:"/authorized/receipt"};assert.throws(()=>parseSession(f,base));
+});
+test("inquiries reject cross-scope, cross-operation and wrong reference",()=>{
+ const id="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"request",reference:id,asOf:"2026-01-01T00:00:00Z",outcome:"found",data:{processing:"QUEUED",privateField:"not rendered"}};
+ assert.equal(reference(id),id);assert.throws(()=>reference(id.toUpperCase()));
+ assert.equal(parseInquiry("request",p,"TEST-A",id).fields[0][1],"QUEUED");
+ assert.throws(()=>parseInquiry("request",p,"TEST-B",id));
+ assert.throws(()=>parseInquiry("finality",p,"TEST-A",id));
+ assert.throws(()=>parseInquiry("request",p,"TEST-A","12345678-1234-1234-1234-123456789abd"));
+ assert.deepEqual(parseInquiry("request",{...p,outcome:"absent"},"TEST-A",id).fields,[]);
+ assert.throws(()=>parseInquiry("request",{...p,outcome:"rejected"},"TEST-A",id));
+ assert.equal(parseInquiry("request",p,"TEST-A",id).fields.some(([,value])=>value==="not rendered"),false);
+});
+
+test("a mismatched authorization scope has a distinct fatal error",()=>{
+ const p={schema:"ipn-portal-data-v1",scope:"other",asOf:"2026-01-01T00:00:00Z",data:{}};
+ assert.throws(()=>parseSection("liquidity",p,"TEST-A"),ScopeError);
+ assert.throws(()=>parseInquiry("request",{scope:"other"},"TEST-A","12345678-1234-1234-1234-123456789abc"),ScopeError);
+});
+
+test("record details only show approved fields and transfer evidence references",async()=>{const {recordDetails,evidenceReference}=await import("./portal-model.mjs");const transferId="12345678-1234-1234-1234-123456789abc";const item={transferId,amount:"3.0001",currency:"GHS",secret:"never display"};const fields=recordDetails("events",item);assert.ok(fields.some(([name,value])=>name==="Amount"&&value==="GHS 3.0001"));assert.ok(!JSON.stringify(fields).includes("never display"));assert.equal(evidenceReference("events",item),transferId);assert.equal(evidenceReference("participants",item),null);assert.equal(evidenceReference("risk",{transferId:"invalid"}),null);assert.throws(()=>recordDetails("network",item));});
+
+test("native read envelopes are correlated and preserve safe numeric cursors",()=>{
+ const p={schema:"ipn-portal-native-read-v1",scope:"TEST-A",section:"events",cursor:"0",asOf:"2026-01-01T00:00:00Z",nativeBodyBase64:btoa('{"events":[{"sequence":42,"amount":"2.0000","currency":"GHS"}],"nextCursor":42}')};
+ const result=parseSection("events",p,"TEST-A");assert.equal(result.next,"42");assert.equal(result.items[0].sequence,"42");
+ assert.throws(()=>parseSection("risk",p,"TEST-A"));assert.throws(()=>parseSection("events",p,"TEST-A","1"));
+ assert.throws(()=>parseSection("events",{...p,nativeBodyBase64:"!invalid!"},"TEST-A"));
+ assert.throws(()=>parseSection("events",p,"OTHER"));
+});
+test("native unsafe cursor is exact or rejected on older engines, never rounded",()=>{
+ const p={schema:"ipn-portal-native-read-v1",scope:"TEST-A",section:"events",cursor:"0",asOf:"2026-01-01T00:00:00Z",nativeBodyBase64:btoa('{"events":[{"sequence":9007199254740993}],"nextCursor":9007199254740993}')};
+ let supported=false;JSON.parse("1",(_k,v,ctx)=>{supported=ctx?.source==="1";return v;});
+ if(supported){const r=parseSection("events",p,"TEST-A");assert.equal(r.next,"9007199254740993");assert.equal(r.items[0].sequence,"9007199254740993");}
+ else assert.throws(()=>parseSection("events",p,"TEST-A"));
+});
+
+test("native inquiry receipts stay correlated and queued is not finality",()=>{
+ const id="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-portal-native-inquiry-v1",scope:"TEST-A",kind:"request",reference:id,asOf:"2026-01-01T00:00:00Z",nativeStatus:202,nativeBodyBase64:btoa('{"processing":"QUEUED"}')};
+ assert.equal(parseInquiry("request",p,"TEST-A",id).fields[0][1],"QUEUED");
+ assert.throws(()=>parseInquiry("request",{...p,nativeStatus:200},"TEST-A",id));
+ assert.throws(()=>parseInquiry("request",{...p,nativeBodyBase64:btoa('{"processing":"COMPLETE"}')},"TEST-A",id));
+ assert.throws(()=>parseInquiry("finality",{...p,kind:"finality"},"TEST-A",id));
+ assert.throws(()=>parseInquiry("request",p,"TEST-B",id));
+ assert.throws(()=>parseInquiry("review",p,"TEST-A",id));
+});
+
+test("review route and response require exact authorized scope and correlation",async()=>{
+ const {parseReviewResult}=await import("./portal-model.mjs");const session=fixture();session.actions={review:"/action/review"};
+ assert.equal(parseSession(session,base).actions.review,"/action/review");
+ assert.throws(()=>parseSession({...session,actions:{review:"//foreign.test"}},base));
+ const id="12345678-1234-1234-1234-123456789abc",grant="12345678-1234-1234-1234-123456789abd";
+ const p={schema:"ipn-portal-review-v1",scope:"TEST-A",transferId:id,requestId:grant,state:"QUEUED"};
+ assert.equal(parseReviewResult(p,"TEST-A",id,grant),"QUEUED");
+ assert.throws(()=>parseReviewResult({...p,state:"SETTLED"},"TEST-A",id,grant));
+ assert.throws(()=>parseReviewResult(p,"TEST-B",id,grant));
+ assert.throws(()=>parseReviewResult(p,"TEST-A",id,id));
+});
+
+test("operator grants are scoped and responses cannot misrepresent reads as commits",async()=>{
+ const {parseGovernanceResult}=await import("./portal-model.mjs");
+ const p=fixture();p.views=["operator"];p.endpoints={operator:{}};p.actions={governance:"/action/governance"};p.governanceOperations=["pause","recovery-status"];
+ assert.equal(parseSession(p,base).governanceOperations.length,2);
+ assert.throws(()=>parseSession({...p,governanceOperations:["credit"]},base));
+ assert.throws(()=>parseSession({...p,views:["participant"],endpoints:{participant:{}}},base));
+ const id="12345678-1234-1234-1234-123456789abc";
+ const r={schema:"ipn-portal-governance-v1",scope:"TEST-A",operation:"pause",requestId:id,state:"COMMITTED",outputBase64:btoa("42")};
+ assert.equal(parseGovernanceResult(r,"TEST-A","pause",id).output,"42");
+ assert.throws(()=>parseGovernanceResult({...r,state:"READ"},"TEST-A","pause",id));
+ assert.throws(()=>parseGovernanceResult(r,"OTHER","pause",id));
+});
+
+test("structured reports preserve exact large monetary values and reject unexpected columns",async()=>{
+ const {parseReport}=await import("./portal-model.mjs");
+ const report={schema:"ipn-structured-report-v1",operation:"fee-statement",asOf:"2026-01-01T00:00:00Z",columns:["participant","day","payments","fees"],rows:[["BANK-A","2026-01-01","9007199254740993","9999999999999999.0001"]]};
+ assert.equal(parseReport(JSON.stringify(report),"fee-statement").rows[0][3],"9999999999999999.0001");
+ assert.throws(()=>parseReport(JSON.stringify({...report,columns:["participant","day","payments","secret"]}),"fee-statement"));
+ assert.throws(()=>parseReport(JSON.stringify({...report,rows:[["BANK-A","2026-01-01",123,"1.0000"]]}),"fee-statement"));
+});
+
+test("regulatory publication is restricted to its signed date range and session",async()=>{
+ const {REPORT_COLUMNS}=await import("./portal-model.mjs");
+ const report={schema:"ipn-structured-report-v1",operation:"daily-statistics",asOf:"2026-01-02T00:00:00Z",columns:REPORT_COLUMNS["daily-statistics"],rows:[["2026-01-01","5","4","1","0","9007199254740993.0001","12.0","30.0","2"]]};
+ const p={schema:"ipn-portal-publication-v1",scope:"TEST-A",asOf:"2026-01-02T00:00:01Z",from:"2026-01-01",to:"2026-01-01",reportBase64:btoa(JSON.stringify(report))};
+ const out=parseSection("statistics",p,"TEST-A");assert.equal(out.items[0].settled_value,"9007199254740993.0001");assert.equal(out.period.from,p.from);
+ assert.throws(()=>parseSection("statistics",{...p,from:"2026-01-02",to:"2026-01-02"},"TEST-A"));
+ assert.throws(()=>parseSection("statistics",p,"OTHER"));assert.throws(()=>parseSection("liquidity",p,"TEST-A"));
+});
+
+test("witness observations distinguish no alarms from no settlement statements",()=>{
+ const data={schema:"ipn-witness-observation-v1",alarmCount:"0",sequence:"0",head:"0".repeat(64),fundings:"0",fundingsDigest:"0".repeat(64),shards:"",statementsSeen:"0",statementsMatched:"0",latestMatchedStatement:null,alarms:[]};
+ const p={schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"reconciliation",asOf:"2026-01-01T00:00:00Z",dataBase64:btoa(JSON.stringify(data))};
+ assert.equal(parseSection("reconciliation",p,"TEST-A").items[1].status,"No statements");
+ assert.throws(()=>parseSection("reconciliation",p,"OTHER"));
+ assert.throws(()=>parseSection("incidents",p,"TEST-A"));
+});
+test("incident observation is a bounded participant page including empty pages",()=>{
+ const data={schema:"ipn-incident-observation-v1",participant:"BANK-A",after:"12",through:"12",pageFull:false,incidents:[]};
+ const p={schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"incidents",asOf:"2026-01-01T00:00:00Z",dataBase64:btoa(JSON.stringify(data))};
+ const out=parseSection("incidents",p,"TEST-A");assert.equal(out.items.length,0);assert.match(out.observationNote,/BANK-A.*12/);
+ assert.throws(()=>parseSection("incidents",{...p,dataBase64:btoa(JSON.stringify({...data,through:"13"}))},"TEST-A"));
+});
