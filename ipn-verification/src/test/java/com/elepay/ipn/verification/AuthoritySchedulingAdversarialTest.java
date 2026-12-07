@@ -35,8 +35,23 @@ class AuthoritySchedulingAdversarialTest extends AdversarialFixture {
             assertEquals(4,ordered.size());
             assertFalse(ordered.contains(hot.getFirst()),"already verified request must not be scheduled again");
             assertTrue(ordered.indexOf(quiet)<ordered.indexOf(hot.get(2)),"quiet bank must precede the second remaining hot request");
+            for(UUID id:ordered)exec(owner,"UPDATE authority_queue SET claimed_until=NULL WHERE request_id='"+id+"'");
             exec(owner,"UPDATE ipn_settings SET value=2 WHERE key='authority_batch_size'");
-            assertTrue(scalar(authority,"SELECT count(*) FROM authority_pending()").intValueExact()<=2);
+            var expected=new ArrayList<UUID>();
+            try(var c=owner.getConnection();var p=c.prepareStatement("""
+                SELECT request_id FROM (
+                  SELECT q.*,row_number() OVER(PARTITION BY q.participant ORDER BY accepted_at,request_id) AS fair_rank
+                  FROM authority_queue q JOIN participants p ON p.id=q.participant AND p.status='ACTIVE'
+                  WHERE q.claimed_until IS NULL OR q.claimed_until<statement_timestamp()
+                ) eligible ORDER BY fair_rank,accepted_at,participant,request_id LIMIT 2
+                """);var r=p.executeQuery()){
+                while(r.next())expected.add(r.getObject(1,UUID.class));
+            }
+            var capped=new ArrayList<UUID>();
+            try(var c=authority.getConnection();var p=c.prepareStatement("SELECT request_id FROM authority_pending()");var r=p.executeQuery()){
+                while(r.next())capped.add(r.getObject(1,UUID.class));
+            }
+            assertEquals(expected,capped,"bounded rank preserves the original global fair order");
         }finally{
             exec(owner,"UPDATE ipn_settings SET value="+original+" WHERE key='authority_batch_size'");
             for(UUID id:hot)mandates.verify("ADV-Q1",id);

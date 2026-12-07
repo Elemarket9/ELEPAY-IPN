@@ -162,8 +162,11 @@ public final class NetworkStressTest {
         }
         double elapsed = (System.nanoTime() - started) / 1e9;
         watcher.interrupt();
-        report(runtime, banks, total, elapsed, lockSamples.get() / (double) Math.max(1, samples.get()), work);
-        for (var a : authorities) a.destroy();
+        try {
+            report(runtime, banks, total, elapsed, lockSamples.get() / (double) Math.max(1, samples.get()), work);
+        } finally {
+            for (var a : authorities) a.destroy();
+        }
     }
 
     // ---------------------------------------------------------------- banks
@@ -338,7 +341,10 @@ public final class NetworkStressTest {
         BigDecimal expected = OPENING.multiply(BigDecimal.valueOf(banks.size()));
         BigDecimal reserved = scalar(owner, "SELECT coalesce(sum(reserved),0) FROM position_stripes WHERE participant LIKE 'STRESS-%'");
         BigDecimal pending = scalar(owner, "SELECT coalesce(sum(amount),0) FROM transfers WHERE sender LIKE 'STRESS-%' AND state IN ('AWAITING','PENDING_INQUIRY')");
+        long auditStarted = System.nanoTime();
         boolean reconciles = new JdbcClearingStore(runtime).reconcile();
+        System.out.printf(Locale.ROOT, "STRESS AUDIT: elapsed_ms=%d reconciled=%b%n",
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - auditStarted), reconciles);
         // End-to-end latency: sending bank's submission to the ledger posting (database clock, same host).
         var lat = new ArrayList<Long>();
         try (var c = owner.getConnection(); var p = c.prepareStatement("SELECT id,(extract(epoch FROM decided_at)*1000)::bigint FROM transfers WHERE sender LIKE 'STRESS-%' AND state='SETTLED_FINAL'");
@@ -362,12 +368,18 @@ public final class NetworkStressTest {
         System.out.println("STRESS DEADLINE: receiving banks have payee_response_deadline_seconds="
             + count(owner, "SELECT value FROM ipn_settings WHERE key='payee_response_deadline_seconds'")
             + " s; overdue sweeps that moved payments to PENDING_INQUIRY are counted in clearing-audit.jsonl (clearing.sweep)");
-        if (scenario) scenarioReport(owner);
+        boolean outcomesOk = !scenario || scenarioReport(owner);
         System.out.println("STRESS CLIENT ERRORS: " + failureKinds);
         System.out.println("STRESS ARTIFACTS: " + work);
+        if (!reconciles || !outcomesOk || postings != settled || doubles != 0 || open != 0
+            || held.compareTo(expected) != 0 || reserved.signum() != 0 || pending.signum() != 0
+            || admissionFailures.get() != 0 || answerFailures.get() != 0
+            || settled + rejected + forgedRefused.get() + refusedAtGateway.get() + (scenario ? overLimitDone(owner) : 0) != total) {
+            throw new IllegalStateException("stress run failed integrity or completion checks");
+        }
     }
 
-    private void scenarioReport(DataSource runtime) throws SQLException {
+    private boolean scenarioReport(DataSource runtime) throws SQLException {
         System.out.println("STRESS SCENARIO (expected outcome per category):");
         boolean allOk = true;
         for (Kind k : Kind.values()) {
@@ -401,6 +413,7 @@ public final class NetworkStressTest {
         System.out.printf(Locale.ROOT, "  reviews_signed=%d forged_refused=%d forged_admitted=%d over_limit_refused_at_gateway=%d over_limit_refused_by_clearing=%d%n",
             reviews.get(), forgedRefused.get(), forgedAdmitted.get(), refusedAtGateway.get(), overLimitDone(runtime));
         System.out.println("STRESS SCENARIO VERDICT: " + (allOk ? "every category ended exactly as expected" : "SOME CATEGORY ENDED WRONGLY"));
+        return allOk;
     }
 
     // ---------------------------------------------------------------- ISO 20022 fixtures (as in IsoChecks)
