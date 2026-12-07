@@ -81,7 +81,15 @@ export function parseSession(value,base){
      inquiries[key]=sameOriginPath(path,base).pathname;
    }
  }
- return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries};
+ const actions=Object.create(null);
+ if(has(value,"actions")){
+   if(!object(value.actions)||!value.views.includes("participant"))throw new Error("Unexpected action scope");
+   for(const [key,path] of Object.entries(value.actions)){
+     if(key!=="review")throw new Error("Unknown action");
+     actions[key]=sameOriginPath(path,base).pathname;
+   }
+ }
+ return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries,actions};
 }
 export function cursor(value){
  if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=String(value);
@@ -191,4 +199,12 @@ export function recordDetails(key,item,currency){
 export function evidenceReference(key,item){
  if(!["events","risk","settlements"].includes(key)||!object(item))return null;
  try{return reference(item.transferId);}catch{return null;}
+}
+
+export function parseReviewResult(payload,scope,transfer,grant){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-review-v1"||payload.scope!==scope||
+ payload.transferId!==reference(transfer)||payload.requestId!==reference(grant)||!["QUEUED","UNKNOWN"].includes(payload.state))
+ throw new Error("Invalid review response");
+ return payload.state;
 }

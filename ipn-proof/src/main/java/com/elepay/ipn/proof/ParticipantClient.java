@@ -78,7 +78,15 @@ public final class ParticipantClient {
     }
     /** Persist the exact Prepared envelope before first submission; never generate a new UUID on ambiguous admission. */
     public Prepared prepare(Operation op,byte[] body)throws GeneralSecurityException{
-        var msg=new HybridVerifier.Message(participant,keyId,op.code,UUID.randomUUID(),clock.instant(),body);
+        return prepareWithId(op,body,UUID.randomUUID());
+    }
+    /** Only the review connector may bind the transport UUID to a durable, independently issued grant. */
+    Prepared prepareReview(UUID id,byte[] body)throws GeneralSecurityException{
+        com.elepay.ipn.kernel.ParticipantProtocol.validateBody("ipn.customer.review",body);
+        return prepareWithId(Operation.REVIEW,body,id);
+    }
+    private Prepared prepareWithId(Operation op,byte[] body,UUID id)throws GeneralSecurityException{
+        var msg=new HybridVerifier.Message(participant,keyId,op.code,id,clock.instant(),body);
         if(!op.path.equals("/v1/messages")&&body.length>ProtocolLimits.MAX_COMMAND_BYTES)
             throw new IllegalArgumentException("command too large");
         byte[] input=HybridVerifier.signingInput(msg,domain);

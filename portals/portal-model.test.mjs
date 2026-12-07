@@ -93,3 +93,15 @@ test("native inquiry receipts stay correlated and queued is not finality",()=>{
  assert.throws(()=>parseInquiry("request",p,"TEST-B",id));
  assert.throws(()=>parseInquiry("review",p,"TEST-A",id));
 });
+
+test("review route and response require exact authorized scope and correlation",async()=>{
+ const {parseReviewResult}=await import("./portal-model.mjs");const session=fixture();session.actions={review:"/action/review"};
+ assert.equal(parseSession(session,base).actions.review,"/action/review");
+ assert.throws(()=>parseSession({...session,actions:{review:"//foreign.test"}},base));
+ const id="12345678-1234-1234-1234-123456789abc",grant="12345678-1234-1234-1234-123456789abd";
+ const p={schema:"ipn-portal-review-v1",scope:"TEST-A",transferId:id,requestId:grant,state:"QUEUED"};
+ assert.equal(parseReviewResult(p,"TEST-A",id,grant),"QUEUED");
+ assert.throws(()=>parseReviewResult({...p,state:"SETTLED"},"TEST-A",id,grant));
+ assert.throws(()=>parseReviewResult(p,"TEST-B",id,grant));
+ assert.throws(()=>parseReviewResult(p,"TEST-A",id,id));
+});

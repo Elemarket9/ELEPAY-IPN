@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -10,9 +10,9 @@ let detail=null;
 function closeDetail(){if(detail){const old=detail;detail=null;old.remove();}}
 function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("content").replaceChildren();}
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
-async function readJson(url,signal,inquiry=null){
+async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":"application/json","X-IPN-Portal-Intent":"read-only-inquiry"}:{"Accept":"application/json"},body:inquiry?JSON.stringify(inquiry):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?JSON.stringify(inquiry):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -95,6 +95,38 @@ async function loadSection(key,state,cursor,token,signal){
  const retry=el("button","Retry","secondary");retry.addEventListener("click",()=>loadSection(key,state,cursor,epoch,aborter.signal));state.body.append(retry);
  }finally{state.busy=false;}
 }
+function buildReview(token,signal){
+ if(!session.actions.review)return;
+ const panel=el("article",undefined,"panel");panel.append(el("h2","Sending-bank fraud decision"),el("p","Use only an independently authorized bank review grant. Approval requires actual customer confirmation and the original payment digest. A queued review is not settlement.","muted"));
+ const transfer=el("input"),grant=el("input"),decision=el("select"),confirm=el("input"),submit=el("button","Submit authorized review","secondary"),result=el("p");
+ for(const [input,id,label] of [[transfer,"review-transfer","Transfer UUID"],[grant,"review-grant","Independent grant UUID"]]){
+  input.id=id;input.type="text";input.maxLength=36;input.autocomplete="off";input.spellcheck=false;
+  const l=el("label",label);l.htmlFor=id;const row=el("div",undefined,"table-tools");row.append(l,input);panel.append(row);
+ }
+ for(const [value,label] of [["","Select decision"],["APPROVE","Approve"],["DENY","Deny"]]){const o=el("option",label);o.value=value;decision.append(o);}
+ decision.setAttribute("aria-label","Bank review decision");confirm.type="checkbox";confirm.id="review-confirm";
+ const label=el("label","I have checked this transfer and its independently issued review grant.");label.htmlFor=confirm.id;
+ const row=el("div",undefined,"table-tools");row.append(decision,confirm,label,submit);panel.append(row,result);result.setAttribute("role","status");
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  let transferId,grantId;try{transferId=reference(transfer.value.trim());grantId=reference(grant.value.trim());}catch{result.textContent="Enter canonical UUIDs.";return;}
+  if(!["APPROVE","DENY"].includes(decision.value)||!confirm.checked){result.textContent="Select a decision and confirm the independent grant.";return;}
+  const choice=decision.value;
+  submit.disabled=true;transfer.disabled=true;grant.disabled=true;decision.disabled=true;confirm.disabled=true;
+  result.textContent="Submitting one authorized review. Keep original request reference: "+grantId;
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.review,location.href),signal,{transferId,decision:choice,grantId},"bank-review");
+   if(token!==epoch)return;
+   const state=parseReviewResult(raw,session.identity.scope,transferId,grantId);
+   result.textContent=(state==="QUEUED"?"Review queued; not settlement.":"Outcome unknown; do not resubmit.")+" Original request reference: "+grantId+". Check fraud review receipt.";
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Review access denied or scope mismatch. Use the original grant reference to reconcile.");return;}
+   result.textContent="No verified outcome. Do not resubmit. Check fraud review receipt with original request reference: "+grantId;
+  }
+ });
+ panel.append(el("p","A review grant is single-use. Never issue another grant to resolve an ambiguous request.","muted"));$("content").append(panel);
+}
 function buildInquiries(token,signal){
  const entries=Object.entries(session.inquiries);
  if(!entries.length)return;
@@ -144,11 +176,11 @@ async function openView(key){
   for(const [id,path] of Object.entries(links)){const a=el("a",WORKFLOWS[key][id],"secondary workflow");a.href=sameOriginPath(path,location.href).href;group.append(a);}
   p.append(group);$("content").append(p);
  }
- if(key==="participant")buildInquiries(token,signal);
+ if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  const work=spec.sections.map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
- if(token===epoch)notice("Read-only view · Individual sections show their source timestamp or availability.");
+ if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
 }
 async function connect(preferred=null){
  invalidate("Connecting to your institutional session…");const token=epoch;aborter=new AbortController();

@@ -38,6 +38,7 @@ public final class PortalService {
     private static final Map<String,PortalReads.Inquiry> INQUIRIES=Map.of("request",PortalReads.Inquiry.REQUEST,
         "review",PortalReads.Inquiry.REVIEW,"finality",PortalReads.Inquiry.FINALITY);
     private static final Pattern REQUEST=Pattern.compile("\\{\"kind\":\"([a-z]+)\",\"reference\":\"([0-9a-f-]{36})\"\\}");
+    private static final Pattern REVIEW_REQUEST=Pattern.compile("\\{\"transferId\":\"([0-9a-f-]{36})\",\"decision\":\"(APPROVE|DENY)\",\"grantId\":\"([0-9a-f-]{36})\"\\}");
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
     private static final Pattern USER=Pattern.compile("[A-Za-z0-9._@-]{1,100}");
     private static final SecureRandom RANDOM=new SecureRandom();
@@ -54,7 +55,7 @@ public final class PortalService {
             }finally{if(password!=null)Arrays.fill(password,'\0');}
             return;
         }
-        if(args.length!=2||!Set.of("portal","connector").contains(args[0]))
+        if(args.length!=2||!Set.of("portal","connector","review-connector").contains(args[0]))
             throw new IllegalArgumentException("Usage: PortalService portal|connector PRIVATE_CONFIG_FILE, or password-hash");
         RuntimeMode.require(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
@@ -63,12 +64,16 @@ public final class PortalService {
         for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_PASSWORD")||
             key.endsWith("_DB_PASSWORD_FILE")||key.equals("IPN_OWNER_URL")||key.equals("IPN_OWNER_PASSWORD"))
             throw new IllegalStateException("database credentials forbidden in presentation role");
-        if("portal".equals(args[0]))startPortal(config);else startConnector(config);
+        if("portal".equals(args[0]))startPortal(config);else startConnector(config,"review-connector".equals(args[0]));
     }
     private static void startPortal(Config c)throws Exception{
         URI origin=origin(c.get("public.origin"));
         URI connector=origin(c.get("connector.origin"));
         var client=client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
+        boolean reviewEnabled=c.p.containsKey("review.connector.origin");
+        URI reviewOrigin=reviewEnabled?origin(c.get("review.connector.origin")):null;
+        Duration reviewTimeout=reviewEnabled?c.duration("review.connector.timeout.seconds"):null;
+        HttpClient reviewClient=reviewEnabled?client(c.tls("review.connector.client"),reviewTimeout):null;
         Path staffFile=c.path("staff.file");
         var staff=new StaffPolicy(staffFile,c.number("staff.failed.attempts",1,100),c.duration("staff.lockout.seconds"));
         safeLabel(c.get("environment.label"));
@@ -98,7 +103,7 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,manifest(account,c.get("environment.label")));return;
+                json(x,200,manifest(account,c.get("environment.label"),reviewEnabled));return;
             }
             if("GET".equals(method)&&path.startsWith("/read/")){
                 String section=path.substring(6);
@@ -107,6 +112,17 @@ public final class PortalService {
                 if(!cursor.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(cursor)<0)throw new Denied(400);
                 audit(account.user,"read."+section);
                 forward(x,client,connector,c.duration("connector.timeout.seconds"),"/read/"+section,account.scope+"|"+cursor);return;
+            }
+            if("POST".equals(method)&&"/action/review".equals(path)&&query==null){
+                if(!reviewEnabled||!account.sections.contains("review.submit"))throw new Denied(403);
+                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                    !"bank-review".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                    !"application/json".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                var match=REVIEW_REQUEST.matcher(body(x));if(!match.matches())throw new Denied(400);
+                String transfer=uuid(match.group(1)),grant=uuid(match.group(3));
+                audit(account.user,"review.submit");
+                forward(x,reviewClient,reviewOrigin,reviewTimeout,path,account.scope+"|"+account.user+"|"+fingerprint+"|"+
+                    transfer+"|"+match.group(2)+"|"+grant);return;
             }
             if("POST".equals(method)&&path.startsWith("/inquiry/")&&query==null){
                 String kind=path.substring(9);
@@ -123,7 +139,7 @@ public final class PortalService {
             throw new Denied(404);
         });
     }
-    private static void startConnector(Config c)throws Exception{
+    private static void startConnector(Config c,boolean reviewOnly)throws Exception{
         String actor=c.get("participant.id");ParticipantProtocol.validateActor(actor);
         var signing=ResponseSigningBackend.provider(c.get("signer.provider"),c.get("signer.keystore.type"),
             SecretFiles.readChars(c.path("signer.pin.file")),c.get("signer.pq.alias"),c.get("signer.ec.alias"));
@@ -135,6 +151,7 @@ public final class PortalService {
                 public byte[] ec(byte[] input)throws GeneralSecurityException{return signing.signEc(input);}
             },key->responseKey(c.path("response.trust.file"),key),c.duration("gateway.timeout.seconds"));
         var reads=PortalReads.forClient(nativeClient,Clock.systemUTC());
+        var reviews=reviewOnly?new ReviewSubmission(nativeClient,actor,c.path("review.grants.directory"),c.path("review.journal.directory"),Clock.systemUTC()):null;
         URI own=origin(c.get("connector.origin"));
         String portalFingerprint=c.get("portal.client.fingerprint");
         if(!FINGERPRINT.matcher(portalFingerprint).matches())throw new IllegalArgumentException("invalid portal certificate fingerprint");
@@ -144,6 +161,10 @@ public final class PortalService {
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null||
                 !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(400);
             String[] fields=body(x).split("\\|",-1);
+            if(reviewOnly){
+                if(!"/action/review".equals(x.getRequestURI().getRawPath())||fields.length!=6)throw new Denied(400);
+                json(x,200,reviews.submit(fields[0],fields[1],fields[2],fields[3],fields[4],fields[5]));return;
+            }
             if(fields.length!=2)throw new Denied(400);
             String scope=uuid(fields[0]),path=x.getRequestURI().getRawPath();
             if(path.startsWith("/read/")&&READS.containsKey(path.substring(6))){
@@ -168,7 +189,7 @@ public final class PortalService {
                 Instant.parse(props.getProperty("valid.until")),"true".equals(revoked));
         }catch(Exception invalid){throw new GeneralSecurityException("response trust unavailable",invalid);}
     }
-    private static String manifest(Staff a,String environment){
+    private static String manifest(Staff a,String environment,boolean reviewEnabled){
         var endpoints=new StringJoiner(",","{","}");var inquiries=new StringJoiner(",","{","}");
         for(String section:a.sections){
             if(READS.containsKey(section))endpoints.add("\""+section+"\":\"/read/"+section+"\"");
@@ -176,7 +197,7 @@ public final class PortalService {
         }
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"participant\"],\"endpoints\":{\"participant\":"+endpoints+"},\"inquiries\":"+inquiries+"}";
+            "\",\"views\":[\"participant\"],\"endpoints\":{\"participant\":"+endpoints+"},\"inquiries\":"+inquiries+(reviewEnabled&&a.sections.contains("review.submit")?",\"actions\":{\"review\":\"/action/review\"}":"")+"}";
     }
     private static String safeLabel(String s){
         if(!s.matches("[A-Za-z0-9 ._-]{1,80}"))throw new IllegalArgumentException("invalid environment label");return s;
@@ -234,7 +255,7 @@ public final class PortalService {
                 if(iterations<MIN_KDF||iterations>2_000_000||salt.length<16||salt.length>64||hash.length!=32)
                     throw new IllegalArgumentException("invalid password verifier");
                 Set<String> permissions=Set.of(f[4].split(","));
-                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&
+                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&
                     !(p.startsWith("inquiry.")&&INQUIRIES.containsKey(p.substring(8)))))throw new IllegalArgumentException("unknown staff permission");
                 map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),new AuthThrottle(attempts,cooldown)));
             }
