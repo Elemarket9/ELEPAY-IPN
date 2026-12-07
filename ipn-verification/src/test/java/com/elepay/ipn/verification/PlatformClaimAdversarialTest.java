@@ -52,10 +52,42 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
         assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_intents WHERE claim_id='"+claim+"' AND identity_tag='"+id.tag(r.ghanaCard()).digest()+"'").intValueExact());
         assertEquals(0,reserved(BANK).signum());
         assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
+        verifyBatch(a,b,aDb,r);
         exec(owner,"UPDATE claim_platform_principals SET disabled_at=clock_timestamp() WHERE login='test_platform_a'");
         assertThrows(GeneralSecurityException.class,()->a.status(CERT_A,ref));
         assertThrows(GeneralSecurityException.class,()->a.submit(CERT_A,r));
         assertTrue(store.reconcile());
+    }
+    private void verifyBatch(PlatformClaims a,PlatformClaims b,PGSimpleDataSource aDb,PlatformClaims.Instruction existing)throws Exception{
+        var next=new PlatformClaims.Instruction(UUID.randomUUID(),UUID.randomUUID(),existing.ghanaCard(),
+            new BigDecimal("30"),existing.purpose(),existing.expires(),null);
+        var items=java.util.List.of(existing,next);UUID batch=UUID.randomUUID();
+        assertTrue(a.batchStatus(CERT_A,batch).isEmpty());
+        try(var workers=Executors.newFixedThreadPool(2)){
+            var first=workers.submit(()->a.submitBatch(CERT_A,batch,items));var second=workers.submit(()->a.submitBatch(CERT_A,batch,items));
+            assertEquals(first.get(),second.get());assertEquals(2,first.get().items().size());
+        }
+        var result=a.batchStatus(CERT_A,batch).orElseThrow();
+        assertEquals(existing.reference(),result.items().getFirst().reference());
+        assertEquals(next.claim(),result.items().getLast().status().claim());
+        assertEquals("PENDING_FUNDING",result.items().getLast().status().state());
+        assertTrue(b.batchStatus(CERT_B,batch).isEmpty());
+        assertThrows(GeneralSecurityException.class,()->a.batchStatus(CERT_B,batch));
+        assertEquals("23505",assertThrows(SQLException.class,()->a.submitBatch(CERT_A,batch,java.util.List.of(next,existing))).getSQLState());
+        assertThrows(IllegalArgumentException.class,()->a.submitBatch(CERT_A,UUID.randomUUID(),java.util.List.of(next,next)));
+        var valid=new PlatformClaims.Instruction(UUID.randomUUID(),new UUID(0,1),existing.ghanaCard(),new BigDecimal("1"),
+            existing.purpose(),existing.expires(),null);
+        var expired=new PlatformClaims.Instruction(UUID.randomUUID(),new UUID(-1,-1),existing.ghanaCard(),new BigDecimal("1"),
+            existing.purpose(),Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS),null);
+        UUID rejected=UUID.randomUUID();
+        assertEquals("23514",assertThrows(SQLException.class,()->a.submitBatch(CERT_A,rejected,java.util.List.of(valid,expired))).getSQLState());
+        assertTrue(a.batchStatus(CERT_A,rejected).isEmpty());
+        assertTrue(a.status(CERT_A,valid.reference()).isEmpty());
+        assertEquals(0,scalar(owner,"SELECT count(*) FROM claim_platform_batches WHERE batch_id='"+rejected+"'").signum());
+        assertEquals(2,scalar(owner,"SELECT count(*) FROM claim_platform_batch_items WHERE batch_id='"+batch+"'").intValueExact());
+        refused(aDb,"42501","SELECT * FROM claim_platform_batch_items");
+        refused(aDb,"42501","UPDATE claim_platform_batches SET item_count=1");
+        assertEquals(0,reserved(BANK).signum());assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
     }
     @Test void exactWireFormatDoesNotIncludeTenantOrSponsor(){
         String claim=UUID.randomUUID().toString(),ref=UUID.randomUUID().toString();
@@ -66,6 +98,13 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
         assertThrows(IllegalArgumentException.class,()->PlatformClaimService.parse(wire+"\n"));
         assertThrows(IllegalArgumentException.class,()->PlatformClaimService.parse(wire.replace("100.00","1e2")));
         assertThrows(IllegalArgumentException.class,()->PlatformClaimService.parse(wire.replace("GHA-123456789-0","bad")));
+        String batch=UUID.randomUUID().toString();
+        String line=wire.replace('\n','|');
+        var parsed=PlatformClaimService.parseBatch(batch+"\n"+line);
+        assertEquals(UUID.fromString(batch),parsed.id());assertEquals(r,parsed.items().getFirst());
+        assertThrows(IllegalArgumentException.class,()->PlatformClaimService.parseBatch(batch+"\n"+line+"\n"));
+        assertThrows(IllegalArgumentException.class,()->PlatformClaimService.parseBatch(batch+"\n"+(line+"\n").repeat(100)+line));
+
     }
     private PGSimpleDataSource login(String user,String password,String platform,String cert,boolean domestic,boolean foreign)throws Exception{
         exec(owner,"CREATE ROLE "+user+" LOGIN NOSUPERUSER CONNECTION LIMIT 4 IN ROLE ipn_claim_intake PASSWORD '"+password+"'");
