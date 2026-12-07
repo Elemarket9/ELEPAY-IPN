@@ -44,6 +44,7 @@
 | Indirect participants (V069) | **Register only** | Owner-maintained register of institutions reaching IPN through a direct sponsor, with an operator report of counts per sponsor. Payments still settle only between direct participants. Not yet: rulebook tiering rules, indirect identification in payment messages, or sponsor limits. |
 | Personal data retention (not in the original spec) | **Built (development)** | Name enquiry data erased after a configurable period by a scheduled operator job; audit trail kept (V043). Payment record retention not yet set. |
 | Supply chain (not in the original spec) | **Partial** | CodeQL on every pull request, Dependabot configuration, CycloneDX SBOM per build, `SECURITY.md` disclosure policy. Repository settings (alerts, secret scanning, branch protection) are the owner's to switch on. |
+| Institutional onboarding browser verification | **Partial (unverified increment)** | Dedicated registrar portal validates a public dual-signed credential request against a separately provisioned original challenge; no registration, approval, attestation or activation authority. Full build and deployed acceptance pending. |
 | Act 987, BoG directives, PFMI compliance | **Not assessed** | No regulatory engagement or certification. |
 | §10 Phase 1 definition of done | **Not met** | — |
 

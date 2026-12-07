@@ -1,5 +1,6 @@
 // UI schema and validation only. No financial data, credentials or deployment URLs.
 export const VIEWS = Object.freeze({
+ registrar:{title:"Institutional onboarding",description:"Verify a public credential proof against an independently issued challenge.",sections:[]},
  participant:{title:"Institution overview",description:"Monitor your institution's authorized transactions, liquidity and risk alerts.",sections:["liquidity","events","risk","liquidityAlerts","directory","statements","certificates"]},
  operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","participants","settlements","incidents","governance","reconciliation","certificates"]},
  oversight:{title:"Regulatory oversight",description:"Review authorized financial, governance and reconciliation evidence.",sections:["network","statistics","reconciliation","governance","incidents"]},
@@ -86,7 +87,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="onboarding"&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -302,4 +303,21 @@ function decodeObservation(key,p,previous){
   data={incidents:raw.incidents};
  }
  return {schema:"ipn-portal-data-v1",scope:p.scope,asOf:p.asOf,data,observationNote:key==="incidents"?("Participant "+raw.participant+" · after "+raw.after+" through "+raw.through+(raw.pageFull?" · full page, more may exist":" · bounded historical page")):undefined};
+}
+
+/** Proof result is only a scoped, correlated observation, not approval or activation. */
+export function parseOnboardingResult(payload,scope,id,digest){
+ requireScope(payload,scope);
+ const hex=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(payload)||payload.schema!=="ipn-portal-onboarding-v1"||payload.scope!==scope||
+    payload.challengeId!==reference(id)||payload.outcome!=="PROOF_VERIFIED"||!hex(digest)||payload.digest!==digest||
+    !hex(payload.certificateFingerprint)||!time(payload.asOf)||!time(payload.validFrom)||!time(payload.validUntil)||
+    Date.parse(payload.validFrom)>Date.parse(payload.asOf)||Date.parse(payload.validUntil)<=Date.parse(payload.asOf)||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9._-]{1,128}$/.test(payload.participant)||
+    typeof payload.keyId!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.keyId)||
+    typeof payload.ticket!=="string"||!/^[A-Za-z0-9._-]{1,128}$/.test(payload.ticket))throw new Error("Invalid onboarding evidence");
+ return [["Participant",payload.participant],["Key ID",payload.keyId],["Approved ticket reference",payload.ticket],
+ ["Request SHA-256",payload.digest],["Declared TLS certificate fingerprint",payload.certificateFingerprint],
+ ["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Verified at",payload.asOf]];
 }

@@ -149,3 +149,19 @@ test("incident observation is a bounded participant page including empty pages",
  const out=parseSection("incidents",p,"TEST-A");assert.equal(out.items.length,0);assert.match(out.observationNote,/BANK-A.*12/);
  assert.throws(()=>parseSection("incidents",{...p,dataBase64:btoa(JSON.stringify({...data,through:"13"}))},"TEST-A"));
 });
+
+test("registrar proof action is exclusive and its result is correlated to the exact uploaded digest",async()=>{
+ const {parseOnboardingResult}=await import("./portal-model.mjs");
+ const s=fixture();s.views=["registrar"];s.endpoints={};s.actions={onboarding:"/onboarding/verify"};
+ assert.equal(parseSession(s,base).actions.onboarding,"/onboarding/verify");
+ assert.throws(()=>parseSession({...s,views:["registrar","participant"]},base));
+ assert.throws(()=>parseSession({...s,actions:{onboarding:"//external.test/verify"}},base));
+ const id="12345678-1234-1234-1234-123456789abc",digest="a".repeat(64);
+ const result={schema:"ipn-portal-onboarding-v1",scope:"TEST-A",challengeId:id,asOf:"2026-01-01T00:00:00Z",outcome:"PROOF_VERIFIED",participant:"BANK-A",keyId:"key-1",ticket:"ticket-1",digest,certificateFingerprint:"b".repeat(64),validFrom:"2025-12-31T00:00:00Z",validUntil:"2026-01-02T00:00:00Z",privateField:"never display"};
+ assert.equal(parseOnboardingResult(result,"TEST-A",id,digest).length,8);
+ assert.throws(()=>parseOnboardingResult(result,"OTHER",id,digest),ScopeError);
+ assert.throws(()=>parseOnboardingResult(result,"TEST-A",id,"c".repeat(64)));
+ assert.throws(()=>parseOnboardingResult({...result,outcome:"ACTIVATED"},"TEST-A",id,digest));
+ assert.throws(()=>parseOnboardingResult({...result,validUntil:result.asOf},"TEST-A",id,digest));
+ assert.ok(!JSON.stringify(parseOnboardingResult(result,"TEST-A",id,digest)).includes("never display"));
+});

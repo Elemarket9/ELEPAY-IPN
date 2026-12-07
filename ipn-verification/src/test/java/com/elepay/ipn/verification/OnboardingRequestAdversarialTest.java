@@ -20,6 +20,22 @@ final class OnboardingRequestAdversarialTest {
         var input=OnboardingRequest.signingInput(challenge,domain,body,now);
         String request=OnboardingRequest.encode(body,sign("ML-DSA-65",pq,input),sign("SHA256withECDSA",ec,input));
         var verified=OnboardingRequest.verify(request,challenge,domain,now.plusSeconds(60));
+        var directory=java.nio.file.Files.createTempDirectory("registrar-proof-");
+        var file=directory.resolve(challenge.id()+".challenge");
+        try{
+            java.nio.file.Files.writeString(file,challenge.encode(domain));
+            java.nio.file.Files.setPosixFilePermissions(file,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            String scope=UUID.randomUUID().toString();
+            byte[] upload=(challenge.id()+"\n"+request).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            String response=com.elepay.ipn.proof.OnboardingPortal.verify(directory,upload,scope,domain,now);
+            assertTrue(response.contains(verified.digest()));
+            assertTrue(response.contains("PROOF_VERIFIED"));
+            assertThrows(Exception.class,()->com.elepay.ipn.proof.OnboardingPortal.verify(directory,upload,scope,domain,challenge.expires()));
+            byte[] wrong=(UUID.randomUUID()+"\n"+request).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            assertThrows(Exception.class,()->com.elepay.ipn.proof.OnboardingPortal.verify(directory,wrong,scope,domain,now));
+            byte[] oversized=new byte[com.elepay.ipn.proof.OnboardingPortal.MAX_BODY+1];
+            assertThrows(IllegalArgumentException.class,()->com.elepay.ipn.proof.OnboardingPortal.verify(directory,oversized,scope,domain,now));
+        }finally{java.nio.file.Files.deleteIfExists(file);java.nio.file.Files.deleteIfExists(directory);}
         assertEquals("BANK-A",verified.challenge().participant());assertEquals("a".repeat(64),verified.certificateFingerprint());
         assertThrows(GeneralSecurityException.class,()->OnboardingRequest.verify(request,challenge,domain,challenge.expires()));
         assertThrows(GeneralSecurityException.class,()->OnboardingRequest.verify(request,new OnboardingRequest.Challenge(challenge.id(),"BANK-B","key-1","ticket-1",challenge.expires()),domain,now));
