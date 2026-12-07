@@ -23,7 +23,7 @@ BEGIN
    RAISE EXCEPTION 'production admission escaped recovery fence';
  EXCEPTION WHEN SQLSTATE 'P3001' THEN NULL;
  END;
-END $;
+END $$;
 ROLLBACK;
 DO $$ BEGIN
  IF public.ipn_network_id() IS NOT NULL THEN RAISE EXCEPTION 'test identity escaped rollback'; END IF;
