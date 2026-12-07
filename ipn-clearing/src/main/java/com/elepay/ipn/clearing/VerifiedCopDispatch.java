@@ -14,13 +14,14 @@ public final class VerifiedCopDispatch {
     private final DataSource source;
     public VerifiedCopDispatch(DataSource source){this.source=source;}
     public boolean runOnce(String actor)throws SQLException{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        com.elepay.ipn.kernel.Settings.requireOperationalMode();
         UUID id;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT claim_verified_cop(?)")){
             p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
             try(var r=p.executeQuery()){r.next();id=r.getObject(1,UUID.class);}
         }
         if(id==null)return false;
+        long started=System.nanoTime();
         try(var c=source.getConnection()){
             c.setAutoCommit(false);
             try{
@@ -30,7 +31,7 @@ public final class VerifiedCopDispatch {
                 }
                 try(var p=c.prepareStatement("SELECT 1 FROM verified_cop_receipts WHERE participant=? AND request_id=?")){
                     p.setString(1,actor);p.setObject(2,id);
-                    try(var r=p.executeQuery()){if(r.next()){c.commit();return true;}}
+                    try(var r=p.executeQuery()){if(r.next()){c.commit();com.elepay.ipn.kernel.AuditLog.event("clearing.cop",actor,id,null,"ALREADY_COMPLETE",started,"cop");return true;}}
                 }
                 var entry=VerifiedInbox.read(c,actor,id);
                 boolean accepted=false;
@@ -51,7 +52,9 @@ public final class VerifiedCopDispatch {
                 try(var p=c.prepareStatement("INSERT INTO verified_cop_receipts VALUES(?,?,?)")){
                     p.setString(1,actor);p.setObject(2,id);p.setString(3,accepted?"ACCEPTED":"DENIED");p.executeUpdate();
                 }
-                c.commit();return true;
+                c.commit();
+                com.elepay.ipn.kernel.AuditLog.event("clearing.cop",actor,id,null,accepted?"ACCEPTED":"DENIED",started,"cop");
+                return true;
             }catch(SQLException|RuntimeException|Error e){
                 try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;
             }

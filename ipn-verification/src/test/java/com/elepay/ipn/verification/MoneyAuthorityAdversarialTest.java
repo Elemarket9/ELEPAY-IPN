@@ -36,7 +36,8 @@ class MoneyAuthorityAdversarialTest extends AdversarialFixture {
     @Test @DisplayName("a reservation without the sender's signed instruction is refused")
     void cannotReserveUnsigned() throws Exception {
         UUID id = UUID.randomUUID();
-        assertThrows(Exception.class, () -> store.reserve("ADV-M1", "ADV-M3", id, "25.00"));
+        assertEquals("debit_not_authorized",assertThrows(com.elepay.ipn.kernel.ClearingException.class, () -> store.reserve("ADV-M1", "ADV-M3", id, "25.00")).code());
+        assertThrows(java.sql.SQLException.class, () -> exec(runtime, "SELECT * FROM ipn_reserve(\'ADV-M1\',\'ADV-M3\',\'"+id+"\',25,repeat(\'a\',64),gen_random_uuid())"));
         assertEquals(BigDecimal.ZERO, scalar(owner, "SELECT count(*) FROM transfers WHERE id='" + id + "'"), "nothing reserved");
     }
 

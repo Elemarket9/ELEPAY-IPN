@@ -46,6 +46,15 @@ public final class HealthServer implements AutoCloseable {
                 x.getResponseBody().write(bytes);
             }
         });
+        server.createContext("/metrics", x -> {
+            try (x) {
+                if (!"GET".equals(x.getRequestMethod()) || !"/metrics".equals(x.getRequestURI().getPath())) { x.sendResponseHeaders(405, -1); return; }
+                byte[] bytes=OperationalMetrics.prometheus().getBytes(StandardCharsets.UTF_8);
+                x.getResponseHeaders().set("Content-Type","text/plain; version=0.0.4; charset=utf-8");
+                x.getResponseHeaders().set("Cache-Control","no-store");
+                x.sendResponseHeaders(200,bytes.length);x.getResponseBody().write(bytes);
+            }
+        });
         server.start();
     }
 

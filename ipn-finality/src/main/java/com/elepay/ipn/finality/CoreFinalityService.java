@@ -14,7 +14,18 @@ import java.util.concurrent.TimeUnit;
 public final class CoreFinalityService {
     private CoreFinalityService(){}
     public static void main(String[] args)throws Exception{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
+        var mode=Settings.requireOperationalMode();
+        if(mode==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!"pkcs11".equals(required("IPN_FINALITY_BACKEND")))
+            throw new IllegalStateException("production finality requires pkcs11");
         if(args.length!=0)throw new IllegalArgumentException("no arguments");
         var db=Database.pooled("IPN_FINALITY_DB","finality",Settings.getInt(Settings.Key.POOL_FINALITY));
         String kid=required("IPN_FINALITY_KEY_ID");
@@ -28,6 +39,8 @@ public final class CoreFinalityService {
         };
         var signer=new CoreFinality(db,kid,backend);
         signer.checkReady();
+        com.elepay.ipn.kernel.HealthServer.startIfConfigured("finality",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges-and-key",signer::checkReady));
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var worker=Executors.newSingleThreadScheduledExecutor()){

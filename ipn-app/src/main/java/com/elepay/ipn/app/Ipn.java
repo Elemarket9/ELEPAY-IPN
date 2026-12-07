@@ -29,8 +29,11 @@ public final class Ipn {
     static {
         ROLES.put("gateway", NativeParticipantService::main);          // one per participant, its own gateway login
         ROLES.put("gateway-production", com.elepay.ipn.gateway.ProductionGatewayService::main); // IPN_ENV=production only; real interface, hardware signer
+        ROLES.put("clearing-production", com.elepay.ipn.clearing.ProductionClearingService::main);
         ROLES.put("clearing", NativeClearingService::main);            // clearing runtime (ipn_app)
+        ROLES.put("authority-production", IndependentAuthority::productionMain);
         ROLES.put("authority", IndependentAuthority::main);            // independent financial authority
+        ROLES.put("finality-production", CoreFinalityService::productionMain);
         ROLES.put("finality", CoreFinalityService::main);              // independent core finality evidence
         ROLES.put("security-monitor", SecurityMonitorService::main);
         ROLES.put("audit-export", SecurityAuditExport::main);

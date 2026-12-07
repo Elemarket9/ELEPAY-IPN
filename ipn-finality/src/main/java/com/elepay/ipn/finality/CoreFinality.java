@@ -73,6 +73,7 @@ public final class CoreFinality {
     }
     /** Prove possession and restricted SQL access even when the journal is empty. */
     public void checkReady()throws SQLException,GeneralSecurityException{
+        if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!backend.tokenBacked())throw new IllegalStateException("production finality requires token signing");
         try(var c=source.getConnection();var p=c.prepareStatement("""
             SELECT k.ml_dsa,k.ecdsa FROM finality_bound_key(?) k
             WHERE current_database() ~ '^elepay_ipn_[a-z0-9_]+$'
@@ -95,7 +96,8 @@ public final class CoreFinality {
         }
     }
     public boolean runOnce()throws SQLException,GeneralSecurityException{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!backend.tokenBacked())
+            throw new IllegalStateException("production finality requires token signing");
         try(var c=source.getConnection()){
             c.setAutoCommit(false);
             try{

@@ -28,6 +28,8 @@ class GatewayLoginAdversarialTest extends AdversarialFixture {
         for (String table : new String[]{"position_stripes", "positions", "position_accounts", "transfers", "journal", "journal_heads", "participant_event"})
             refused(stolen, "42501", "SELECT * FROM " + table + " LIMIT 1");
         refused(stolen, "42501", "UPDATE position_stripes SET available=available+1 WHERE participant='ADV-G2'");
+        refused(stolen, "42501", "UPDATE transfers SET receiver='ADV-G1' WHERE sender='ADV-G2'");
+        refused(stolen, "42501", "UPDATE positions SET available=available+1 WHERE participant='ADV-G2'");
     }
 
     @Test @DisplayName("gateway functions refuse any participant but its own")

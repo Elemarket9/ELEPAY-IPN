@@ -20,7 +20,7 @@ public final class NativeDispatch {
     }
     /** One bounded claim. A crash or transient failure leaves a lease that expires in PostgreSQL. */
     public boolean runOnce(String actor)throws SQLException,IOException,ParserConfigurationException{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        com.elepay.ipn.kernel.Settings.requireOperationalMode();
         ParticipantProtocol.validateActor(actor);
         UUID request;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT claim_native_dispatch(?)")){
@@ -30,11 +30,9 @@ public final class NativeDispatch {
         if(request==null)return false;
         long started=System.nanoTime();
         try{
-            var result=processor.process(actor,request);
-            com.elepay.ipn.kernel.AuditLog.event("clearing.message",actor,request,result.uetr(),
-                result.error()!=null?result.error():result.status()!=null?result.status():"COMPLETE",started,null);
+            processor.process(actor,request);
         }
-        catch(SQLException|RuntimeException failure){
+        catch(SQLException|IOException|ParserConfigurationException|RuntimeException failure){
             // A message that keeps failing would otherwise be retried every lease forever and the bank would never get
             // an answer. After dispatch_max_attempts it gets a final processing_failed result; nothing was reserved,
             // because every failed attempt rolled back.
@@ -44,7 +42,7 @@ public final class NativeDispatch {
                 p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,request);p.executeUpdate();
             }
             com.elepay.ipn.kernel.AuditLog.event("clearing.message",actor,request,null,"processing_failed",started,
-                failure instanceof SQLException s?s.getSQLState():failure.getClass().getSimpleName());
+                "dispatch");
             System.err.println("Dispatch gave up on "+actor+" request "+request+" after the maximum attempts: "
                 +(failure instanceof SQLException s?s.getSQLState():failure.getClass().getSimpleName()));
         }

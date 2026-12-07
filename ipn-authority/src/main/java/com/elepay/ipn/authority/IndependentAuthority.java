@@ -40,6 +40,7 @@ public final class IndependentAuthority {
             """)){if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("independent authority role required");}
     }
     public void verify(String actor,UUID request)throws SQLException{
+        if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&fixtureOperations)throw new IllegalStateException("fixture authority forbidden in production");
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
             try{
@@ -128,7 +129,16 @@ public final class IndependentAuthority {
         return b.append('"').toString();
     }
     public static void main(String[] args)throws Exception{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
+        Settings.requireOperationalMode();
         if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
         var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));
         // Optional: without the scheme authority's public keys, branch (Ghana Card) payments cannot be verified and are refused.

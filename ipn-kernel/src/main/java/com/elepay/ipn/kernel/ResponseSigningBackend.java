@@ -18,6 +18,7 @@ import java.util.Arrays;
 
 /** Explicit provider selection. No software fallback when a token is unavailable. */
 public interface ResponseSigningBackend {
+    default boolean tokenBacked(){return false;}
     byte[] signPq(byte[] input)throws GeneralSecurityException;
     byte[] signEc(byte[] input)throws GeneralSecurityException;
 
@@ -27,6 +28,7 @@ public interface ResponseSigningBackend {
     private static ResponseSigningBackend keys(PrivateKey pq,PrivateKey ec,Provider provider){
         java.util.Objects.requireNonNull(pq);java.util.Objects.requireNonNull(ec);
         return new ResponseSigningBackend(){
+            @Override public boolean tokenBacked(){return provider!=null;}
             public byte[] signPq(byte[] input)throws GeneralSecurityException{return sign("ML-DSA-65",pq,provider,input);}
             public byte[] signEc(byte[] input)throws GeneralSecurityException{return sign("SHA256withECDSA",ec,provider,input);}
         };

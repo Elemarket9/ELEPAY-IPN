@@ -148,6 +148,13 @@ public final class Settings {
         return b.toString();
     }
 
+    /** Shared internal worker guard; development entry points remain explicitly restricted. */
+    public static RuntimeMode requireOperationalMode() {
+        RuntimeMode mode = requireMode(RuntimeMode.DEVELOPMENT, RuntimeMode.PRODUCTION);
+        if (mode == RuntimeMode.PRODUCTION) RuntimeMode.requireProductionReady(System.getenv());
+        return mode;
+    }
+
     /** Refuses to continue unless IPN_ENV names one of {@code allowed} (see {@link RuntimeMode}). */
     public static RuntimeMode requireMode(RuntimeMode... allowed) { return RuntimeMode.require(allowed); }
 }
