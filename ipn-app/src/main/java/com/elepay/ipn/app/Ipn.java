@@ -43,6 +43,7 @@ public final class Ipn {
         ROLES.put("audit-export", SecurityAuditExport::main);
         ROLES.put("risk", FinancialRiskService::main);
         ROLES.put("operator", Main::main);                             // audit | sweep-overdue
+        ROLES.put("release-preflight-production", com.elepay.ipn.operations.ReleaseAcceptance::main);
         ROLES.put("recovery-checkpoint-production", RecoveryCheckpoint::productionMain);
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
         ROLES.put("scheme-authority", SchemeAuthorityTool::main);

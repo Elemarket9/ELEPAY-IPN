@@ -11,7 +11,7 @@ public final class GatewayIsolation {
      * gateway's own circuit breaker. */
     public static void check(DataSource db,String actor,int concurrency)throws SQLException{
         try(var c=db.getConnection();var p=c.prepareStatement("""
-            SELECT public.gateway_bound_actor()=? AND current_database() ~ '^elepay_ipn_[a-z0-9_]+$'
+            SELECT public.gateway_bound_actor()=?
               AND session_user=current_user
               AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
               AND NOT has_function_privilege(session_user,'public.ipn_decide(text,uuid,boolean)','EXECUTE')
@@ -25,6 +25,7 @@ public final class GatewayIsolation {
               AND NOT has_function_privilege(session_user,'public.native_locked_dispatch(text,uuid)','EXECUTE')
               AND NOT has_function_privilege(session_user,'public.claim_native_dispatch(text)','EXECUTE')
             """)){
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
             p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setInt(2,concurrency);try(var r=p.executeQuery()){
                 if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("Use a dedicated participant gateway login with a connection limit of at least "+concurrency);
             }

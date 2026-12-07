@@ -22,6 +22,10 @@ public final class RecoveryChecks {
         execute("CREATE ROLE test_recovery_emergency LOGIN IN ROLE ipn_emergency; CREATE ROLE test_recovery_maker LOGIN IN ROLE ipn_maker; CREATE ROLE test_recovery_checker LOGIN IN ROLE ipn_checker");
         var reader=new PGSimpleDataSource();reader.setURL(owner.getURL());reader.setUser("test_recovery_reader");
         reader.setPassword("disposable-recovery-reader");reader.setConnectTimeout(5);reader.setSocketTimeout(130);
+        var checks=com.elepay.ipn.operations.ReleaseAcceptance.inspect(reader);
+        check(checks.stream().anyMatch(x->x.control().equals("production_network")&&!x.passed()),"development network cannot pass release preflight");
+        check(checks.stream().anyMatch(x->x.control().equals("non_login_object_owners")&&!x.passed()),"CI owner cannot pass production deployment preflight");
+        check(checks.stream().anyMatch(x->x.control().equals("financial_role_separation")&&x.passed()),"financial authority separation verified");
         var initial=RecoveryCheckpoint.capture(reader);
         check(initial.equals(RecoveryCheckpoint.capture(reader)),"stable checkpoint");
         try{RecoveryCheckpoint.capture(core);throw new AssertionError("core accepted as recovery reader");}
