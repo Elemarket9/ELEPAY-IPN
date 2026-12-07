@@ -35,7 +35,7 @@ public final class NativeClearingService {
             "database",com.elepay.ipn.kernel.HealthServer.database(db),
             "privileges",()->RuntimeIsolation.check(db),
             "journal",()->{try(var c=db.getConnection();var p=c.prepareStatement("SELECT seq FROM chain_head WHERE singleton")){
-                p.setQueryTimeout(Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){if(!r.next())throw new IllegalStateException("journal head");}}}),()->ClearingReceiptMetrics.export(db,actor));
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){if(!r.next())throw new IllegalStateException("journal head");}}}),()->Database.poolMetrics(db)+ClearingReceiptMetrics.export(db,actor));
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
         var ledger=new JdbcClearingStore(db);

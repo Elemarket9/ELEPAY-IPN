@@ -39,7 +39,7 @@ public final class RuntimeIsolation {
                 FROM pg_roles WHERE rolname=current_user
                 """)) {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");
-            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+            com.elepay.ipn.kernel.WorkerRecovery.check(c);
         }
     }
     private static java.sql.Statement checked(java.sql.Statement statement)throws SQLException{

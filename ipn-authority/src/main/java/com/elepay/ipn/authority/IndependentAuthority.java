@@ -29,6 +29,7 @@ public final class IndependentAuthority {
         this.db=db;this.envelope=new IsoEnvelope(profile);this.fixtureOperations=fixtureOperations;this.identityAnchor=identityAnchor;
     }
     public void checkReady()throws SQLException{
+        com.elepay.ipn.kernel.WorkerRecovery.check(db);
         try(var c=db.getConnection();var s=c.createStatement();var r=s.executeQuery("""
             SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
             AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
@@ -45,6 +46,10 @@ public final class IndependentAuthority {
             c.setAutoCommit(false);
             try{
                 Settings.applyTransactionTimeouts(c);
+                try(var p=c.prepareStatement("SELECT authority_committed(?,?)")){
+                    p.setString(1,actor);p.setObject(2,request);
+                    try(var r=p.executeQuery()){if(r.next()&&r.getBoolean(1)){c.commit();return;}}
+                }
                 var e=VerifiedInbox.read(c,actor,request);
                 if(!e.valid()){
                     try(var p=c.prepareStatement("SELECT authority_ignore(?,?)")){p.setString(1,actor);p.setObject(2,request);p.execute();}

@@ -41,6 +41,17 @@ public final class Database {
         }
     }
 
+    /** Fixed-cardinality live pool gauges for the independent health endpoint. */
+    public static String poolMetrics(javax.sql.DataSource source){
+        if(!(source instanceof HikariDataSource pool))return "";
+        var stats=pool.getHikariPoolMXBean();
+        if(stats==null)return "";
+        return "ipn_pool_active "+stats.getActiveConnections()+"\n"
+            +"ipn_pool_idle "+stats.getIdleConnections()+"\n"
+            +"ipn_pool_pending "+stats.getThreadsAwaitingConnection()+"\n"
+            +"ipn_pool_capacity "+pool.getMaximumPoolSize()+"\n";
+    }
+
     public static PGSimpleDataSource dataSource(String prefix) {
         var db = new PGSimpleDataSource();
         String url=required(prefix+"_URL");

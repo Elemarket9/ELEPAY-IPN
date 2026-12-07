@@ -77,6 +77,7 @@ public final class CoreFinality {
     /** Prove possession and restricted SQL access even when the journal is empty. */
     public void checkReady()throws SQLException,GeneralSecurityException{
         if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!backend.tokenBacked())throw new IllegalStateException("production finality requires token signing");
+        com.elepay.ipn.kernel.WorkerRecovery.check(source);
         try(var c=source.getConnection();var p=c.prepareStatement("""
             SELECT k.ml_dsa,k.ecdsa FROM finality_bound_key(?) k
             WHERE NOT has_schema_privilege(session_user,'public','CREATE')
@@ -130,7 +131,8 @@ public final class CoreFinality {
                 if(!NativeResponseSigner.verify(pq,ec,body,new NativeResponseSigner.Proof(keyId,e.decidedAt(),ps,es)))
                     throw new GeneralSecurityException("finality proof mismatch");
                 try(var p=c.prepareStatement("SELECT finality_publish(?,?,?,?,?)")){
-                    p.setString(1,keyId);p.setObject(2,id);p.setBytes(3,body);p.setBytes(4,ps);p.setBytes(5,es);p.executeQuery().close();
+                    p.setString(1,keyId);p.setObject(2,id);p.setBytes(3,body);p.setBytes(4,ps);p.setBytes(5,es);
+                    try(var r=p.executeQuery()){if(!r.next())throw new SQLException("missing finality publication result");}
                 }
                 c.commit();return true;
             }catch(SQLException|GeneralSecurityException|RuntimeException|Error failure){
