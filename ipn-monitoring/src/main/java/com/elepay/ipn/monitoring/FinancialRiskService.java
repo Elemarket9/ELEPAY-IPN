@@ -16,12 +16,23 @@ public final class FinancialRiskService {
     private FinancialRiskService(){}
     public static void main(String[] args)throws Exception{
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
         if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
-        var db=Database.pooled("IPN_RISK_DB","risk",Settings.getInt(Settings.Key.POOL_RISK));
+        try(var db=Database.pooled("IPN_RISK_DB","risk",Settings.getInt(Settings.Key.POOL_RISK))){
         checkReady(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
-        try(var worker=Executors.newSingleThreadScheduledExecutor()){
+        try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("risk",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",()->checkReady(db)));
+            var worker=Executors.newSingleThreadScheduledExecutor()){
+            if(health!=null)System.out.println("Health endpoint active on port "+health.port());
             worker.scheduleWithFixedDelay(()->{
                 try{
                     for(String actor:members(db)){
@@ -39,6 +50,7 @@ public final class FinancialRiskService {
                 }catch(SQLException failure){System.err.println("Risk service unavailable: "+failure.getSQLState());}
             },0,Settings.get(Settings.Key.RISK_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
+        }
         }
     }
     public static void checkReady(DataSource db)throws SQLException{

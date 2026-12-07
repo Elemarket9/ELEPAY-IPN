@@ -16,12 +16,23 @@ public final class SecurityMonitorService {
     private SecurityMonitorService(){}
     public static void main(String[] args)throws Exception{
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
         if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
-        var db=Database.pooled("IPN_SECURITY_DB","security-monitor",Settings.getInt(Settings.Key.POOL_SECURITY_MONITOR));
+        try(var db=Database.pooled("IPN_SECURITY_DB","security-monitor",Settings.getInt(Settings.Key.POOL_SECURITY_MONITOR))){
         checkReady(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
-        try(var worker=Executors.newSingleThreadScheduledExecutor()){
+        try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("security-monitor",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",()->checkReady(db)));
+            var worker=Executors.newSingleThreadScheduledExecutor()){
+            if(health!=null)System.out.println("Health endpoint active on port "+health.port());
             worker.scheduleWithFixedDelay(()->{
                 try{
                     for(String actor:members(db)){
@@ -33,6 +44,7 @@ public final class SecurityMonitorService {
                 }catch(SQLException failure){System.err.println("Security monitor unavailable: "+failure.getSQLState());}
             },0,Settings.get(Settings.Key.SECURITY_MONITOR_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
+        }
         }
     }
     public static void checkReady(DataSource db)throws SQLException{
