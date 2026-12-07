@@ -13,11 +13,15 @@ import java.util.Arrays;
 /** Read mounted development credentials without placing PINs in command lines or environment values. */
 public final class SecretFiles {
     private SecretFiles(){}
-    public static char[] readChars(Path file)throws IOException{
+    public static void requirePrivate(Path file)throws IOException{
         if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))throw new IOException("regular credential file required");
-        if(Files.getPosixFilePermissions(file,LinkOption.NOFOLLOW_LINKS).stream()
+        var permissions=Files.getPosixFilePermissions(file,LinkOption.NOFOLLOW_LINKS);
+        if(!permissions.contains(PosixFilePermission.OWNER_READ)||permissions.stream()
             .anyMatch(p->p!=PosixFilePermission.OWNER_READ&&p!=PosixFilePermission.OWNER_WRITE))
             throw new IOException("owner-only credential permissions required");
+    }
+    public static char[] readChars(Path file)throws IOException{
+        requirePrivate(file);
         byte[] bytes;
         try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){bytes=in.readNBytes(4097);}
         CharBuffer decoded=null;

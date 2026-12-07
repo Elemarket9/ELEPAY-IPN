@@ -35,9 +35,20 @@ public final class IsoClearingProcessor {
     }
 
     public Result process(String actor,UUID requestId)throws SQLException,IOException,ParserConfigurationException{
-        com.elepay.ipn.kernel.Settings.requireOperationalMode();
-        if(actor==null||!MEMBER.matcher(actor).matches()||requestId==null)throw new ClearingException("invalid_request");
         long started=System.nanoTime();
+        try{
+            return processInternal(actor,requestId,started);
+        }catch(SQLException|IOException|ParserConfigurationException|RuntimeException|Error failure){
+            // No committed receipt is asserted on an exception; dispatch may retry this attempt.
+            com.elepay.ipn.kernel.AuditLog.event("clearing.attempt",actor,requestId,null,
+                com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,"process");
+            throw failure;
+        }
+    }
+
+    private Result processInternal(String actor,UUID requestId,long started)throws SQLException,IOException,ParserConfigurationException{
+        Settings.requireOperationalMode();
+        if(actor==null||!MEMBER.matcher(actor).matches()||requestId==null)throw new ClearingException("invalid_request");
         try(Connection c=source.getConnection()){
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             c.setAutoCommit(false);

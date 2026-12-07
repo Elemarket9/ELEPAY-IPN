@@ -23,6 +23,7 @@ public interface ResponseSigningBackend {
     byte[] signEc(byte[] input)throws GeneralSecurityException;
 
     static ResponseSigningBackend software(PrivateKey pq,PrivateKey ec){
+        if(RuntimeMode.isProduction())throw new IllegalStateException("software signing forbidden in production");
         return keys(pq,ec,null);
     }
     private static ResponseSigningBackend keys(PrivateKey pq,PrivateKey ec,Provider provider){
@@ -52,6 +53,7 @@ public interface ResponseSigningBackend {
         return keys(p,e,provider);
     }
     static PrivateKey developmentFile(Path path,String algorithm)throws IOException,GeneralSecurityException{
+        if(RuntimeMode.isProduction())throw new IllegalStateException("development key files forbidden in production");
         if(!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))throw new IOException("regular secret file required");
         var perms=Files.getPosixFilePermissions(path,LinkOption.NOFOLLOW_LINKS);
         if(perms.stream().anyMatch(p->p!=PosixFilePermission.OWNER_READ&&p!=PosixFilePermission.OWNER_WRITE))

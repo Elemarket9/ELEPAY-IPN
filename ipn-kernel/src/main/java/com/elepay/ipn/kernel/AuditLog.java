@@ -38,7 +38,7 @@ public final class AuditLog {
         OperationalMetrics.record(event,outcome,detail,elapsed);
         double ms = elapsed / 1_000_000.0;
         var b = new StringBuilder(192).append("{\"ts\":\"").append(Instant.now()).append('"');
-        field(b, "event", event); field(b, "actor", actor);
+        field(b, "event", event); field(b, "actor", actorCode(actor));
         if (request != null) field(b, "request", request.toString());
         if (uetr != null) field(b, "uetr", uetr.toString());
         field(b, "outcome", outcome == null ? "unknown" : outcome);
@@ -46,6 +46,17 @@ public final class AuditLog {
         b.append(",\"latency_ms\":").append(String.format(Locale.ROOT, "%.2f", ms)).append('}');
         var stream = out;
         synchronized (stream) { stream.println(b); }
+    }
+
+    /** Never log exception messages or untrusted actor text. */
+    public static String failureCode(Throwable failure) {
+        if(failure instanceof ClearingException c)return c.code();
+        if(failure instanceof java.sql.SQLException s)return s.getSQLState()==null?"sql_failure":s.getSQLState();
+        return failure.getClass().getSimpleName();
+    }
+
+    public static String actorCode(String actor) {
+        return ParticipantProtocol.isParticipantId(actor)?actor:"invalid_actor";
     }
 
     /** Only short codes are logged; anything else (free text that could carry personal data) becomes "redacted". */

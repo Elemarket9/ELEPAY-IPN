@@ -94,6 +94,15 @@ for role in clearing clearing-production; do
   fi
   grep -q 'IllegalArgumentException: participant' <<<"$out" || { echo "$out" >&2; exit 1; }
 done
+# Each real production entry point must reject a software key before argument parsing or DB access.
+for role in clearing-production authority-production finality-production gateway-production; do
+  if out=$(env IPN_ENV=production IPN_RESPONSE_PQ_PKCS8=/nonexistent/software-key \
+      java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.app.Ipn "$role" 2>&1); then
+    echo "Production role accepted a software key: $role" >&2; exit 1
+  fi
+  grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "$out" >&2; exit 1; }
+done
+IPN_ENV=production java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.verification.ProductionSigningChecks
 echo "PASS: production money roles refuse development components; clearing validates participant before database access"
 # Offline logical restore drill on the disposable local cluster.
 export IPN_RECOVERY_DB_URL="$IPN_OWNER_URL" IPN_RECOVERY_DB_USER=test_recovery_reader
