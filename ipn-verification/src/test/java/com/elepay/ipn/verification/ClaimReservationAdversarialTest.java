@@ -188,6 +188,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             var first=workers.submit(()->money.beginLocal(a.id()));var second=workers.submit(()->money.beginLocal(a.id()));
             dispatched=first.get();assertEquals(dispatched,second.get());
         }
+        verifyLocalDispatch(sponsor,a,"POST_ONCE_IF_VERIFIED","LOCAL_PENDING");
         assertEquals(ClaimReservations.State.LOCAL_PENDING,money.expire(local.id()));
         assertEquals(ClaimReservations.State.LOCAL_PENDING,money.reserve(local.id()));
         assertEquals("P3501",assertThrows(SQLException.class,()->money.finishLocal(local.id())).getSQLState());
@@ -215,6 +216,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             var second=workers.submit(()->money.finishLocal(local.id()));
             first.get();assertEquals(ClaimReservations.State.LOCAL_COMPLETED,second.get());
         }
+        verifyLocalDispatch(sponsor,a,"INQUIRY_ONLY","LOCAL_COMPLETED");
         assertEquals(dispatched,money.beginLocal(a.id()));
         assertEquals(ClaimReservations.State.LOCAL_COMPLETED,money.expire(local.id()));
         assertEquals(0,reserved(BANK).signum());
@@ -225,6 +227,22 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog().unknownLocalCredit());
         verifyDiscovery(local,authorityDb,anchor,sponsor,iv,false);
         assertTrue(store.reconcile());
+    }
+    private void verifyLocalDispatch(TestMandates.Signer sponsor,RedemptionEvidence.Attempt a,String action,String state)throws Exception{
+        byte[] body=a.id().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        var signed=TestMandates.sign(sponsor,"ipn.claim.local.dispatch",UUID.randomUUID(),Instant.now(),body);
+        ParticipantProtocol.validateBody(signed.message().operation(),body);
+        assertTrue(mandates.gateway(sponsor.participant(),com.elepay.ipn.gateway.DebitMandates.standard())
+            .authenticateTrustedFingerprint(sponsor.participant(),sponsor.cert(),signed.message(),signed.pq(),signed.ec()));
+        var api=new com.elepay.ipn.gateway.NativeParticipantApi(mandates.gatewayLogin(sponsor.participant()));
+        var reply=api.respond(signed.message());
+        assertEquals(200,reply.status());assertTrue(reply.json().contains("\"action\":\""+action+"\""));
+        assertTrue(reply.json().contains("\"state\":\""+state+"\""));assertTrue(reply.json().contains(a.accountDigest()));
+        assertFalse(reply.json().contains("identityTag"));
+        var other=new com.elepay.ipn.gateway.NativeParticipantApi(mandates.gatewayLogin("HOLD-RECEIVER"));
+        var otherMessage=new HybridVerifier.Message("HOLD-RECEIVER","unused","ipn.claim.local.dispatch",UUID.randomUUID(),Instant.now(),body);
+        assertEquals(404,other.respond(otherMessage).status());
+        refused(runtime,"42501","SELECT * FROM gateway_claim_local_dispatch('"+sponsor.participant()+"','"+a.id()+"')");
     }
     private void verifyDiscovery(ClaimIntent local,PGSimpleDataSource authorityDb,TrustAnchor anchor,
             TestMandates.Signer bank,TestMandates.Signer iv,boolean available)throws Exception{
