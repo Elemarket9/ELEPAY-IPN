@@ -21,9 +21,43 @@ public final class SecurityChecks {
     private SecurityChecks() {}
     public static void main(String[] args) throws Exception {
         crypto();
+        networkDomains();
         xml();
         secretFiles();
         System.out.println("PASS: Java hybrid signature and hardened XML checks");
+    }
+
+    private static void networkDomains()throws Exception{
+        var dev=com.elepay.ipn.kernel.SigningDomain.development();
+        var prod=com.elepay.ipn.kernel.SigningDomain.production("test-national");
+        var other=com.elepay.ipn.kernel.SigningDomain.production("test-other");
+        Instant now=Instant.parse("2026-01-01T00:00:00Z");
+        var pq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
+        var generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));var ec=generator.generateKeyPair();
+        var keys=new HybridVerifier.Keys("BANK-A","k1",pq.getPublic(),ec.getPublic(),now.minusSeconds(60),now.plusSeconds(60),false);
+        var msg=new HybridVerifier.Message("BANK-A","k1","pacs.008",UUID.randomUUID(),now,bytes("payment"));
+        for(var domain:new com.elepay.ipn.kernel.SigningDomain[]{dev,prod,other}){
+            byte[] input=HybridVerifier.signingInput(msg,domain);
+            byte[] ps=signBytes("ML-DSA-65",pq,input),es=signBytes("SHA256withECDSA",ec,input);
+            for(var expected:new com.elepay.ipn.kernel.SigningDomain[]{dev,prod,other})
+                check(new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC),expected).verify("BANK-A",keys,msg,ps,es)==domain.equals(expected),"ingress domain separation");
+            byte[] response=com.elepay.ipn.kernel.NativeResponseSigner.input("BANK-A",msg.requestId(),"pacs.008",200,"k1",now,bytes("ok"),domain);
+            var proof=new com.elepay.ipn.kernel.NativeResponseSigner.Proof("k1",now,signBytes("ML-DSA-65",pq,response),signBytes("SHA256withECDSA",ec,response));
+            for(var expected:new com.elepay.ipn.kernel.SigningDomain[]{dev,prod,other})
+                check(com.elepay.ipn.kernel.NativeResponseSigner.verifyBound("BANK-A","k1",pq.getPublic(),ec.getPublic(),now.minusSeconds(60),now.plusSeconds(60),false,now,msg,200,bytes("ok"),proof,expected)==domain.equals(expected),"response domain separation");
+            var amount=new java.math.BigDecimal("1.0000");byte[] previous=new byte[32];
+            String hash=java.util.HexFormat.of().formatHex(com.elepay.ipn.kernel.JournalDigest.hash(0,previous,1,msg.requestId(),"BANK-A","BANK-B",amount));
+            byte[] evidence=bytes(String.join("\n",domain.finality(1),"k1",msg.requestId().toString(),"BANK-A","BANK-B","1.0000","GHS","SETTLED_FINAL","1","0".repeat(64),hash,"a".repeat(64),now.toString()));
+            for(var expected:new com.elepay.ipn.kernel.SigningDomain[]{dev,prod,other}){
+                boolean accepted;
+                try{com.elepay.ipn.finality.CoreFinality.parse(evidence,expected);accepted=true;}catch(IllegalArgumentException invalid){accepted=false;}
+                check(accepted==domain.equals(expected),"finality domain separation");
+            }
+        }
+        System.out.println("PASS: development and two production networks cannot share ingress, response or finality signing domains");
+    }
+    private static byte[] signBytes(String algorithm,KeyPair key,byte[] input)throws Exception{
+        var signature=Signature.getInstance(algorithm);signature.initSign(key.getPrivate());signature.update(input);return signature.sign();
     }
 
     private static void secretFiles()throws Exception{

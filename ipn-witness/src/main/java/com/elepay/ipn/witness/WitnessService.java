@@ -17,9 +17,12 @@ import java.nio.file.Path;
 public final class WitnessService {
     private WitnessService(){}
     public static void main(String[] args)throws Exception{
+        Settings.requireOperationalMode();
         var anchor=TrustAnchor.load(required("IPN_WITNESS_ANCHOR_KEY_ID"),Path.of(required("IPN_WITNESS_ANCHOR_PQ")),Path.of(required("IPN_WITNESS_ANCHOR_EC")));
         var log=new WitnessLog(Path.of(required("IPN_WITNESS_LOG")));
-        var witness=new Witness(Database.dataSource("IPN_WITNESS_DB"),anchor,new SettlementVerifier(anchor,new IsoProfile()),log.lastCheckpoint());
+        var db=Database.dataSource("IPN_WITNESS_DB");
+        try(var c=db.getConnection()){com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);}
+        var witness=new Witness(db,anchor,new SettlementVerifier(anchor,new IsoProfile()),log.lastCheckpoint());
         System.out.println("Witness running; trusts only scheme authority "+anchor.keyId());
         while(!Thread.currentThread().isInterrupted()){
             try{

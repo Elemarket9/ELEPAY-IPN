@@ -51,7 +51,7 @@ public final class NativeResponseSigner {
             try{
                 Settings.applyTransactionTimeouts(c);
                 domain.requireDatabase(c);
-                Settings.applyIdleInTransactionTimeout(c,Settings.Key.FINALITY_IDLE_IN_TRANSACTION_MS);
+                // The default transaction timeout also bounds idle time while signing.
                 try(var p=c.prepareStatement("SELECT * FROM gateway_response_key(?,?)")){
                     p.setString(1,actor);p.setString(2,keyId);
                     try(var r=p.executeQuery()){

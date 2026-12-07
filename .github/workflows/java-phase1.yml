@@ -65,6 +65,7 @@ jobs:
           for migration in ipn-schema/src/main/resources/db/migration/V*.sql; do
             "${pg[@]}" --single-transaction -f - < "$migration"
           done
+          "${pg[@]}" -f - < scripts/check-network-provisioning.sql
           "${pg[@]}" -f - < scripts/bootstrap-development.sql
           java -cp "$IPN_CP" com.elepay.ipn.verification.PostgresChecks
           export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
