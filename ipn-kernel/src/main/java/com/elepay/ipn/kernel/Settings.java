@@ -52,6 +52,8 @@ public final class Settings {
         INGRESS_READ_TIMEOUT_MS(3000, 100, 60000, "Milliseconds the development ingress listener waits for each read."),
         INGRESS_CONNECTION_DEADLINE_MS(5000, 500, 60000, "Milliseconds the development ingress listener allows for a whole connection."),
         AUTHORITY_POLL_MS(250, 10, 60000, "Milliseconds the independent authority sleeps between polls when idle."),
+        CLEARING_PRODUCTION_WORKERS(4, 1, 61, "Parallel production payment dispatch workers per institution; reserve pool connections for control, deadline and health work."),
+        CLEARING_METRICS_WINDOW_SECONDS(300, 10, 3600, "Recent durable receipt telemetry window, in seconds."),
         CLEARING_POLL_MS(250, 10, 60000, "Longest a clearing worker waits between passes over a participant's queues; name enquiry traffic wakes it at once."),
         CLEARING_PAYMENT_BATCH(32, 1, 1000, "Payment messages a clearing worker processes per pass."),
         CLEARING_REVIEW_BATCH(16, 1, 1000, "Customer review messages a clearing worker processes per pass."),

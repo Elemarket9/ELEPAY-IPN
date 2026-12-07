@@ -36,6 +36,12 @@ public final class NativeDispatch {
             // A message that keeps failing would otherwise be retried every lease forever and the bank would never get
             // an answer. After dispatch_max_attempts it gets a final processing_failed result; nothing was reserved,
             // because every failed attempt rolled back.
+            // An infrastructure failure is not a financial decision. Production retains the leased
+            // request for recovery even after the warning threshold, rather than inventing a final receipt.
+            if(com.elepay.ipn.kernel.RuntimeMode.isProduction()){
+                if(exhausted(actor,request))System.err.println("Production dispatch requires operator investigation: "+actor+" request "+request);
+                throw failure;
+            }
             if(!exhausted(actor,request))throw failure;
             try(var c=source.getConnection();var p=c.prepareStatement(
                     "INSERT INTO iso_processing_results(participant,request_id,uetr,status,error_code) VALUES(?,?,NULL,NULL,'processing_failed') ON CONFLICT DO NOTHING")){
