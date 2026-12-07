@@ -25,5 +25,5 @@ export IPN_DB_URL="$IPN_OWNER_URL" IPN_DB_USER=ipn_app IPN_ENV=development
 unset IPN_OWNER_PASSWORD IPN_DB_PASSWORD
 mkdir -p "$workspace/classes"
 mapfile -t SOURCES < <(find ipn-*/src -name '*.java' | sort)
-javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR" -d "$workspace/classes" "${SOURCES[@]}"
+javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR:$(ls ipn-verification/target/junit/junit-platform-console-standalone-*.jar)" -d "$workspace/classes" "${SOURCES[@]}"
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.ClearingLoadTest "$@"

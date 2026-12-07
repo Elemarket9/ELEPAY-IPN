@@ -20,6 +20,11 @@ public final class NativeClearingService {
         if(args.length!=1)throw new IllegalArgumentException("Usage: NativeClearingService PARTICIPANT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         var db=Database.pooled("IPN_DB","clearing",Settings.getInt(Settings.Key.POOL_CLEARING));RuntimeIsolation.check(db);
+        var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("clearing",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),
+            "privileges",()->RuntimeIsolation.check(db),
+            "journal",()->{try(var c=db.getConnection();var p=c.prepareStatement("SELECT seq FROM chain_head WHERE singleton")){
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){if(!r.next())throw new IllegalStateException("journal head");}}}));
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
         var ledger=new JdbcClearingStore(db);

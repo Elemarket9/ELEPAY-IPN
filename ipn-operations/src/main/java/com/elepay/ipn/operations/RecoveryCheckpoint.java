@@ -21,8 +21,8 @@ public final class RecoveryCheckpoint {
     public static Anchor capture(DataSource db)throws SQLException,GeneralSecurityException{
         try(var c=db.getConnection()){
             c.setReadOnly(true);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
+            Settings.applyTransactionTimeouts(c,Settings.Key.DB_LOCK_TIMEOUT_MS,Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS);
             try(var s=c.createStatement()){
-                s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");
                 s.execute("SET LOCAL timezone='UTC'");s.execute("SET LOCAL datestyle='ISO, YMD'");
                 s.execute("SET LOCAL bytea_output='hex'");s.execute("SET LOCAL extra_float_digits=3");
             }

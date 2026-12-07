@@ -25,6 +25,7 @@ public final class NativeParticipantService {
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
         var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS));GatewayIsolation.check(db,actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS)+1);
+        health(db,actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS)+1);
         int workers=Settings.getInt(Settings.Key.GATEWAY_WORKERS),waiting=Settings.getInt(Settings.Key.GATEWAY_WAITERS);
         if(waiting>=workers)throw new IllegalStateException("IPN_GATEWAY_WAITERS must be below IPN_GATEWAY_WORKERS");
         // One extra dedicated connection listens for this participant's pushes; size the login limit for it.
@@ -39,6 +40,12 @@ public final class NativeParticipantService {
             System.out.println("Native isolated gateway "+actor+" listening on loopback port "+gate.port());
             stop.await();
         }
+    }
+    /** GET /health (when IPN_HEALTH_PORT is set): database reachable, gateway login still isolated to this participant. */
+    static void health(javax.sql.DataSource db,String actor,int connections)throws java.io.IOException{
+        com.elepay.ipn.kernel.HealthServer.startIfConfigured("gateway",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),
+            "privileges",()->GatewayIsolation.check(db,actor,connections)));
     }
     static NativeResponseSigner signer(javax.sql.DataSource db,String actor)throws Exception{
         ResponseSigningBackend backend=switch(required("IPN_RESPONSE_BACKEND")){

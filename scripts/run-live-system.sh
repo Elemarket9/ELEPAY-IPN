@@ -20,7 +20,7 @@ URL=jdbc:postgresql://127.0.0.1:$port/elepay_ipn_e2e
 export IPN_ENV=development IPN_OWNER_URL=$URL IPN_OWNER_USER=ipn_owner
 mkdir -p "$ws/classes"
 mapfile -t SOURCES < <(find ipn-*/src -name '*.java' | sort)
-javac --release 25 -Xlint:all -Werror -cp "$IPN_LIBS/*" -d "$ws/classes" "${SOURCES[@]}" || exit 1
+javac --release 25 -Xlint:all -Werror -cp "$IPN_LIBS/*:$(ls ipn-verification/target/junit/junit-platform-console-standalone-*.jar)" -d "$ws/classes" "${SOURCES[@]}" || exit 1
 CP="$ws/classes:$IPN_LIBS/*:ipn-iso20022/src/main/resources"
 java -cp "$CP" com.elepay.ipn.verification.LiveSystemCheck setup $d 2>&1 | grep -v "Picked up" || exit 1
 JAR=ipn-app/target/ipn-app.jar

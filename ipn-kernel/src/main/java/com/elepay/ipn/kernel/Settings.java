@@ -24,6 +24,7 @@ public final class Settings {
         DB_LOCK_TIMEOUT_MS(3000, 100, 60000, "Milliseconds a transaction waits for a row or advisory lock before failing (SET LOCAL lock_timeout)."),
         DB_STATEMENT_TIMEOUT_MS(5000, 100, 60000, "Milliseconds a single statement may run (SET LOCAL statement_timeout)."),
         MONITOR_LOCK_TIMEOUT_MS(2000, 100, 60000, "Lock timeout for the security monitor and risk worker, kept shorter so telemetry never queues behind payments."),
+        FINALITY_IDLE_IN_TRANSACTION_MS(10000, 1000, 600000, "Milliseconds a finality evidence transaction may sit idle before PostgreSQL ends its session, so a stalled signer never holds locks."),
         RECOVERY_STATEMENT_TIMEOUT_MS(120000, 1000, 3600000, "Statement timeout for the recovery checkpoint, which reads whole tables."),
         DB_POOL_CONNECTION_TIMEOUT_MS(5000, 250, 60000, "Milliseconds a worker waits for a free pooled database connection before failing."),
         DB_POOL_VALIDATION_TIMEOUT_MS(2000, 250, 30000, "Milliseconds the pool allows for checking a connection is alive. Must be below DB_POOL_CONNECTION_TIMEOUT_MS."),
@@ -62,7 +63,10 @@ public final class Settings {
         WITNESS_POLL_MS(1000, 100, 60000, "Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance."),
         WITNESS_JOURNAL_BATCH(500, 1, 10000, "Ledger entries the witness reads per query while catching up."),
         WITNESS_VERIFY_THREADS(4, 1, 64, "Threads the witness uses to check settlement proof signatures in parallel. Results are applied in ledger order."),
-        OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per run of the operator overdue sweep.");
+        HEALTH_PORT(0, 0, 65535, "Port for the role's GET /health endpoint (loopback, or IPN_HEALTH_BIND). 0 disables it."),
+        HEALTH_CACHE_MS(1000, 0, 60000, "Milliseconds a health result is reused, so frequent probes cannot load the database."),
+        OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per sending bank per pass of the operator overdue sweep."),
+        OVERDUE_SWEEP_PASSES(10, 1, 1000, "Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others.");
 
         private final long defaultValue, min, max;
         private final String description;
@@ -91,10 +95,22 @@ public final class Settings {
     public static void applyTransactionTimeouts(Connection c) throws SQLException {
         applyTransactionTimeouts(c, Key.DB_LOCK_TIMEOUT_MS, Key.DB_STATEMENT_TIMEOUT_MS);
     }
+    /** Lock and statement timeouts for the current transaction, from settings, in one round trip. */
     public static void applyTransactionTimeouts(Connection c, Key lock, Key statement) throws SQLException {
-        try (var s = c.createStatement()) {
-            s.execute("SET LOCAL lock_timeout='" + get(lock) + "ms'");
-            s.execute("SET LOCAL statement_timeout='" + get(statement) + "ms'");
+        try (var p = c.prepareStatement("SELECT set_config('lock_timeout',?,true),set_config('statement_timeout',?,true)")) {
+            p.setString(1, get(lock) + "ms"); p.setString(2, get(statement) + "ms"); p.execute();
+        }
+    }
+    /** Statement timeout only (read-only work that takes no row locks). */
+    public static void applyStatementTimeout(Connection c, Key statement) throws SQLException {
+        try (var p = c.prepareStatement("SELECT set_config('statement_timeout',?,true)")) {
+            p.setString(1, get(statement) + "ms"); p.execute();
+        }
+    }
+    /** Ends the session if this transaction sits idle longer than the setting (a stalled holder of locks). */
+    public static void applyIdleInTransactionTimeout(Connection c, Key idle) throws SQLException {
+        try (var p = c.prepareStatement("SELECT set_config('idle_in_transaction_session_timeout',?,true)")) {
+            p.setString(1, get(idle) + "ms"); p.execute();
         }
     }
 

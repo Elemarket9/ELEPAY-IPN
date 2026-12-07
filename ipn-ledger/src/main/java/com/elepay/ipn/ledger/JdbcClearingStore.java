@@ -180,6 +180,39 @@ public final class JdbcClearingStore {
         return transact(false, c -> one(c,"SELECT ipn_mark_overdue(?,?)",rs -> rs.getInt(1),sender,limit));
     }
 
+    /** Result of an operator sweep: transfers moved, and the sending banks whose pass failed (others still ran). */
+    public record SweepResult(int moved, java.util.List<String> failed) {}
+
+    /**
+     * Operator overdue sweep, one sending bank at a time: each pass gives every bank with overdue outgoing
+     * transfers one batch, in its own transaction. A bank with a large backlog therefore cannot starve the others,
+     * and a failure in one bank's pass (a lock timeout, say) does not stop the rest. No balance changes.
+     */
+    public SweepResult sweepOverdueBySender(int batch, int passes) throws SQLException {
+        if (passes < 1 || passes > 1000) throw new IllegalArgumentException("sweep passes must be 1–1000");
+        int moved = 0; var failed = new java.util.TreeSet<String>();
+        for (int pass = 0; pass < passes; pass++) {
+            var senders = transact(true, c -> {
+                var list = new java.util.ArrayList<String>();
+                try (var p = c.prepareStatement("SELECT DISTINCT sender FROM transfers WHERE state='AWAITING' AND deadline<=statement_timestamp() ORDER BY sender")) {
+                    p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                    try (var r = p.executeQuery()) { while (r.next()) list.add(r.getString(1)); }
+                }
+                return list;
+            });
+            senders.removeAll(failed);
+            if (senders.isEmpty()) break;
+            int thisPass = 0;
+            for (String sender : senders) {
+                try { thisPass += markOverdue(sender, batch); }
+                catch (SQLException | ClearingException e) { failed.add(sender); }
+            }
+            moved += thisPass;
+            if (thisPass == 0) break;
+        }
+        return new SweepResult(moved, java.util.List.copyOf(failed));
+    }
+
     /** Read-side independent validation against a consistent database snapshot. See {@link Reconciliation}. */
     public boolean reconcile() throws SQLException {
         return transact(true, Reconciliation::check);
@@ -243,10 +276,7 @@ public final class JdbcClearingStore {
             c.setTransactionIsolation(readOnly ? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_READ_COMMITTED);
             c.setAutoCommit(false);
             try {
-                try (var statement = c.createStatement()) {
-                    statement.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");
-                    statement.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");
-                }
+                Settings.applyTransactionTimeouts(c);
                 T answer = work.run(c);
                 c.commit();
                 return answer;

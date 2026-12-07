@@ -15,7 +15,7 @@ import java.util.stream.Stream;
  */
 public final class ConfigurationChecks {
     private static final Pattern[] FORBIDDEN={
-        Pattern.compile("lock_timeout='\\d"),Pattern.compile("statement_timeout='\\d"),
+        Pattern.compile("lock_timeout='\\d"),Pattern.compile("statement_timeout='\\d"),Pattern.compile("idle_in_transaction_session_timeout='\\d"),
         Pattern.compile("pooled\\([^)]*,\\s*\\d+\\s*\\)"),Pattern.compile("Thread\\.sleep\\(\\s*\\d"),
         Pattern.compile("setSoTimeout\\(\\s*\\d"),Pattern.compile("set(Connect|Socket)Timeout\\(\\s*\\d"),
         Pattern.compile("markOverdue\\(\\s*\\d"),Pattern.compile("setQueryTimeout\\(\\s*\\d"),
@@ -52,6 +52,15 @@ public final class ConfigurationChecks {
                 for(int i=0;i<lines.size();i++)if(lines.get(i).contains("\"IPN_ENV\""))modes.append("\n  ").append(root.relativize(f)).append(':').append(i+1);
             }
         }
+        StringBuilder raw=new StringBuilder();
+        try(Stream<Path> files=Files.walk(root)){
+            for(Path f:(Iterable<Path>)files.filter(p->p.toString().endsWith(".java")&&p.toString().contains("/src/main/")&&!p.endsWith("Settings.java"))::iterator){
+                var lines=Files.readAllLines(f);
+                for(int i=0;i<lines.size();i++)if(lines.get(i).matches(".*SET LOCAL (lock|statement|idle_in_transaction_session)_timeout.*"))
+                    raw.append("\n  ").append(root.relativize(f)).append(':').append(i+1);
+            }
+        }
+        check(raw.isEmpty(),"set transaction timeouts with Settings.applyTransactionTimeouts(...), not raw SET LOCAL:"+raw);
         check(modes.isEmpty(),"read the runtime mode with Settings.requireMode(RuntimeMode...), not IPN_ENV directly:"+modes);
         System.out.println("PASS: settings documented, validated and overridable; no hard-coded timeouts, pool sizes, sleeps, poll intervals or batch sizes in main sources");
         databaseTls();

@@ -34,6 +34,8 @@ public final class PostgresChecks {
         run("expired deadlines keep funding reserved",this::deadline);
         run("definitive late acceptance posts held funds",this::lateAccept);
         run("scoped deadline sweep and concurrent late acceptance",this::scopedDeadline);
+        run("operator overdue sweep is per sending bank",this::sweepBySender);
+        run("audit log lines and health endpoint",this::operability);
         run("concurrent duplicate reserves once",this::duplicate);
         run("concurrent prefund cannot overdraw",this::prefund);
         run("concurrent accept/reject commits only one outcome",this::decisions);
@@ -115,6 +117,57 @@ public final class PostgresChecks {
         verify(reserved("BANK-C").equals(new BigDecimal("4.0010")),"other sender's hold is intact");
         verify(store.markOverdue("BANK-C",10)==1,"other sender's worker can expire its transfer");
         verify(mandates.decide(store,"BANK-B",foreign,REJECT).state()==REJECTED,"definitive rejection releases its hold");
+    }
+
+    /** Operator sweep goes bank by bank: a large backlog at one sender does not starve another's overdue work. */
+    private void sweepBySender() throws Exception {
+        var backlog=new java.util.ArrayList<UUID>();
+        for(int i=0;i<5;i++){UUID id=reserve("BANK-A","BANK-B","1.00"+i);overdue(id);backlog.add(id);}
+        UUID single=reserve("BANK-C","BANK-B","2.0001");overdue(single);
+        var result=store.sweepOverdueBySender(2,1);      // one pass, two per bank
+        verify(result.failed().isEmpty(),"no sender failed");
+        verify(store.inquiry("BANK-C",single).state()==PENDING_INQUIRY,"the small sender's overdue transfer moved in the same pass");
+        long moved=backlog.stream().filter(id->{try{return store.inquiry("BANK-A",id).state()==PENDING_INQUIRY;}catch(Exception e){return false;}}).count();
+        verify(moved==2,"the backlogged sender got exactly its batch ("+moved+")");
+        var rest=store.sweepOverdueBySender(2,10);
+        long all=backlog.stream().filter(id->{try{return store.inquiry("BANK-A",id).state()==PENDING_INQUIRY;}catch(Exception e){return false;}}).count();
+        verify(all==5&&rest.failed().isEmpty(),"further passes drain the backlog");
+        for(UUID id:backlog)mandates.decide(store,"BANK-B",id,REJECT);
+        mandates.decide(store,"BANK-B",single,REJECT);
+    }
+
+    /** AuditLog: one JSON line per event, short codes only (free text is redacted). Health: 200 when every check
+     *  passes, 503 naming the failed check without its error text. */
+    private void operability() throws Exception {
+        var buffer=new java.io.ByteArrayOutputStream();
+        com.elepay.ipn.kernel.AuditLog.to(new java.io.PrintStream(buffer,true,java.nio.charset.StandardCharsets.UTF_8));
+        UUID req=UUID.randomUUID(),uetr=UUID.randomUUID();
+        com.elepay.ipn.kernel.AuditLog.event("clearing.message","BANK-A",req,uetr,"PDNG",System.nanoTime(),null);
+        com.elepay.ipn.kernel.AuditLog.event("gateway.request","BANK-A",null,null,"Kofi Boateng ACCT001",System.nanoTime(),"pacs.008");
+        com.elepay.ipn.kernel.AuditLog.to(System.out);
+        var lines=buffer.toString(java.nio.charset.StandardCharsets.UTF_8).strip().split("\n");
+        verify(lines.length==2&&lines[0].matches("\\{\"ts\":\"[^\"]+\",\"event\":\"clearing\\.message\",\"actor\":\"BANK-A\",\"request\":\""+req+"\",\"uetr\":\""+uetr+"\",\"outcome\":\"PDNG\",\"latency_ms\":[0-9.]+\\}"),
+            "audit line shape: "+lines[0]);
+        verify(lines[1].contains("\"outcome\":\"redacted\"")&&!lines[1].contains("Kofi")&&!lines[1].contains("ACCT001"),"free text never reaches the audit log: "+lines[1]);
+        java.util.Map<String,com.elepay.ipn.kernel.HealthServer.Check> good=new java.util.LinkedHashMap<>();
+        good.put("database",com.elepay.ipn.kernel.HealthServer.database(runtime));
+        good.put("privileges",()->com.elepay.ipn.ledger.RuntimeIsolation.check(runtime));
+        try(var up=new com.elepay.ipn.kernel.HealthServer("clearing",new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(),0),good)){
+            var r=get(up.port());
+            verify(r.statusCode()==200&&r.body().equals("{\"role\":\"clearing\",\"checks\":{\"database\":\"UP\",\"privileges\":\"UP\"},\"status\":\"UP\"}"),"healthy: "+r.body());
+        }
+        var bad=new java.util.LinkedHashMap<>(good);
+        bad.put("privileges",()->com.elepay.ipn.ledger.RuntimeIsolation.check(admin));   // the owner has forbidden privileges
+        try(var down=new com.elepay.ipn.kernel.HealthServer("clearing",new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(),0),bad)){
+            var r=get(down.port());
+            verify(r.statusCode()==503&&r.body().contains("\"privileges\":\"DOWN\"")&&r.body().contains("\"status\":\"DOWN\"")&&!r.body().contains("Exception"),"unhealthy: "+r.body());
+        }
+    }
+    private static java.net.http.HttpResponse<String> get(int port)throws Exception{
+        try(var client=java.net.http.HttpClient.newHttpClient()){
+            return client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+port+"/health"))
+                .timeout(java.time.Duration.ofSeconds(5)).GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString());
+        }
     }
 
     private void duplicate() throws Exception {
