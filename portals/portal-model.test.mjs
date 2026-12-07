@@ -66,3 +66,5 @@ test("a mismatched authorization scope has a distinct fatal error",()=>{
  assert.throws(()=>parseSection("liquidity",p,"TEST-A"),ScopeError);
  assert.throws(()=>parseInquiry("request",{scope:"other"},"TEST-A","12345678-1234-1234-1234-123456789abc"),ScopeError);
 });
+
+test("record details only show approved fields and transfer evidence references",async()=>{const {recordDetails,evidenceReference}=await import("./portal-model.mjs");const transferId="12345678-1234-1234-1234-123456789abc";const item={transferId,amount:"3.0001",currency:"GHS",secret:"never display"};const fields=recordDetails("events",item);assert.ok(fields.some(([name,value])=>name==="Amount"&&value==="GHS 3.0001"));assert.ok(!JSON.stringify(fields).includes("never display"));assert.equal(evidenceReference("events",item),transferId);assert.equal(evidenceReference("participants",item),null);assert.equal(evidenceReference("risk",{transferId:"invalid"}),null);assert.throws(()=>recordDetails("network",item));});

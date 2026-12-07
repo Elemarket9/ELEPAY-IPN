@@ -35,7 +35,7 @@ const server=createServer(async(req,res)=>{
    const views=mode==="narrow"?["participant"]:["participant","operator","oversight","developer"];
    const all={participant,operator,oversight,developer};
    json({schema:"ipn-portal-session-v1",identity:{displayName:"Browser test institution",scope},environment:"test-only",
-    views,endpoints:Object.fromEntries(views.map(v=>[v,all[v]])),inquiries:{request:"/inquiry/request"},workflows:{participant:{review:"/institution/review"}}});return;
+    views,endpoints:Object.fromEntries(views.map(v=>[v,all[v]])),inquiries:{request:"/inquiry/request",finality:"/inquiry/finality"},workflows:{participant:{review:"/institution/review"}}});return;
   }
   if(mode==="denied"){json({},401);return;}
   if(req.method==="GET"){
@@ -89,6 +89,16 @@ try{
  assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),4);
  assert.equal(await evaluate("document.querySelectorAll('img').length"),0); // HTML in test alert is rendered as text.
  await waitText("<img src=x onerror=alert(1)>");
+ await evaluate("document.querySelector('button[aria-label=\"View record in Transaction events\"]').click()");
+ await waitText("Transaction events — record details");
+ assert.equal(await evaluate("document.querySelector('dialog').open"),true);
+ await clickText("Check settlement evidence");
+ assert.equal(await evaluate("document.querySelector('#inquiry-finality').value"),receipt);
+ assert.equal(await evaluate("document.querySelectorAll('dialog').length"),0);
+ await evaluate("document.querySelector('button[aria-label=\"View record in Fraud review queue\"]').click()");
+ await waitText("Fraud review queue — record details");
+ await clickText("Close");
+ assert.equal(await evaluate("document.querySelectorAll('dialog').length"),0);
  assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
  await evaluate("(()=>{const s=document.querySelector('input[aria-label=\"Search Transaction events\"]');s.value="+JSON.stringify(second)+";s.dispatchEvent(new Event('input'));return true})()");
  await waitText("1 of 2 records on this page");

@@ -29,3 +29,6 @@ Return JSON {schema:"ipn-portal-inquiry-v1",scope,kind,reference,asOf,outcome,da
 
 ## Browser verification
 Run IPN_TEST_CHROME=/path/to/chrome node portals/tests/browser-smoke.mjs with Node 22+ and Chromium/Chrome. CI uses the runner's Chrome. The test-only host binds a random loopback port, serves only the four allowlisted production assets, and provides synthetic scoped responses. The browser test exercises permission changes, scope mismatch clearing, exact monetary formatting, text-only alert rendering, page search, large cursor pagination and inquiry outcomes. Do not deploy portals/tests or test fixtures. This tests the frontend contract, not actual bank authentication or the native IPN gateway. A scope mismatch now clears the entire session rather than leaving other panels visible.
+
+## Record details
+All table rows have a keyboard-accessible record detail dialog using the same authorized fields and source timestamp as the current page. No extra data is fetched or retained. In a participant session with a configured finality inquiry route, a valid transfer UUID may populate that existing inquiry; it does not automatically query, approve, or settle. Details are removed on page refresh, session invalidation, pagination and view changes. Test fixtures remain separate from deployed assets.

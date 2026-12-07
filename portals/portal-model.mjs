@@ -150,3 +150,13 @@ export function parseInquiry(kind,payload,scope,id){
  return {asOf:payload.asOf,outcome:payload.outcome,fields:payload.outcome==="found"?
  fields.map(([key,label])=>[label,display(payload.data[key])]):[]};
 }
+
+/** Present only fields allowed by the active section. Never expose raw response objects. */
+export function recordDetails(key,item,currency){
+ if(!has(SECTIONS,key)||!object(item)||SECTIONS[key].type==="metrics")throw new Error("Invalid record");
+ return SECTIONS[key].fields.map(([field,label,type])=>[label,display(item[field],type,item.currency??currency)]);
+}
+export function evidenceReference(key,item){
+ if(!["events","risk","settlements"].includes(key)||!object(item))return null;
+ try{return reference(item.transferId);}catch{return null;}
+}

@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -6,7 +6,9 @@ const limit=2*1024*1024;
 class AccessError extends Error{}
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e;}
 function notice(text){$("notice").textContent=text;}
-function reset(){panels.clear();$("cards").replaceChildren();$("content").replaceChildren();}
+let detail=null;
+function closeDetail(){if(detail){const old=detail;detail=null;old.remove();}}
+function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("content").replaceChildren();}
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
@@ -23,6 +25,25 @@ function buildPanel(key){
  const spec=SECTIONS[key],p=el("article",undefined,"panel"),head=el("div",undefined,"panel-head"),body=el("div"),stamp=el("small","","muted");
  head.append(el("h2",spec.title),stamp);p.append(head,body);
  const state={p,body,stamp,busy:false,history:[]};panels.set(key,state);$("content").append(p);return state;
+}
+function openDetail(key,item,data,trigger){
+ closeDetail();
+ const dialog=el("dialog",undefined,"record-detail");detail=dialog;
+ const title=el("h2",SECTIONS[key].title+" — record details");title.id="record-title";dialog.setAttribute("aria-labelledby",title.id);
+ const header=el("div",undefined,"panel-head"),close=el("button","Close","secondary");header.append(title,close);
+ const list=el("dl",undefined,"evidence");for(const [name,value] of recordDetails(key,item,data.currency))list.append(el("dt",name),el("dd",value));
+ dialog.append(header,el("p","Source timestamp: "+data.asOf,"muted"),list);
+ const id=evidenceReference(key,item);
+ if(id&&view==="participant"&&session.inquiries.finality){
+  const lookup=el("button","Check settlement evidence","secondary");
+  lookup.addEventListener("click",()=>{
+   const input=$("inquiry-finality");if(!input)return;
+   closeDetail();input.value=id;input.dispatchEvent(new Event("input"));input.focus();input.scrollIntoView({block:"center"});
+  });dialog.append(lookup,el("p","Checking evidence is a separate read-only inquiry. A record or its status is not independent proof of settlement.","muted"));
+ }
+ function dismiss(){if(detail!==dialog)return;closeDetail();if(trigger.isConnected)trigger.focus();}
+ close.addEventListener("click",dismiss);dialog.addEventListener("cancel",event=>{event.preventDefault();dismiss();});
+ document.body.append(dialog);dialog.showModal();close.focus();
 }
 function renderData(key,data,state){
  const spec=SECTIONS[key];state.body.replaceChildren();state.stamp.textContent="As of "+data.asOf;
@@ -42,8 +63,12 @@ function renderData(key,data,state){
   results.replaceChildren();
   if(!items.length){results.append(el("p",data.items.length?"No matching records on this page.":"No records returned.","muted"));return;}
   const scroll=el("div",undefined,"table-scroll"),table=el("table"),thead=el("thead"),tr=el("tr"),tbody=el("tbody");
-  spec.fields.forEach(([,label])=>{const th=el("th",label);th.scope="col";tr.append(th);});thead.append(tr);
-  for(const item of items){const row=el("tr");spec.fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));tbody.append(row);}
+  spec.fields.forEach(([,label])=>{const th=el("th",label);th.scope="col";tr.append(th);});const actions=el("th","Details");actions.scope="col";tr.append(actions);thead.append(tr);
+  for(const item of items){
+   const row=el("tr");spec.fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));
+   const cell=el("td"),button=el("button","View record","secondary");
+   button.setAttribute("aria-label","View record in "+spec.title);button.addEventListener("click",()=>openDetail(key,item,data,button));cell.append(button);row.append(cell);tbody.append(row);
+  }
   table.append(thead,tbody);scroll.append(table);results.append(scroll);
  }
  search.addEventListener("input",draw);filter.addEventListener("change",draw);draw();
@@ -58,7 +83,7 @@ function renderData(key,data,state){
 }
 async function loadSection(key,state,cursor,token,signal){
  if(state.busy||token!==epoch)return;
- state.busy=true;state.cursor=cursor;state.stamp.textContent="";state.body.replaceChildren(el("p","Loading…","muted"));
+ closeDetail();state.busy=true;state.cursor=cursor;state.stamp.textContent="";state.body.replaceChildren(el("p","Loading…","muted"));
  try{
   const path=session.endpoints[view]?.[key];
   if(!path){state.body.replaceChildren(el("p","Not available through this session's authorized interface.","muted"));return;}
