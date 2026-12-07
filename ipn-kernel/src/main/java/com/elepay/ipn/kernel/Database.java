@@ -28,6 +28,9 @@ public final class Database {
         config.setIdleTimeout(idle);
         config.setMaxLifetime(lifetime);
         config.setRegisterMbeans(false);
+        // A reconnect must not quietly select a database with the wrong trust domain.
+        String network=SigningDomain.current().networkId();
+        config.setConnectionInitSql("SELECT public.ipn_assert_connection_network("+(network==null?"NULL":"\'"+network+"\'")+")");
         var pool=new HikariDataSource(config);
         try(var c=pool.getConnection()){
             SigningDomain.current().requireDatabase(c);

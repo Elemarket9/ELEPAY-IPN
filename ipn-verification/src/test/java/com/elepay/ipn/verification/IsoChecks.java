@@ -50,7 +50,92 @@ public final class IsoChecks {
         profile=new IsoProfile();isoMandates=DebitMandates.iso20022(profile);processor=new IsoClearingProcessor(runtime,profile);
         mandates.identityAnchor(new com.elepay.ipn.proof.TrustAnchor("scheme-2026",scheme[0].getPublic(),scheme[1].getPublic()));
     }
-    public static void main(String[] args)throws Exception{new IsoChecks().run();}
+    public static void main(String[] args)throws Exception{
+        var checks=new IsoChecks();
+        if(args.length==1&&"production-crash".equals(args[0]))checks.productionCrash();
+        else{if(args.length!=0)throw new IllegalArgumentException("unexpected test arguments");checks.run();}
+    }
+
+    /** Actual production clearing executable, synthetic bank credentials, isolated TLS-enabled CI database.
+     * Deliberately not a live bank, mTLS gateway, HSM, throughput or multi-site test. */
+    private void productionCrash()throws Exception{
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        var a=keys(A,"d".repeat(64));var b=keys(B,"e".repeat(64));ordinaryCustomerFixtures();
+        var payment=payment();
+        UUID req=admit(a,"pacs.008",payment.at(),credit(payment,"10.25"));
+        try(var blocker=admin.getConnection()){
+            blocker.setAutoCommit(false);
+            try(var q=blocker.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,0))")){
+                q.setString(1,"request:"+A+":"+req);q.execute();
+            }
+            // Kill the actual service after durable claim and before it can process the instruction.
+            Process first=worker(A,"production",freePort());
+            try{
+                await(()->count("SELECT count(*) FROM native_dispatch_leases WHERE request_id=?",req)==1,first,"durable dispatch lease");
+                check(count("SELECT count(*) FROM transfers WHERE id=?",payment.id())==0,"no reservation before request lock");
+            }finally{kill(first);blocker.rollback();}
+        }
+        check(count("SELECT count(*) FROM iso_processing_results WHERE request_id=?",req)==0,"no invented terminal result");
+        int port=freePort();
+        Process second=worker(A,"production",port);
+        try{
+            await(()->count("SELECT count(*) FROM iso_processing_results WHERE request_id=? AND status='PDNG'",req)==1,second,"reservation after expired lease");
+            check(count("SELECT count(*) FROM transfers WHERE id=? AND state IN ('AWAITING','PENDING_INQUIRY')",payment.id())==1,"hold committed once");
+            await(()->metrics(port).contains("ipn_receipt_window_completed{operation=\"pacs.008\"} 1"),second,"durable receipt metric");
+        }finally{kill(second);}
+        check(ledger.reconcile(),"reconcile after production process death");
+        Process wrong=worker(A,"development",freePort());
+        try{check(wrong.waitFor(15,java.util.concurrent.TimeUnit.SECONDS)&&wrong.exitValue()!=0,"development worker rejected production database");}
+        finally{kill(wrong);}
+        int restartPort=freePort();Process restarted=worker(A,"production",restartPort);
+        try{
+            await(()->metrics(restartPort).contains("ipn_receipt_window_completed{operation=\"pacs.008\"} 1"),restarted,"receipt metric survives process restart");
+            // The independently signed receiver instruction settles after sender process restart.
+            UUID decision=admit(b,"pacs.002",payment.at(),status(payment,B,"ACSP",null));
+            Process receiver=worker(B,"production",freePort());
+            try{
+                await(()->count("SELECT count(*) FROM iso_processing_results WHERE request_id=? AND status='ACSC'",decision)==1,receiver,"signed receiver settlement");
+            }finally{kill(receiver);}
+            check(count("SELECT count(*) FROM journal WHERE transfer=?",payment.id())==1,"one journal posting");
+            check(ledger.inquiry(A,payment.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"final payment");
+            check(ledger.reconcile(),"production-path crash recovery and reconciliation");
+        }finally{kill(restarted);}
+        System.out.println("PASS: actual production worker crash before reservation, crash after hold, lease recovery, development rejection, restart-independent metrics and exactly one settlement");
+    }
+    @FunctionalInterface private interface Condition{boolean ready()throws Exception;}
+    private static void await(Condition ready,Process child,String label)throws Exception{
+        long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(45);
+        while(System.nanoTime()<end){
+            if(!child.isAlive())throw new AssertionError("worker exited before "+label+" code="+child.exitValue());
+            if(ready.ready())return;
+            Thread.sleep(25);
+        }
+        throw new AssertionError("timed out: "+label);
+    }
+    private static int freePort()throws java.io.IOException{
+        try(var socket=new java.net.ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1"))){return socket.getLocalPort();}
+    }
+    private static String metrics(int port){
+        try{
+            var c=java.net.URI.create("http://127.0.0.1:"+port+"/metrics").toURL().openConnection();
+            c.setConnectTimeout(500);c.setReadTimeout(1000);
+            try(var stream=c.getInputStream()){return new String(stream.readAllBytes(),StandardCharsets.UTF_8);}
+        }catch(java.io.IOException unavailable){return "";}
+    }
+    private static Process worker(String actor,String mode,int port)throws Exception{
+        var pb=new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"),"bin","java").toString(),
+            "-cp",System.getenv("IPN_TEST_CLASSPATH"),"com.elepay.ipn.app.Ipn",mode.equals("production")?"clearing-production":"clearing",actor);
+        pb.environment().keySet().removeIf(k->k.startsWith("IPN_OWNER"));
+        pb.environment().put("IPN_ENV",mode);pb.environment().put("IPN_HEALTH_PORT",Integer.toString(port));
+        pb.environment().put("IPN_HEALTH_BIND","127.0.0.1");pb.environment().put("IPN_POOL_CLEARING","6");
+        pb.environment().put("IPN_CLEARING_PRODUCTION_WORKERS","2");
+        return pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+    }
+    private static void kill(Process child)throws Exception{
+        if(child.isAlive())child.destroyForcibly();
+        check(child.waitFor(15,java.util.concurrent.TimeUnit.SECONDS),"worker terminated");
+    }
+
 
     private void run()throws Exception{
         Keys a=keys(A,"d".repeat(64)),b=keys(B,"e".repeat(64)),c=keys(C,"f".repeat(64));

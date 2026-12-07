@@ -53,3 +53,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION clearing_receipt_metrics(text,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION clearing_receipt_metrics(text,integer) TO ipn_app;
+
+-- Called on every physical pooled connection (also after failover or reconnection).
+CREATE FUNCTION ipn_assert_connection_network(expected text) RETURNS void
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF public.ipn_network_id() IS DISTINCT FROM expected
+ THEN RAISE EXCEPTION 'IPN network identity mismatch' USING ERRCODE='28000'; END IF;
+ IF expected IS NOT NULL AND pg_is_in_recovery()
+ THEN RAISE EXCEPTION 'production requires a primary database' USING ERRCODE='25006'; END IF;
+END $$;
+REVOKE ALL ON FUNCTION ipn_assert_connection_network(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ipn_assert_connection_network(text) TO ipn_app,ipn_gateway,ipn_authority,ipn_finality,
+ ipn_witness,ipn_recovery_reader,ipn_maker,ipn_checker,ipn_emergency,ipn_security_monitor,ipn_security_auditor,ipn_risk_worker,ipn_risk_reader;

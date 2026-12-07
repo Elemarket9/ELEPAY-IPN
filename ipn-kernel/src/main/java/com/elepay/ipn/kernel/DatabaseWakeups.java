@@ -35,6 +35,7 @@ public final class DatabaseWakeups implements AutoCloseable {
         while (running) {
             try (Connection c = source.getConnection()) {
                 c.setAutoCommit(true);
+                SigningDomain.current().requireDatabase(c);
                 String channel = lookup.channel(c);
                 if (channel == null || !CHANNEL.matcher(channel).matches()) throw new SQLException("invalid notification channel");
                 try (var s = c.createStatement()) { s.execute("LISTEN " + channel); }
