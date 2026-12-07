@@ -14,6 +14,15 @@ import java.util.concurrent.TimeUnit;
 public final class CoreFinalityService {
     private CoreFinalityService(){}
     public static void main(String[] args)throws Exception{
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
         var mode=Settings.requireOperationalMode();
         if(mode==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!"pkcs11".equals(required("IPN_FINALITY_BACKEND")))
             throw new IllegalStateException("production finality requires pkcs11");
