@@ -28,7 +28,10 @@ public final class RedemptionEvidence {
     }
     public record Signed(UUID reference,Instant issued,byte[] pq,byte[] ec){
         public Signed{
-            Objects.requireNonNull(reference);Objects.requireNonNull(issued);pq=pq.clone();ec=ec.clone();
+            Objects.requireNonNull(reference);Objects.requireNonNull(issued);
+            if(pq==null||pq.length!=com.elepay.ipn.kernel.ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES||ec==null||ec.length<com.elepay.ipn.kernel.ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES||ec.length>com.elepay.ipn.kernel.ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES)
+                throw new IllegalArgumentException("invalid hybrid evidence signature size");
+            pq=pq.clone();ec=ec.clone();
         }
         @Override public byte[] pq(){return pq.clone();}
         @Override public byte[] ec(){return ec.clone();}
