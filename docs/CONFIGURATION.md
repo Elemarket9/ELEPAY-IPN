@@ -52,7 +52,8 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_AUTHORITY_VERIFY_THREADS` | 3 | 1–7 | Threads the independent authority uses to verify admitted messages in parallel. Must be below IPN_POOL_AUTHORITY (one connection fetches work). |
 | `IPN_CLEARING_PRODUCTION_WORKERS` | 4 | 1–61 | Parallel production payment dispatch workers per institution; reserve pool connections for control, deadline and health work. |
 | `IPN_CLEARING_METRICS_WINDOW_SECONDS` | 300 | 10–3600 | Recent durable receipt telemetry window, in seconds. |
-| `IPN_CLEARING_POLL_MS` | 250 | 10–60000 | Longest a clearing worker waits between passes over a participant's queues; name enquiries, authority verdicts and status inquiries wake it at once (V042, V062). |
+| `IPN_CLEARING_POLL_MS` | 2000 | 10–60000 | Fallback only: longest a clearing worker waits when no wake-up arrives. Payments, reviews, status inquiries and name enquiries wake it at once (V042, V062, V063), so a short poll mostly costs idle queries: about 2,000/s with 100 banks at 250 ms. |
+| `IPN_CLEARING_SWEEP_MS` | 250 | 50–60000 | How often each clearing worker moves payments past their receiver deadline to PENDING_INQUIRY. Independent of the fallback poll. |
 | `IPN_CLEARING_PAYMENT_BATCH` | 32 | 1–1000 | Payment messages a clearing worker processes per pass. |
 | `IPN_CLEARING_REVIEW_BATCH` | 16 | 1–1000 | Customer review messages a clearing worker processes per pass. |
 | `IPN_CLEARING_COP_BATCH` | 16 | 1–1000 | Confirmation-of-payee messages a clearing worker processes per pass. |

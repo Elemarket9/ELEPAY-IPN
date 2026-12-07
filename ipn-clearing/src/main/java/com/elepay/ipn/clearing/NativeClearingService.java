@@ -65,7 +65,7 @@ public final class NativeClearingService {
                 try{if(ledger.markOverdue(actor,Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH))>0)
                     com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,"PENDING_INQUIRY",started,null);}
                 catch(SQLException|RuntimeException failure){com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);}
-            },0,Settings.get(Settings.Key.CLEARING_POLL_MS),TimeUnit.MILLISECONDS);
+            },0,Settings.get(Settings.Key.CLEARING_SWEEP_MS),TimeUnit.MILLISECONDS);
             var running=new java.util.concurrent.atomic.AtomicBoolean(true);
             var loops=new java.util.ArrayList<Thread>();
             loops.add(startLane("control",actor,pass,running,alive,wakeups,stop));
