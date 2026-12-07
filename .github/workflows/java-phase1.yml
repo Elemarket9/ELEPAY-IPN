@@ -3,6 +3,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      load_seconds:
+        description: 'Production-mode sustained workload seconds (30–300)'
+        type: number
+        default: 60
+      load_concurrency:
+        description: 'Concurrent synthetic bank clients (2–6)'
+        type: number
+        default: 4
 permissions:
   contents: read
 jobs:
@@ -51,6 +61,8 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           IPN_ENV: development
+          IPN_CI_LOAD_SECONDS: ${{ inputs.load_seconds || 60 }}
+          IPN_CI_LOAD_CONCURRENCY: ${{ inputs.load_concurrency || 4 }}
           IPN_DB_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
           IPN_DB_USER: ipn_app
           IPN_DB_PASSWORD: disposable-ci-app-password
@@ -68,7 +80,7 @@ jobs:
           "${pg[@]}" -f - < scripts/check-network-provisioning.sql
           export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
           bash scripts/check-production-worker-crash.sh | tee production-worker-ci.txt
-          grep "^PRODUCTION WORKER CAPACITY:" production-worker-ci.txt >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^PRODUCTION WORKER (CAPACITY|LATENCY|LOCKS):" production-worker-ci.txt >> "$GITHUB_STEP_SUMMARY"
           "${pg[@]}" -f - < scripts/bootstrap-development.sql
           java -cp "$IPN_CP" com.elepay.ipn.verification.PostgresChecks
           export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
