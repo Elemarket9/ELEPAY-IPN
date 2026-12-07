@@ -89,7 +89,7 @@ jobs:
             --include-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree
           bash scripts/check-production-startup.sh
           java -cp "$IPN_CP" com.elepay.ipn.verification.ParticipantAuthChecks
-          java -cp "$IPN_CP" com.elepay.ipn.verification.IngressChecks
+          IPN_TEST_REAL_PORTAL_BROWSER=1 java -cp "$IPN_CP" com.elepay.ipn.verification.IngressChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.IsoChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.FinalityChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.SecurityMonitorChecks

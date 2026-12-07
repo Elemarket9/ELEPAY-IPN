@@ -62,8 +62,16 @@ const server=createServer(async(req,res)=>{
   json({},404);
  }catch(e){console.error("test host:",e);res.writeHead(500);res.end();}
 });
-server.listen(0,"127.0.0.1");await once(server,"listening");
-const origin="http://127.0.0.1:"+server.address().port;
+const real=process.env.IPN_REAL_PORTAL_BROWSER==="1";
+let realUrl,realReference;
+if(real){
+ let input="";for await(const chunk of process.stdin){input+=chunk;if(input.length>2048)throw Error("Oversized test input");}
+ [realUrl,realReference]=input.trim().split("\n");
+ const u=new URL(realUrl);
+ assert.equal(u.protocol,"http:");assert.equal(u.hostname,"127.0.0.1");assert.ok(u.port);
+ assert.match(realReference,/^[0-9a-f-]{36}$/);
+}else{server.listen(0,"127.0.0.1");await once(server,"listening");}
+const origin=real?new URL(realUrl).origin:"http://127.0.0.1:"+server.address().port;
 const profile=await mkdtemp(join(tmpdir(),"ipn-browser-"));
 const executable=process.env.IPN_TEST_CHROME||"google-chrome";
 let chrome,ws;
@@ -85,7 +93,18 @@ try{
  async function evaluate(expression){const r=await cmd("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text);return r.result.value;}
  async function waitText(value){await until(()=>evaluate("document.body?.innerText.includes("+JSON.stringify(value)+")"),value);}
  async function clickText(value){assert.equal(await evaluate("(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.textContent==="+JSON.stringify(value)+");if(!b)return false;b.click();return true})()"),true);}
- await cmd("Page.enable");await cmd("Runtime.enable");await cmd("Page.navigate",{url:origin+"/"});
+ await cmd("Page.enable");await cmd("Runtime.enable");await cmd("Page.navigate",{url:real?realUrl:origin+"/"});
+ if(real){
+  await waitText("Read-only view");await waitText("Synthetic Bank B");
+  assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),1);
+  assert.equal(await evaluate("document.querySelector('#content').innerText.includes('Unable to retrieve data')"),false);
+  assert.ok(await evaluate("[...document.querySelectorAll('.card strong')].some(e=>e.textContent.startsWith('GHS '))"));
+  await evaluate("(()=>{const i=document.querySelector('#inquiry-request');i.value="+JSON.stringify(realReference)+";i.dispatchEvent(new Event('input'));i.parentElement.querySelector('button').click();return true})()");
+  await waitText("Source timestamp:");
+  assert.ok(await evaluate("document.querySelector('#content').innerText.includes('QUEUED')||document.querySelector('#content').innerText.includes('COMPLETE')"));
+  assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
+  console.log("PASS: Chromium -> disposable loopback harness -> existing Java client -> real mTLS IPN gateway -> PostgreSQL");
+ }else{
  await waitText("GHS 9,999,999,999,999,999.0001");await waitText("Read-only view");await waitText(receipt);
  assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),4);
  assert.equal(await evaluate("document.querySelectorAll('img').length"),0); // HTML in test alert is rendered as text.
@@ -124,8 +143,9 @@ try{
  assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),0);
  assert.ok(counts["/session"]>=5);
  console.log("PASS: real Chromium dashboard rendering, exact amounts, literal text, pagination, inquiry correlation, role refresh and fail-closed scope/session handling (test fixtures only)");
+ }
 }finally{
  ws?.close();
  if(chrome&&chrome.exitCode===null&&!chrome.killed){chrome.kill("SIGTERM");await Promise.race([once(chrome,"exit").catch(()=>{}),sleep(1500)]);}
- server.closeAllConnections();server.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+ if(!real){server.closeAllConnections();server.close();}await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
 }

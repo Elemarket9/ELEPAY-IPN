@@ -538,6 +538,7 @@ public final class IngressChecks {
             throw new AssertionError("portal accepted foreign response keys");
         }catch(java.security.GeneralSecurityException expected){/* fail closed */}
         System.out.println("PASS: portal read helper against real mTLS IPN gateways; own reads, foreign request isolation and response key rejection");
+        if("1".equals(System.getenv("IPN_TEST_REAL_PORTAL_BROWSER"))) PortalBrowserCheck.run(portalA,requestA);
     }
     private static String portalBody(String envelope){
         String marker="\"nativeBodyBase64\":\"";
