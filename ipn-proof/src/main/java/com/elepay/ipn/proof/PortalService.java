@@ -70,7 +70,8 @@ public final class PortalService {
         URI connector=origin(c.get("connector.origin"));
         var client=client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
         Path staffFile=c.path("staff.file");
-        var staff=new StaffPolicy(staffFile);
+        var staff=new StaffPolicy(staffFile,c.number("staff.failed.attempts",1,100),c.duration("staff.lockout.seconds"));
+        safeLabel(c.get("environment.label"));
         staff.load(); // fail closed before listening
         var assets=new HashMap<String,byte[]>();
         for(var entry:ASSETS.entrySet()){
@@ -81,7 +82,13 @@ public final class PortalService {
             requireHost(x,origin);
             String fingerprint=peer(x);
             Staff account=staff.load().get(fingerprint);
-            if(account==null||!account.matches(x.getRequestHeaders().getFirst("Authorization"))){
+            if(account==null)throw new Denied(403);
+            String authorization=x.getRequestHeaders().getFirst("Authorization");
+            if(authorization==null){
+                x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
+                throw new Denied(401);
+            }
+            if(!account.matches(authorization)){
                 x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
                 throw new Denied(401);
             }
@@ -98,6 +105,7 @@ public final class PortalService {
                 if(!READS.containsKey(section)||!account.sections.contains(section))throw new Denied(403);
                 String cursor=query==null?"0":query.startsWith("cursor=")?query.substring(7):"";
                 if(!cursor.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(cursor)<0)throw new Denied(400);
+                audit(account.user,"read."+section);
                 forward(x,client,connector,c.duration("connector.timeout.seconds"),"/read/"+section,account.scope+"|"+cursor);return;
             }
             if("POST".equals(method)&&path.startsWith("/inquiry/")&&query==null){
@@ -109,6 +117,7 @@ public final class PortalService {
                 var match=REQUEST.matcher(body(x));
                 if(!match.matches()||!kind.equals(match.group(1)))throw new Denied(400);
                 String id=uuid(match.group(2));
+                audit(account.user,"inquiry."+kind);
                 forward(x,client,connector,c.duration("connector.timeout.seconds"),"/inquiry/"+kind,account.scope+"|"+id);return;
             }
             throw new Denied(404);
@@ -172,8 +181,16 @@ public final class PortalService {
     private static String safeLabel(String s){
         if(!s.matches("[A-Za-z0-9 ._-]{1,80}"))throw new IllegalArgumentException("invalid environment label");return s;
     }
-    private record Staff(String user,byte[] salt,byte[] hash,int iterations,Set<String> sections,String scope){
+    private record Staff(String user,byte[] salt,byte[] hash,int iterations,Set<String> sections,String scope,AuthThrottle throttle){
         boolean matches(String header)throws GeneralSecurityException{
+            synchronized(throttle){
+                if(throttle.blocked())return false;
+                boolean ok=verify(header);
+                throttle.record(ok);
+                return ok;
+            }
+        }
+        private boolean verify(String header)throws GeneralSecurityException{
             if(header==null||!header.startsWith("Basic ")||header.length()>MAX_COMMAND)return false;
             byte[] raw;
             try{raw=Base64.getDecoder().decode(header.substring(6));}catch(IllegalArgumentException bad){return false;}
@@ -186,10 +203,24 @@ public final class PortalService {
             }finally{Arrays.fill(raw,(byte)0);}
         }
     }
+    /** Per registered certificate, no unbounded map keyed by attacker-controlled usernames or addresses. */
+    private static final class AuthThrottle{
+        private final int max;private final Duration cooldown;private int failures;private Instant until=Instant.EPOCH;
+        AuthThrottle(int max,Duration cooldown){this.max=max;this.cooldown=cooldown;}
+        boolean blocked(){
+            if(Instant.now().isBefore(until))return true;
+            if(failures>=max)failures=0;
+            return false;
+        }
+        void record(boolean success){
+            if(success){failures=0;until=Instant.EPOCH;}
+            else if(++failures>=max)until=Instant.now().plus(cooldown);
+        }
+    }
     /** Atomic replacement is supported. Any edit revokes prior scopes, any malformed policy denies all requests. */
     private static final class StaffPolicy{
-        private final Path file;private byte[] digest;private Map<String,Staff> accounts=Map.of();
-        StaffPolicy(Path file){this.file=file;}
+        private final Path file;private final int attempts;private final Duration cooldown;private byte[] digest;private Map<String,Staff> accounts=Map.of();
+        StaffPolicy(Path file,int attempts,Duration cooldown){this.file=file;this.attempts=attempts;this.cooldown=cooldown;}
         synchronized Map<String,Staff> load()throws Exception{
             SecretFiles.requirePrivate(file);byte[] bytes=readBounded(file,MAX_REPLY);
             byte[] next=MessageDigest.getInstance("SHA-256").digest(bytes);
@@ -205,7 +236,7 @@ public final class PortalService {
                 Set<String> permissions=Set.of(f[4].split(","));
                 if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&
                     !(p.startsWith("inquiry.")&&INQUIRIES.containsKey(p.substring(8)))))throw new IllegalArgumentException("unknown staff permission");
-                map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString()));
+                map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),new AuthThrottle(attempts,cooldown)));
             }
             accounts=Map.copyOf(map);digest=next;return accounts;
         }
@@ -214,6 +245,9 @@ public final class PortalService {
         var spec=new PBEKeySpec(password,salt,iterations,256);
         try{return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();}
         finally{spec.clearPassword();}
+    }
+    private static void audit(String user,String operation){
+        System.out.println("PORTAL_ACCESS "+Instant.now()+" staff="+user+" operation="+operation);
     }
     private static void forward(HttpExchange x,HttpClient client,URI target,Duration timeout,String path,String value)throws Exception{
         var req=HttpRequest.newBuilder(target.resolve(path)).timeout(timeout).header("Content-Type","text/plain")
