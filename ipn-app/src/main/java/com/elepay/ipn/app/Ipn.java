@@ -31,6 +31,7 @@ public final class Ipn {
         ROLES.put("platform-webhook-production", com.elepay.ipn.claims.ClaimWebhookWorker::main);
         ROLES.put("platform-fx-production", com.elepay.ipn.claims.PlatformFxWorker::main);
         ROLES.put("platform-claims-production", com.elepay.ipn.claims.PlatformClaimService::main);
+        ROLES.put("claim-gateway-production", com.elepay.ipn.claims.ClaimGatewayWorker::main);
         ROLES.put("gateway", NativeParticipantService::main);          // one per participant, its own gateway login
         ROLES.put("gateway-production", com.elepay.ipn.gateway.ProductionGatewayService::main); // IPN_ENV=production only; real interface, hardware signer
         ROLES.put("clearing-production", com.elepay.ipn.clearing.ProductionClearingService::main);

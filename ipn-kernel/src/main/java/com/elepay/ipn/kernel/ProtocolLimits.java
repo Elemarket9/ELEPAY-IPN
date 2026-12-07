@@ -14,6 +14,12 @@ public final class ProtocolLimits {
     public static final int MAX_MESSAGE_BYTES = 65536;
     /** Largest body of a non-ISO participant command (status, events, directory, review…), in bytes. */
     public static final int MAX_COMMAND_BYTES = 1024;
+    /** Largest body of a claim evidence submission (lookup, redemption or credit receipt with its embedded
+     * hybrid signatures), in bytes. Still bounded by {@link #MAX_MESSAGE_BYTES}. */
+    public static final int MAX_CLAIM_EVIDENCE_BYTES = 16384;
+    /** Fields in each claim evidence submission body ('|'-separated printable ASCII). */
+    public static final int CLAIM_LOOKUP_FIELDS = 16, CLAIM_REDEEM_FIELDS = 17,
+        CLAIM_INTERBANK_CREDIT_FIELDS = 15, CLAIM_LOCAL_CREDIT_FIELDS = 13;
     /** Largest clock difference accepted between a signer's timestamp and the verifier's clock. */
     public static final Duration MAX_SIGNATURE_SKEW = Duration.ofSeconds(30);
     /** ML-DSA-65 signature length in bytes (FIPS 204). */

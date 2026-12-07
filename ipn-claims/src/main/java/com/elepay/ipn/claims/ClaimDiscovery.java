@@ -16,14 +16,21 @@ public final class ClaimDiscovery{
     private final DataSource db;
     private final SigningDomain domain;
     private final TrustAnchor anchor;
-    public record Summary(UUID claim,String platform,BigDecimal amount,ClaimIntent.Purpose purpose,Instant expiresAt){}
+    /** intentDigest is what the identity provider and institution sign for a redemption attempt of this claim. */
+    public record Summary(UUID claim,String platform,BigDecimal amount,ClaimIntent.Purpose purpose,Instant expiresAt,String intentDigest){}
     public record Page(UUID request,List<Summary> claims,UUID nextAfter){
         public Page{claims=List.copyOf(claims);}
     }
     public ClaimDiscovery(DataSource db,SigningDomain domain,TrustAnchor anchor){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.anchor=Objects.requireNonNull(anchor);
     }
+    /** Runs inside the discovery transaction, before commit: whatever it records commits atomically with the
+     * consumption of the one-use proof references, or not at all. */
+    @FunctionalInterface public interface BeforeCommit{void accept(Connection c,Page page)throws SQLException;}
     public Page discover(String authenticatedInstitution,ClaimDiscoveryProof r,byte[] ipq,byte[] iec,byte[] bpq,byte[] bec)throws Exception{
+        return discover(authenticatedInstitution,r,ipq,iec,bpq,bec,null);
+    }
+    public Page discover(String authenticatedInstitution,ClaimDiscoveryProof r,byte[] ipq,byte[] iec,byte[] bpq,byte[] bec,BeforeCommit before)throws Exception{
         Objects.requireNonNull(r);
         if(!domain.equals(SigningDomain.current())||!r.institution().equals(authenticatedInstitution)||!signature(ipq,iec)||!signature(bpq,bec))
             throw new GeneralSecurityException("discovery authentication rejected");
@@ -47,23 +54,26 @@ public final class ClaimDiscovery{
                     }
                 }
                 var summaries=new ArrayList<Summary>();
-                try(var p=c.prepareStatement("SELECT * FROM public.claim_discovery_read(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")){
+                try(var p=c.prepareStatement("SELECT * FROM public.claim_discovery_read(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")){
                     p.setObject(1,r.request());p.setString(2,r.institution());p.setString(3,r.institutionKey());p.setString(4,r.provider());p.setString(5,r.providerKey());
                     p.setInt(6,r.subject().version());p.setString(7,r.subject().digest());
                     if(r.afterClaim()==null)p.setNull(8,Types.OTHER);else p.setObject(8,r.afterClaim());
-                    p.setString(9,r.biometricAt().toString());p.setString(10,r.issued().toString());p.setObject(11,r.identityReference());p.setObject(12,r.bankReference());
-                    p.setBytes(13,ips);p.setBytes(14,ies);p.setBytes(15,bps);p.setBytes(16,bes);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                    if(r.onlyClaim()==null)p.setNull(9,Types.OTHER);else p.setObject(9,r.onlyClaim());
+                    p.setString(10,r.biometricAt().toString());p.setString(11,r.issued().toString());p.setObject(12,r.identityReference());p.setObject(13,r.bankReference());
+                    p.setBytes(14,ips);p.setBytes(15,ies);p.setBytes(16,bps);p.setBytes(17,bes);p.setQueryTimeout(Settings.queryTimeoutSeconds());
                     try(var row=p.executeQuery()){
                         while(row.next()){
                             if(summaries.size()>=101)throw new SQLException("discovery page exceeds hard limit");
                             summaries.add(new Summary(row.getObject("claim_id",UUID.class),row.getString("platform"),row.getBigDecimal("amount"),
-                                ClaimIntent.Purpose.valueOf(row.getString("purpose")),instant(row,"expires_at")));
+                                ClaimIntent.Purpose.valueOf(row.getString("purpose")),instant(row,"expires_at"),row.getString("intent_digest")));
                         }
                     }
                 }
                 UUID next=null;
                 if(summaries.size()>limit){summaries.subList(limit,summaries.size()).clear();next=summaries.getLast().claim();}
-                c.commit();return new Page(r.request(),summaries,next);
+                var page=new Page(r.request(),summaries,next);
+                if(before!=null)before.accept(c,page);
+                c.commit();return page;
             }catch(Exception e){try{c.rollback();}catch(SQLException failure){e.addSuppressed(failure);}throw e;}
         }
     }
