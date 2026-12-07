@@ -54,6 +54,8 @@ public final class NativeParticipantGateway implements AutoCloseable {
     public NativeParticipantGateway(SSLContext context,String actor,ParticipantAuthenticator auth,
                                     NativeParticipantApi api,NativeResponseSigner signer,InetSocketAddress bind,int concurrency,int queue)throws IOException{
         Objects.requireNonNull(bind);
+        if(com.elepay.ipn.kernel.RuntimeMode.isProduction()&&(bind.isUnresolved()||bind.getAddress().isLoopbackAddress()||bind.getAddress().isAnyLocalAddress()))
+            throw new IllegalStateException("production gateway requires an explicit non-loopback interface");
         ParticipantProtocol.validateActor(actor);
         if(concurrency<1||concurrency>32||queue<1||queue>256)throw new IllegalArgumentException("bounds");
         this.actor=actor;this.auth=Objects.requireNonNull(auth);this.api=Objects.requireNonNull(api);this.signer=Objects.requireNonNull(signer);

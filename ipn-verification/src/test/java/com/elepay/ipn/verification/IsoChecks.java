@@ -282,6 +282,7 @@ public final class IsoChecks {
         var pb=new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"),"bin","java").toString(),
             "-cp",System.getenv("IPN_TEST_CLASSPATH"),"com.elepay.ipn.app.Ipn",mode.equals("production")?"clearing-production":"clearing",actor);
         pb.environment().keySet().removeIf(k->k.startsWith("IPN_OWNER"));
+        if(mode.equals("development"))pb.environment().remove("IPN_NETWORK_ID"); // test database-side refusal, not only startup refusal
         pb.environment().put("IPN_ENV",mode);pb.environment().put("IPN_HEALTH_PORT",Integer.toString(port));
         pb.environment().put("IPN_HEALTH_BIND","127.0.0.1");pb.environment().put("IPN_POOL_CLEARING","6");
         pb.environment().put("IPN_CLEARING_PRODUCTION_WORKERS","2");

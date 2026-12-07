@@ -104,6 +104,7 @@ public final class CoreFinality {
     public boolean runOnce()throws SQLException,GeneralSecurityException{
         if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!backend.tokenBacked())
             throw new IllegalStateException("production finality requires token signing");
+        long started=System.nanoTime();UUID auditId=null;String auditActor=null;
         try(var c=source.getConnection()){
             c.setAutoCommit(false);
             try{
@@ -125,7 +126,7 @@ public final class CoreFinality {
                         id=r.getObject("transfer",UUID.class);body=r.getBytes("evidence");
                     }
                 }
-                Evidence e=parse(body,domain);
+                Evidence e=parse(body,domain);auditId=id;auditActor=e.sender();
                 if(!id.equals(e.transfer())||!keyId.equals(e.keyId()))throw new GeneralSecurityException("evidence context");
                 byte[] ps=backend.signPq(body),es=backend.signEc(body);
                 if(!NativeResponseSigner.verify(pq,ec,body,new NativeResponseSigner.Proof(keyId,e.decidedAt(),ps,es)))
@@ -134,10 +135,12 @@ public final class CoreFinality {
                     p.setString(1,keyId);p.setObject(2,id);p.setBytes(3,body);p.setBytes(4,ps);p.setBytes(5,es);
                     try(var r=p.executeQuery()){if(!r.next())throw new SQLException("missing finality publication result");}
                 }
-                c.commit();return true;
+                c.commit();com.elepay.ipn.kernel.AuditLog.event("finality.publish",auditActor,null,auditId,"COMMITTED",started,null);return true;
             }catch(SQLException|GeneralSecurityException|RuntimeException|Error failure){
                 try{c.rollback();}catch(SQLException rollback){failure.addSuppressed(rollback);}throw failure;
             }
+        }catch(SQLException|GeneralSecurityException|RuntimeException|Error failure){
+            com.elepay.ipn.kernel.AuditLog.event("finality.attempt",auditActor,null,auditId,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);throw failure;
         }
     }
 }

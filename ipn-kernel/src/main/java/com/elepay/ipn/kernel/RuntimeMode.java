@@ -40,6 +40,11 @@ public enum RuntimeMode {
             throw new IllegalStateException(caller + " runs only with IPN_ENV=" + names(allowed)
                 + "; it is a development-only component and production refuses it");
         }
+        if(mode==DEVELOPMENT){
+            var env=System.getenv();
+            if(env.containsKey("IPN_NETWORK_ID")||"pkcs11".equals(env.get("IPN_RESPONSE_BACKEND"))||"pkcs11".equals(env.get("IPN_FINALITY_BACKEND")))
+                throw new IllegalStateException("development entry point refuses production network identity or token backend");
+        }
         return mode;
     }
 

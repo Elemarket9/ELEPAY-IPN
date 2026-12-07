@@ -39,7 +39,8 @@ public final class CoreFinalityService {
         var signer=new CoreFinality(db,kid,backend);
         signer.checkReady();
         try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("finality",java.util.Map.of(
-            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges-and-key",signer::checkReady))){
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges-and-key",signer::checkReady),()->Database.poolMetrics(db))){
+        if(health!=null)System.out.println("Finality health endpoint active on port "+health.port());
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var worker=Executors.newSingleThreadExecutor()){

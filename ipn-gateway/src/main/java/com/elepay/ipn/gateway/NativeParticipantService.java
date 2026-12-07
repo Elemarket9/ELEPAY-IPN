@@ -56,7 +56,7 @@ public final class NativeParticipantService {
     static com.elepay.ipn.kernel.HealthServer health(javax.sql.DataSource db,String actor,int connections)throws java.io.IOException{
         return com.elepay.ipn.kernel.HealthServer.startIfConfigured("gateway",java.util.Map.of(
             "database",com.elepay.ipn.kernel.HealthServer.database(db),
-            "privileges",()->GatewayIsolation.check(db,actor,connections)));
+            "privileges",()->GatewayIsolation.check(db,actor,connections)),()->Database.poolMetrics(db));
     }
     static NativeResponseSigner signer(javax.sql.DataSource db,String actor)throws Exception{
         ResponseSigningBackend backend=switch(required("IPN_RESPONSE_BACKEND")){
@@ -82,6 +82,7 @@ public final class NativeParticipantService {
         }finally{Arrays.fill(password,'\0');Arrays.fill(trustPassword,'\0');}
     }
     private static KeyStore load(String file,char[] password)throws Exception{
+        if(com.elepay.ipn.kernel.RuntimeMode.isProduction())SecretFiles.requirePrivate(Path.of(file));
         var store=KeyStore.getInstance("PKCS12");
         try(var in=Files.newInputStream(Path.of(file))){store.load(in,password);}return store;
     }
