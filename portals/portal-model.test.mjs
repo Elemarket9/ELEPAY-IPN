@@ -82,3 +82,14 @@ test("native unsafe cursor is exact or rejected on older engines, never rounded"
  if(supported){const r=parseSection("events",p,"TEST-A");assert.equal(r.next,"9007199254740993");assert.equal(r.items[0].sequence,"9007199254740993");}
  else assert.throws(()=>parseSection("events",p,"TEST-A"));
 });
+
+test("native inquiry receipts stay correlated and queued is not finality",()=>{
+ const id="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-portal-native-inquiry-v1",scope:"TEST-A",kind:"request",reference:id,asOf:"2026-01-01T00:00:00Z",nativeStatus:202,nativeBodyBase64:btoa('{"processing":"QUEUED"}')};
+ assert.equal(parseInquiry("request",p,"TEST-A",id).fields[0][1],"QUEUED");
+ assert.throws(()=>parseInquiry("request",{...p,nativeStatus:200},"TEST-A",id));
+ assert.throws(()=>parseInquiry("request",{...p,nativeBodyBase64:btoa('{"processing":"COMPLETE"}')},"TEST-A",id));
+ assert.throws(()=>parseInquiry("finality",{...p,kind:"finality"},"TEST-A",id));
+ assert.throws(()=>parseInquiry("request",p,"TEST-B",id));
+ assert.throws(()=>parseInquiry("review",p,"TEST-A",id));
+});

@@ -29,6 +29,33 @@ final class PortalReadsAdversarialTest {
         assertTrue(result.contains("\"cursor\":\"9007199254740993\""));
         assertTrue(result.contains(Base64.getEncoder().encodeToString(original)));
     }
+    @Test void nativeInquiryStatusAndAbsenceAreNotSettlement()throws Exception{
+        String scope=UUID.randomUUID().toString(),reference=UUID.randomUUID().toString();
+        var reads=new PortalReads((op,body)->{
+            assertEquals(reference,new String(body,StandardCharsets.US_ASCII));
+            if(op==ParticipantClient.Operation.STATUS)
+                return new ParticipantClient.VerifiedResponse(202,"{\"processing\":\"QUEUED\"}".getBytes(StandardCharsets.UTF_8));
+            if(op==ParticipantClient.Operation.REVIEW_STATUS)
+                return new ParticipantClient.VerifiedResponse(404,"{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8));
+            assertEquals(ParticipantClient.Operation.FINALITY,op);
+            return new ParticipantClient.VerifiedResponse(200,"{\"evidenceBase64\":\"secret-proof-bytes\"}".getBytes(StandardCharsets.UTF_8));
+        },CLOCK);
+        String pending=reads.inquiry(PortalReads.Inquiry.REQUEST,scope,reference);
+        assertTrue(pending.contains("\"nativeStatus\":202"));
+        assertTrue(pending.contains("\"reference\":\""+reference+"\""));
+        assertTrue(reads.inquiry(PortalReads.Inquiry.REVIEW,scope,reference).contains("\"outcome\":\"absent\""));
+        String evidence=reads.inquiry(PortalReads.Inquiry.FINALITY,scope,reference);
+        assertTrue(evidence.contains("Independent verification not performed"));
+        assertFalse(evidence.contains("secret-proof-bytes"));
+        assertThrows(IllegalArgumentException.class,()->reads.inquiry(PortalReads.Inquiry.REQUEST,scope,"not-a-uuid"));
+    }
+    @Test void unrecognizedAbsenceAndFinalityPendingFailClosed()throws Exception{
+        String scope=UUID.randomUUID().toString(),reference=UUID.randomUUID().toString();
+        var bad=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(404,"{}".getBytes(StandardCharsets.UTF_8)),CLOCK);
+        assertThrows(IOException.class,()->bad.inquiry(PortalReads.Inquiry.REQUEST,scope,reference));
+        var pending=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(202,new byte[]{1}),CLOCK);
+        assertThrows(IOException.class,()->pending.inquiry(PortalReads.Inquiry.FINALITY,scope,reference));
+    }
     @Test void rejectsBadInputsBeforeTransportAndNonSuccessAfterTransport()throws Exception{
         var calls=new AtomicInteger();
         var reads=new PortalReads((op,body)->{calls.incrementAndGet();return new ParticipantClient.VerifiedResponse(503,new byte[]{1});},CLOCK);

@@ -161,6 +161,18 @@ export function reference(value){
 }
 export function parseInquiry(kind,payload,scope,id){
  requireScope(payload,scope);
+ if(object(payload)&&payload.schema==="ipn-portal-native-inquiry-v1"){
+   if(!["request","review"].includes(kind)||payload.kind!==kind||payload.reference!==reference(id)||
+    ![200,202].includes(payload.nativeStatus)||typeof payload.nativeBodyBase64!=="string"||
+    payload.nativeBodyBase64.length>1398104)throw new Error("Invalid native inquiry");
+   const bytes=Uint8Array.from(atob(payload.nativeBodyBase64),c=>c.charCodeAt(0));
+   if(!bytes.length||bytes.length>1048576)throw new Error("Invalid native inquiry size");
+   const data=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+   if(!object(data)||typeof data.processing!=="string"||!data.processing.length||
+      (payload.nativeStatus===202)!==(data.processing==="QUEUED"))throw new Error("Invalid native inquiry state");
+   payload={schema:"ipn-portal-inquiry-v1",scope:payload.scope,kind:payload.kind,reference:payload.reference,
+    asOf:payload.asOf,outcome:"found",data};
+ }
  if(!has(INQUIRIES,kind)||!object(payload)||payload.schema!=="ipn-portal-inquiry-v1"||payload.scope!==scope||
  payload.kind!==kind||payload.reference!==reference(id)||!validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||
  !object(payload.data))throw new Error("Invalid inquiry correlation");
