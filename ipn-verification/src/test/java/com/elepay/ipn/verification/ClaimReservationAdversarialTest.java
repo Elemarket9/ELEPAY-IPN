@@ -325,7 +325,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         var discovery=new ClaimDiscovery(authorityDb,domain,anchor);
         Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);
         var r=new ClaimDiscoveryProof(UUID.randomUUID(),bank.participant(),bank.keyId(),iv.participant(),iv.keyId(),
-            local.subject(),null,now,now,UUID.randomUUID(),UUID.randomUUID());
+            local.subject(),null,null,now,now,UUID.randomUUID(),UUID.randomUUID());
         var ip=discoverySign(r,iv,ClaimDiscoveryProof.Role.IDENTITY_PROVIDER);
         var bp=discoverySign(r,bank,ClaimDiscoveryProof.Role.REQUESTING_INSTITUTION);
         assertThrows(GeneralSecurityException.class,()->discovery.discover("HOLD-RECEIVER",r,ip.pq(),ip.ec(),bp.pq(),bp.ec()));
@@ -337,7 +337,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             }
         }
         var changed=new ClaimDiscoveryProof(r.request(),r.institution(),r.institutionKey(),r.provider(),r.providerKey(),
-            new ClaimIdentity.Tag(1,"f".repeat(64)),r.afterClaim(),r.biometricAt(),r.issued(),r.identityReference(),r.bankReference());
+            new ClaimIdentity.Tag(1,"f".repeat(64)),r.afterClaim(),r.onlyClaim(),r.biometricAt(),r.issued(),r.identityReference(),r.bankReference());
         assertThrows(GeneralSecurityException.class,()->discovery.discover(bank.participant(),changed,ip.pq(),ip.ec(),bp.pq(),bp.ec()));
         var page=discovery.discover(bank.participant(),r,ip.pq(),ip.ec(),bp.pq(),bp.ec());
         assertEquals(available?1:0,page.claims().size());
@@ -348,13 +348,13 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertNull(page.nextAfter());
         assertEquals("23505",assertThrows(SQLException.class,()->discovery.discover(bank.participant(),r,ip.pq(),ip.ec(),bp.pq(),bp.ec())).getSQLState());
         var absent=new ClaimDiscoveryProof(UUID.randomUUID(),bank.participant(),bank.keyId(),iv.participant(),iv.keyId(),
-            new ClaimIdentity.Tag(1,"f".repeat(64)),null,now,now,UUID.randomUUID(),UUID.randomUUID());
+            new ClaimIdentity.Tag(1,"f".repeat(64)),null,null,now,now,UUID.randomUUID(),UUID.randomUUID());
         var absentI=discoverySign(absent,iv,ClaimDiscoveryProof.Role.IDENTITY_PROVIDER);
         var absentB=discoverySign(absent,bank,ClaimDiscoveryProof.Role.REQUESTING_INSTITUTION);
         assertTrue(discovery.discover(bank.participant(),absent,absentI.pq(),absentI.ec(),absentB.pq(),absentB.ec()).claims().isEmpty());
         assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_discovery_audit WHERE request_id='"+absent.request()+"'").intValueExact());
         var stale=new ClaimDiscoveryProof(UUID.randomUUID(),bank.participant(),bank.keyId(),iv.participant(),iv.keyId(),
-            local.subject(),null,now.minusSeconds(301),now,UUID.randomUUID(),UUID.randomUUID());
+            local.subject(),null,null,now.minusSeconds(301),now,UUID.randomUUID(),UUID.randomUUID());
         var staleI=discoverySign(stale,iv,ClaimDiscoveryProof.Role.IDENTITY_PROVIDER);
         var staleB=discoverySign(stale,bank,ClaimDiscoveryProof.Role.REQUESTING_INSTITUTION);
         assertThrows(GeneralSecurityException.class,()->discovery.discover(bank.participant(),stale,staleI.pq(),staleI.ec(),staleB.pq(),staleB.ec()));
