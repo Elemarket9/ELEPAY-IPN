@@ -73,6 +73,7 @@ public final class ParticipantAuthenticator {
         catch (GeneralSecurityException e) { return false; }
         try (var c=source.getConnection(); var p=c.prepareStatement("SELECT gateway_certificate_active(?,?)")) {
             p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
             p.setString(1,verifiedParticipant); p.setString(2,fingerprint);
             try (var r=p.executeQuery()) { return r.next() && r.getBoolean(1); }
         }

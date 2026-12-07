@@ -26,8 +26,10 @@ public final class RuntimeIsolation {
                        'core_finality_keys','core_finality_proofs','gateway_principals','gateway_response_keys',
                        'participant_signing_keys','participant_certificates','recovery_state','governance_controls',
                        'governance_proposals','governance_audit','customer_payment_observations',
-                       'customer_review_requirements','customer_review_decisions')
-                    AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+                       'customer_review_requirements','customer_review_decisions','participants','participant_event_cursor',
+                       'authenticated_requests','ingress_inbox','native_dispatch_leases','funding_instructions',
+                       'witness_alarms','recovery_reviews','recovery_approvals')
+                    AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                       OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
                   AND NOT has_table_privilege(current_user,'public.journal','DELETE')
