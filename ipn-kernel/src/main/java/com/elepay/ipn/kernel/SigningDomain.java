@@ -32,11 +32,12 @@ public record SigningDomain(String networkId) {
     }
     /** A process cannot sign or admit against a database provisioned for a different network. */
     public void requireDatabase(Connection c)throws SQLException{
-        try(var p=c.prepareStatement("SELECT public.ipn_network_id()")){
+        try(var p=c.prepareStatement("SELECT public.ipn_network_id(),pg_is_in_recovery()")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var r=p.executeQuery()){
                 if(!r.next()||!Objects.equals(networkId,r.getString(1)))
                     throw new SQLException("IPN network identity mismatch","28000");
+                if(isProduction()&&r.getBoolean(2))throw new SQLException("production requires a primary database","25006");
             }
         }
     }

@@ -126,7 +126,7 @@ public final class ConfigurationChecks {
             safe+"&sslhostnameverifier=custom.Verifier",
             safe+"&sslmode=disable",safe+"&%73slmode=disable",
             safe+"&user=other",safe+"&password=secret",safe+"&options=-c%20role%3Dother",
-            safe+"&service=other",safe+"&", "jdbc:postgresql://user:password@db.internal/ipn?sslmode=verify-full"}){
+            safe+"&service=other",safe+"&targetServerType=preferSecondary",safe+"&targetServerType=any",safe+"&", "jdbc:postgresql://user:password@db.internal/ipn?sslmode=verify-full"}){
             try{com.elepay.ipn.kernel.Database.requireProductionUrl("TEST",bad);throw new AssertionError("unsafe JDBC properties accepted");}
             catch(IllegalStateException expected){check(!expected.getMessage().contains("password@"),"no URL in error");}
         }

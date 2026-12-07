@@ -15,6 +15,14 @@ BEGIN
    RAISE EXCEPTION 'production identity verification disabled';
  EXCEPTION WHEN check_violation THEN NULL;
  END;
+ -- Real production inbox trigger must refuse even before credentials/FKs are evaluated.
+ UPDATE public.recovery_state SET recovering=true WHERE singleton;
+ BEGIN
+   INSERT INTO public.authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at)
+   VALUES ('TEST-FENCE',gen_random_uuid(),'test','test','pacs.008',decode(repeat('00',32),'hex'),clock_timestamp());
+   RAISE EXCEPTION 'production admission escaped recovery fence';
+ EXCEPTION WHEN SQLSTATE 'P3001' THEN NULL;
+ END;
 END $$;
 ROLLBACK;
 DO $$ BEGIN
