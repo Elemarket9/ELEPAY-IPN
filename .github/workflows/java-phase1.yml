@@ -143,3 +143,8 @@ jobs:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           IPN_OWNER_PASSWORD: disposable-ci-owner-password
         run: bash scripts/check-sync-standby-commit.sh
+      - name: Failover drill with a synchronous standby
+        # Own primary and standby containers on a private network; the CI database is not touched.
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash scripts/check-failover-drill.sh
