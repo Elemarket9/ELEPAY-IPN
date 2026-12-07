@@ -70,13 +70,17 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             assertEquals(ClaimReservations.State.EXPIRED,a.get());assertEquals(a.get(),b.get());
         }
         assertEquals(ClaimReservations.State.EXPIRED,money.reserve(claim.id()));
+        refused(authorityDb,"42501","SELECT * FROM claim_worker_candidates('"+BANK+"','RESERVE',NULL,10)");
         assertEquals(0,reserved(BANK).signum());
         assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
         assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("100")));
         assertTrue(store.reconcile());
         var redeem=intent("40",Instant.now().plusSeconds(600));
         intake.submit(redeem);authority.authorize(request(redeem,signer));
+        var recovery=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32);
+        assertTrue(recovery.runOnce().completed()>=1);
         assertEquals(ClaimReservations.State.RESERVED,money.reserve(redeem.id()));
+        assertEquals(0,new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog().expiredUnreleased());
         verifyRedemption(redeem,authorityDb,anchor,pq,ec,signer,money);
         assertEquals(0,reserved(BANK).signum());
         assertEquals(0,total(BANK).compareTo(new BigDecimal("960")));

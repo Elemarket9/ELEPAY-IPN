@@ -27,6 +27,7 @@ public final class Ipn {
 
     private static final Map<String,Role> ROLES = new LinkedHashMap<>();
     static {
+        ROLES.put("claim-clearing-production", com.elepay.ipn.clearing.ClaimRecoveryWorker::main);
         ROLES.put("platform-webhook-production", com.elepay.ipn.claims.ClaimWebhookWorker::main);
         ROLES.put("platform-fx-production", com.elepay.ipn.claims.PlatformFxWorker::main);
         ROLES.put("platform-claims-production", com.elepay.ipn.claims.PlatformClaimService::main);
