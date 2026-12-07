@@ -53,7 +53,7 @@ final class Reconciliation {
                 }
                 if (count!=ProtocolLimits.MAX_JOURNAL_SHARD+1) return false;
             }
-            return !Boolean.TRUE.equals(one(c, """
+            return Boolean.FALSE.equals(one(c, """
                 WITH legs AS (
                    SELECT debit AS participant,-amount AS delta FROM journal UNION ALL SELECT credit,amount FROM journal
                 ), booked AS (SELECT participant,sum(delta) AS delta FROM legs GROUP BY participant),
@@ -61,7 +61,7 @@ final class Reconciliation {
                              GROUP BY sender),
                    streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient),
                    admissions AS (SELECT sender AS participant,admission_day AS business_day,stripe,sum(amount) AS admitted FROM transfers GROUP BY sender,admission_day,stripe)
-                SELECT EXISTS (
+                SELECT NOT financial_debit_evidence_consistent() OR EXISTS (
                    SELECT 1 FROM positions p LEFT JOIN booked b USING(participant)
                    LEFT JOIN holds h ON h.sender=p.participant
                    WHERE p.available+p.reserved<>p.opening+coalesce(b.delta,0) OR p.reserved<>coalesce(h.amount,0)
@@ -133,6 +133,17 @@ final class Reconciliation {
                 ) OR EXISTS (
                    SELECT 1 FROM participant_daily_usage u FULL JOIN admissions a USING(participant,business_day,stripe)
                    WHERE coalesce(u.admitted,0)<>coalesce(a.admitted,0)
+                ) OR EXISTS (
+                   SELECT 1 FROM participant_event e JOIN transfers t ON t.id=e.transfer
+                   WHERE e.sender<>t.sender OR e.receiver<>t.receiver OR e.amount<>t.amount
+                      OR e.recipient NOT IN (t.sender,t.receiver)
+                      OR (e.kind='TRANSFER_SETTLED' AND t.state<>'SETTLED_FINAL')
+                      OR (e.kind='TRANSFER_REJECTED' AND t.state<>'REJECTED')
+                      OR (e.kind='INQUIRY_REQUIRED' AND t.state='AWAITING')
+                ) OR EXISTS (
+                   SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
+                   WHERE NOT EXISTS (SELECT 1 FROM participant_event e WHERE e.transfer=t.id
+                     AND e.recipient=p.party AND e.kind='TRANSFER_RESERVED')
                 ) OR EXISTS (
                    SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
                    WHERE NOT EXISTS (
