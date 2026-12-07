@@ -50,6 +50,30 @@ public final class GovernanceChecks {
             // V034: the runtime has no direct position writes; the pause trigger still gates even the owner.
             expect("42501",()->{try(var s=app.createStatement()){s.executeUpdate("UPDATE positions SET available=available WHERE participant='BANK-A'");}});
             expect("P1401",()->{try(var o=owner.getConnection();var s=o.createStatement()){s.executeUpdate("UPDATE positions SET available=available WHERE participant='BANK-A'");}});
+            // Existing sessions must lose authority as soon as an incompatible role is granted.
+            try(var o=owner.getConnection();var s=o.createStatement()){
+                s.execute("GRANT ipn_risk_reader TO test_gov_emergency");
+                try{expect("42501",()->Governance.pause(emergency,"BANK-B","mixed role forbidden"));}
+                finally{s.execute("REVOKE ipn_risk_reader FROM test_gov_emergency");}
+                s.execute("GRANT ipn_authority TO test_gov_maker");
+                try{expect("42501",()->Governance.resume(maker,UUID.randomUUID(),"BANK-A","mixed role forbidden"));}
+                finally{s.execute("REVOKE ipn_authority FROM test_gov_maker");}
+                s.execute("UPDATE ipn_settings SET value=90 WHERE key='governance_approval_seconds'");
+                try{
+                    var timed=Governance.resume(maker,UUID.randomUUID(),"BANK-A","configured expiry");
+                    try(var p=o.prepareStatement("SELECT extract(epoch FROM expires_at-created_at) FROM governance_proposals WHERE id=?")){
+                        p.setObject(1,timed.id());try(var r=p.executeQuery()){check(r.next()&&r.getBigDecimal(1).compareTo(new java.math.BigDecimal("90"))==0,"configured approval expiry");}
+                    }
+                    s.execute("GRANT ipn_witness TO test_gov_checker");
+                    try{
+                        expect("42501",()->Governance.review(checker,timed.id()));
+                        expect("42501",()->Governance.approve(checker,timed.id(),timed.digest()));
+                    }finally{s.execute("REVOKE ipn_witness FROM test_gov_checker");}
+                    s.execute("GRANT ipn_risk_reader TO test_gov_maker");
+                    try{expect("42501",()->Governance.approve(checker,timed.id(),timed.digest()));}
+                    finally{s.execute("REVOKE ipn_risk_reader FROM test_gov_maker");}
+                }finally{s.execute("UPDATE ipn_settings SET value=900 WHERE key='governance_approval_seconds'");}
+            }
             var stale=Governance.resume(maker,UUID.randomUUID(),"BANK-A","initial recovery");
             Governance.pause(emergency,"BANK-A","new incident");
             expect("P1403",()->Governance.approve(checker,stale.id(),stale.digest()));

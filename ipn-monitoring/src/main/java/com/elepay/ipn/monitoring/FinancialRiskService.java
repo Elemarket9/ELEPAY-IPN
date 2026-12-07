@@ -16,22 +16,33 @@ public final class FinancialRiskService {
     private FinancialRiskService(){}
     public static void main(String[] args)throws Exception{
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
         if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
-        var db=Database.pooled("IPN_RISK_DB","risk",Settings.getInt(Settings.Key.POOL_RISK));
+        try(var db=Database.pooled("IPN_RISK_DB","risk",Settings.getInt(Settings.Key.POOL_RISK))){
         checkReady(db);
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
-        try(var worker=Executors.newSingleThreadScheduledExecutor()){
+        try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("risk",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",()->checkReady(db)));
+            var worker=Executors.newSingleThreadScheduledExecutor()){
+            if(health!=null)System.out.println("Health endpoint active on port "+health.port());
             worker.scheduleWithFixedDelay(()->{
                 try{
                     for(String actor:members(db)){
                         try{
                             int liquidity=observeLiquidity(db,actor);
                             if(liquidity>0)System.err.println("IPN liquidity review: "+actor+" signals="+liquidity);
-                            for(int i=0;i<16;i++){
+                            for(int i=0;i<Settings.getInt(Settings.Key.RISK_BATCH);i++){
                                 int score=evaluate(db,actor);
                                 if(score<0)break;
-                                if(score>=70)System.err.println("IPN risk review: "+actor+" score="+score);
+                                if(score>=Settings.getInt(Settings.Key.RISK_LOG_SCORE))System.err.println("IPN risk review: "+actor+" score="+score);
                             }
                         }catch(SQLException failure){System.err.println("Risk evaluation deferred: "+actor+" "+failure.getSQLState());}
                     }
@@ -39,6 +50,7 @@ public final class FinancialRiskService {
                 }catch(SQLException failure){System.err.println("Risk service unavailable: "+failure.getSQLState());}
             },0,Settings.get(Settings.Key.RISK_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
+        }
         }
     }
     public static void checkReady(DataSource db)throws SQLException{

@@ -26,6 +26,7 @@ public final class SecurityAuditExport {
             (cursor==0&&!anchor.equals("0".repeat(64))))throw new IllegalArgumentException("audit anchor");
         long seq=cursor;byte[] prev=HEX.parseHex(anchor);var events=new ArrayList<Event>();
         try(var c=db.getConnection()){
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
             c.setReadOnly(true);c.setTransactionIsolation(java.sql.Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             long head;String hash;
             try(var p=c.prepareStatement("SELECT * FROM security_audit_head(?)")){
@@ -57,6 +58,14 @@ public final class SecurityAuditExport {
     /** Stdout is a page of JSONL; the external collector must durably store before advancing its cursor. */
     public static void main(String[] args)throws Exception{
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
         if(args.length!=3)throw new IllegalArgumentException("Usage: PARTICIPANT AFTER_SEQUENCE PREVIOUS_HASH");
         var page=read(Database.dataSource("IPN_SECURITY_AUDIT_DB"),args[0],Long.parseLong(args[1]),args[2]);
         for(var e:page.events())System.out.printf(java.util.Locale.ROOT,

@@ -59,6 +59,8 @@ public final class Settings {
         FINALITY_POLL_MS(250, 10, 60000, "Milliseconds between finality evidence passes."),
         FINALITY_BATCH(16, 1, 1000, "Finality evidence items signed per pass."),
         SECURITY_MONITOR_POLL_MS(1000, 100, 60000, "Milliseconds between security monitor evaluations."),
+        RISK_BATCH(16, 1, 1000, "Risk evaluations per institution in a single pass."),
+        RISK_LOG_SCORE(70, 0, 100, "Minimum shadow risk score to log for operator review; does not authorize financial action."),
         RISK_POLL_MS(1000, 100, 60000, "Milliseconds between financial risk worker passes."),
         WITNESS_POLL_MS(1000, 100, 60000, "Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance."),
         WITNESS_JOURNAL_BATCH(500, 1, 10000, "Ledger entries the witness reads per query while catching up."),
