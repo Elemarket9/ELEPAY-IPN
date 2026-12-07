@@ -770,6 +770,12 @@ public final class IsoChecks {
         try{profile.parse("pacs.008",A,p.at(),bytes(xml));throw new AssertionError("invalid ISO accepted");}
         catch(ClearingException expected){/* fail closed */}
     }
+    /** Valid, deliberately over-limit payment for testing admission/mandate retries without settling money. */
+    static HybridVerifier.Message receiptRetryCredit(String keyId){
+        var p=payment();
+        byte[] body=IsoEnvelope.pack(IsoEnvelope.header(A,B,IsoProfile.CREDIT,p.msg(),p.at()),bytes(credit(p,"9999999999999.00")));
+        return new HybridVerifier.Message(A,keyId,"pacs.008",UUID.randomUUID(),p.at(),body);
+    }
     private static Payment payment(){return new Payment(UUID.randomUUID(),shortId(),shortId(),shortId(),Instant.now());}
     private static String shortId(){return UUID.randomUUID().toString().replace("-","");}
     private static String day(Payment p){return p.at().atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();}

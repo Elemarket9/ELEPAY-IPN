@@ -18,3 +18,17 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION gateway_admission_exists(text,uuid,text,text,text,bytea,text,bytea,bytea,bytea) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION gateway_admission_exists(text,uuid,text,text,text,bytea,text,bytea,bytea,bytea) TO ipn_gateway;
+
+-- Reject unimplemented production operations even if a gateway bypasses the HTTP routing layer.
+-- The versioned wire contract is a protocol invariant, not a configurable feature switch.
+CREATE OR REPLACE FUNCTION production_inbox_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF public.ipn_network_id() IS NOT NULL AND NEW.operation NOT IN (
+   'pacs.008','pacs.002','pacs.028','pacs.004','ipn.status','ipn.events','ipn.delivery',
+   'ipn.directory','ipn.directory.list','ipn.cop.request','ipn.cop.pending','ipn.cop.answer',
+   'ipn.cop.status','ipn.liquidity','ipn.finality','ipn.settlement.proof',
+   'ipn.customer.alerts','ipn.customer.review','ipn.customer.review.status')
+ THEN RAISE EXCEPTION 'operation outside production wire contract' USING ERRCODE='23514'; END IF;
+ RETURN NEW;
+END $$;

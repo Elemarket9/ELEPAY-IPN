@@ -329,6 +329,18 @@ public final class IngressChecks {
             var changed=new HybridVerifier.Message(submit.m().participant(),submit.m().keyId(),submit.m().operation(),submit.m().requestId(),submit.m().timestamp(),"different instruction".getBytes(StandardCharsets.UTF_8));
             var conflicting=new Signed(changed,sign("ML-DSA-65",a.pq(),changed),sign("SHA256withECDSA",a.ec(),changed));
             check(client.send(http(gateway.port(),"/v1/messages",conflicting),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"different signed input cannot reuse request ID");
+            var valid=IsoChecks.receiptRetryCredit("tls-test");
+            var validSigned=new Signed(valid,sign("ML-DSA-65",a.pq(),valid),sign("SHA256withECDSA",a.ec(),valid));
+            var httpRequest=http(gateway.port(),"/v1/messages",validSigned);
+            var firstCall=client.sendAsync(httpRequest,java.net.http.HttpResponse.BodyHandlers.ofString());
+            var secondCall=client.sendAsync(httpRequest,java.net.http.HttpResponse.BodyHandlers.ofString());
+            var firstReceipt=firstCall.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            var secondReceipt=secondCall.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            check(firstReceipt.statusCode()==202&&secondReceipt.statusCode()==202,"concurrent exact native retries return admission receipts");
+            verifyReply(outbound,validSigned,firstReceipt);verifyReply(outbound,validSigned,secondReceipt);
+            check(claimCount(valid.requestId())==1,"one durable claim for concurrent retries");
+            check(query("SELECT count(*) FROM debit_mandates WHERE request_id=?",valid.requestId())==1,"one debit mandate for concurrent retries");
+            check(query("SELECT count(*) FROM transfers WHERE source_request=?",valid.requestId())==0,"admission is not settlement");
             Signed foreign=signed("BANK-B",b);
             check(wrong.send(http(gateway.port(),"/v1/messages",foreign),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS wrong participant");
             // V049: a certificate the TLS layer trusts, naming BANK-A, but not registered to BANK-A, is refused right after
@@ -360,6 +372,7 @@ public final class IngressChecks {
             var directory=client.send(http(gateway.port(),"/v1/participants/resolve",read),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(directory.statusCode()==200&&directory.body().contains("\"available\":true"),"signed HTTPS directory");
             verifyReply(outbound,read,directory);
+            check(client.send(http(gateway.port(),"/v1/participants/resolve",read),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"non-native replay still denied");
             var lookup=command("BANK-A",a,"ipn.cop.request","BANK-B|1234567890");
             var requested=client.send(http(gateway.port(),"/v1/cop/request",lookup),java.net.http.HttpResponse.BodyHandlers.ofString());
             check(requested.statusCode()==202&&requested.body().contains("QUEUED"),"queued payee lookup: "+requested.statusCode()+" "+requested.body());
