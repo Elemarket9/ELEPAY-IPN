@@ -23,6 +23,13 @@ export const SECTIONS=Object.freeze({
  api:{title:"Native API reference",array:"endpoints",fields:[["method","Method"],["path","Path"],["operation","Signed operation"],["description","Purpose"]]},
  certification:{title:"Integration certification",array:"checks",fields:[["check","Check"],["status","Result"],["detail","Evidence"]]}
 });
+// Workflow destinations are supplied by the authenticated serving institution, never guessed.
+export const WORKFLOWS=Object.freeze({
+ participant:{review:"Open bank fraud review",treasury:"Open bank treasury workflow",reconciliation:"Open reconciliation workflow"},
+ operator:{governance:"Open operator governance",incident:"Open incident response",onboarding:"Open participant onboarding"},
+ oversight:{reporting:"Open authorized reporting"},
+ developer:{certification:"Open integration certification",credentials:"Open credential management"}
+});
 export function object(value){return value!==null&&typeof value==="object"&&!Array.isArray(value);}
 const has=(obj,key)=>Object.hasOwn(obj,key);
 const validText=(v)=>typeof v==="string"&&v.length>0&&v.length<=256;
@@ -48,7 +55,19 @@ export function parseSession(value,base){
      endpoints[view][key]=sameOriginPath(path,base).pathname;
    }
  }
- return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints};
+ const workflows=Object.create(null);
+ if(has(value,"workflows")){
+   if(!object(value.workflows))throw new Error("Invalid workflow manifest");
+   for(const [view,routes] of Object.entries(value.workflows)){
+     if(!value.views.includes(view)||!object(routes))throw new Error("Unexpected workflow scope");
+     workflows[view]=Object.create(null);
+     for(const [key,path] of Object.entries(routes)){
+       if(!has(WORKFLOWS[view],key))throw new Error("Unknown workflow");
+       workflows[view][key]=sameOriginPath(path,base).pathname;
+     }
+   }
+ }
+ return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows};
 }
 export function cursor(value){
  if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=String(value);
@@ -81,4 +100,18 @@ export function parseSection(key,payload,scope,previousCursor="0"){
    if(items.length>0)next=candidate;
  }
  return {asOf:payload.asOf,items,currency:data.currency,next};
+}
+
+// Only visible fields are searchable. No unapproved response properties are exposed.
+export function filterRows(key,items,query,state,currency){
+ if(!has(SECTIONS,key)||!Array.isArray(items))throw new Error("Invalid rows");
+ const spec=SECTIONS[key],needle=String(query).trim().toLowerCase();
+ const stateField=spec.fields.find(([field])=>["status","reviewState","kind","type"].includes(field))?.[0];
+ return items.filter(item=>(!state||(stateField&&item[stateField]===state))&&(!needle||
+   spec.fields.some(([field,,type])=>display(item[field],type,item.currency??currency).toLowerCase().includes(needle))));
+}
+export function statesFor(key,items){
+ if(!has(SECTIONS,key)||!Array.isArray(items))throw new Error("Invalid rows");
+ const field=SECTIONS[key].fields.find(([name])=>["status","reviewState","kind","type"].includes(name))?.[0];
+ return field?[...new Set(items.map(x=>x[field]).filter(x=>typeof x==="string"&&x.length>0&&x.length<=256))].sort():[];
 }

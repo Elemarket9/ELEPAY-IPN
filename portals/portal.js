@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -10,7 +10,7 @@ function reset(){panels.clear();$("cards").replaceChildren();$("content").replac
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:{"Accept":"application/json"},signal});
+ const r=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:{"Accept":"application/json"},signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -22,7 +22,7 @@ function card(label,value){const d=el("div",undefined,"card");d.append(el("small
 function buildPanel(key){
  const spec=SECTIONS[key],p=el("article",undefined,"panel"),head=el("div",undefined,"panel-head"),body=el("div"),stamp=el("small","","muted");
  head.append(el("h2",spec.title),stamp);p.append(head,body);
- const state={p,body,stamp,busy:false};panels.set(key,state);$("content").append(p);return state;
+ const state={p,body,stamp,busy:false,history:[]};panels.set(key,state);$("content").append(p);return state;
 }
 function renderData(key,data,state){
  const spec=SECTIONS[key];state.body.replaceChildren();state.stamp.textContent="As of "+data.asOf;
@@ -31,18 +31,34 @@ function renderData(key,data,state){
   spec.fields.forEach(([field,label,type])=>grid.append(card(label,display(data.metrics[field],type,data.metrics.currency))));
   state.body.append(grid);return;
  }
- if(!data.items.length)state.body.append(el("p","No records returned.","muted"));
- else{
+ const toolbar=el("div",undefined,"table-tools"),search=el("input"),filter=el("select"),count=el("span","","muted"),results=el("div");
+ search.type="search";search.maxLength=256;search.placeholder="Search this page";search.setAttribute("aria-label","Search "+spec.title);
+ filter.setAttribute("aria-label","Filter "+spec.title);const all=el("option","All states");all.value="";filter.append(all);
+ for(const value of statesFor(key,data.items)){const option=el("option",value);option.value=value;filter.append(option);}
+ filter.hidden=filter.options.length===1;toolbar.append(search,filter,count);state.body.append(toolbar,results);
+ function draw(){
+  const items=filterRows(key,data.items,search.value,filter.value,data.currency);
+  count.textContent=items.length+" of "+data.items.length+" records on this page";
+  results.replaceChildren();
+  if(!items.length){results.append(el("p",data.items.length?"No matching records on this page.":"No records returned.","muted"));return;}
   const scroll=el("div",undefined,"table-scroll"),table=el("table"),thead=el("thead"),tr=el("tr"),tbody=el("tbody");
   spec.fields.forEach(([,label])=>{const th=el("th",label);th.scope="col";tr.append(th);});thead.append(tr);
-  for(const item of data.items){const row=el("tr");spec.fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));tbody.append(row);}
-  table.append(thead,tbody);scroll.append(table);state.body.append(scroll);
+  for(const item of items){const row=el("tr");spec.fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));tbody.append(row);}
+  table.append(thead,tbody);scroll.append(table);results.append(scroll);
  }
- if(data.next!==null){const next=el("button","Load next page","secondary");next.addEventListener("click",()=>loadSection(key,state,data.next,epoch,aborter.signal));state.body.append(next);}
+ search.addEventListener("input",draw);filter.addEventListener("change",draw);draw();
+ const paging=el("div",undefined,"table-tools");
+ if(state.history.length){const previous=el("button","Previous page","secondary");previous.addEventListener("click",()=>{
+   if(state.busy)return;const target=state.history.pop();loadSection(key,state,target,epoch,aborter.signal);
+ });paging.append(previous);}
+ if(data.next!==null){const next=el("button","Next page","secondary");next.addEventListener("click",()=>{
+   if(state.busy)return;state.history.push(state.cursor);loadSection(key,state,data.next,epoch,aborter.signal);
+ });paging.append(next);}
+ if(paging.childElementCount)state.body.append(paging);
 }
 async function loadSection(key,state,cursor,token,signal){
  if(state.busy||token!==epoch)return;
- state.busy=true;state.stamp.textContent="";state.body.replaceChildren(el("p","Loading…","muted"));
+ state.busy=true;state.cursor=cursor;state.stamp.textContent="";state.body.replaceChildren(el("p","Loading…","muted"));
  try{
   const path=session.endpoints[view]?.[key];
   if(!path){state.body.replaceChildren(el("p","Not available through this session's authorized interface.","muted"));return;}
@@ -60,6 +76,13 @@ async function openView(key){
  const spec=VIEWS[key];$("heading").textContent=spec.title;$("description").textContent=spec.description;$("refresh").hidden=false;
  for(const b of $("navigation").children)b.setAttribute("aria-current",String(b.dataset.view===key));
  notice("Loading authorized data…");
+ const links=session.workflows[key];
+ if(links&&Object.keys(links).length){
+  const p=el("article",undefined,"panel");p.append(el("h2","Authorized institutional workflows"),el("p","Continue in the existing institution-controlled workflow. Opening a link does not approve or execute a financial action.","muted"));
+  const group=el("div",undefined,"table-tools");
+  for(const [id,path] of Object.entries(links)){const a=el("a",WORKFLOWS[key][id],"secondary workflow");a.href=sameOriginPath(path,location.href).href;group.append(a);}
+  p.append(group);$("content").append(p);
+ }
  const work=spec.sections.map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}

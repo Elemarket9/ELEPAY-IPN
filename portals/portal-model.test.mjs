@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {sameOriginPath,parseSession,parseSection,cursor,display} from "./portal-model.mjs";
+import {sameOriginPath,parseSession,parseSection,cursor,display,filterRows,statesFor} from "./portal-model.mjs";
 const base="https://portal.example.test/workspace/";
 function fixture(){return {schema:"ipn-portal-session-v1",identity:{displayName:"Test only",scope:"TEST-A"},environment:"test",views:["participant"],endpoints:{participant:{liquidity:"/read/liquidity",events:"/read/events"}}};}
 test("endpoints must remain same-origin and canonical",()=>{
@@ -27,4 +27,17 @@ test("large cursors and financial amounts stay exact",()=>{
  assert.equal(display(0,"money","GHS"),"Unavailable");
  assert.equal(display(null,"money","GHS"),"Unavailable");
  assert.equal(display("0.0000","money","GHS"),"GHS 0.0000");
+});
+test("workflow destinations must be granted, known and same-origin",()=>{
+ const f=fixture();f.workflows={participant:{review:"/bank/review"}};
+ assert.equal(parseSession(f,base).workflows.participant.review,"/bank/review");
+ f.workflows.participant.review="//elsewhere.test";assert.throws(()=>parseSession(f,base));
+ f.workflows={operator:{governance:"/admin"}};assert.throws(()=>parseSession(f,base));
+});
+test("filter uses visible fields and states only, without mutating records",()=>{
+ const rows=[{transferId:"ABC",reviewState:"PENDING",secret:"hidden"},{transferId:"DEF",reviewState:"DENY"}];
+ assert.deepEqual(statesFor("risk",rows),["DENY","PENDING"]);
+ assert.deepEqual(filterRows("risk",rows,"abc","PENDING"),[rows[0]]);
+ assert.deepEqual(filterRows("risk",rows,"hidden",""),[]);
+ assert.equal(rows.length,2);
 });

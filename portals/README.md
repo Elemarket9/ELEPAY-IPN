@@ -13,3 +13,6 @@ The existing signed native IPN participant operations supply corresponding data 
 
 ## Verification
 Run node --test portals/portal-model.test.mjs from repository root. Test-only fixtures are isolated in the test file; they are not imported by the UI. No package installation is required. Run a browser against an authorized interface for end-to-end verification; static hosting alone shows a disconnected state.
+
+## Operations workspace
+Search and state filters apply only to the currently authorized page, never imply a complete database search. Previous/next requests use the returned cursor and refetch instead of retaining financial pages in storage. Requests have a bounded 15-second UI timeout and errors clear displayed results. Optional session field workflows maps granted view IDs to known workflow IDs and same-origin entry paths (see WORKFLOWS in portal-model.mjs). These are navigation links only, supplied by the authorized host; the host must authenticate and authorize every destination, perform step-up approval where applicable, and never execute a state change via GET. No endpoint, approval button, signer, or workflow status is fabricated. Missing workflow routes are not shown. No workflows are provisioned by this commit.
