@@ -100,7 +100,7 @@ public final class NetworkStressTest {
         com.elepay.ipn.kernel.AuditLog.to(audit);
         var clearingPool = Database.pooled("IPN_DB", "stress-clearing", 64);
         for (var b : banks) Thread.ofPlatform().daemon().name("stress-clearing-" + b.id()).start(() -> {
-            try { NativeClearingService.runWorker(b.id(), clearingPool, lanes); }
+            try { NativeClearingService.runDevelopmentWorker(b.id(), clearingPool, lanes); }
             catch (Exception e) { System.err.println("clearing worker " + b.id() + " stopped: " + e); }
         });
         Thread.sleep(3000);   // let workers and authorities open their listeners
