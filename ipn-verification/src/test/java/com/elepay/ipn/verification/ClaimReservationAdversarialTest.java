@@ -98,10 +98,10 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertTrue(store.reconcile());
         assertEquals(0,new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog().expiredUnreleased());
         verifyRedemption(redeem,authorityDb,anchor,pq,ec,signer,money);
-        assertEquals(0,reserved(BANK).signum());
+        assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));
         assertEquals(0,total(BANK).compareTo(new BigDecimal("960")));
         assertEquals(0,total("HOLD-RECEIVER").compareTo(new BigDecimal("1040")));
-        assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("145")));
+        assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("150")));
         assertTrue(store.reconcile());
     }
     private void verifyRedemption(ClaimIntent claim,PGSimpleDataSource authorityDb,TrustAnchor anchor,KeyPair schemePq,KeyPair schemeEc,TestMandates.Signer sponsor,ClaimReservations money)throws Exception{
@@ -172,6 +172,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(ClaimReservations.State.CONVERTED,money.expire(claim.id()));
         verifyCredit(claim,a,bank,authorityDb,anchor);
         verifyLocal(authorityDb,anchor,sponsor,iv,from,until,money);
+        verifyNoncredit(authorityDb,anchor,schemePq,schemeEc,sponsor,iv,from,until,money);
         exec(owner,"UPDATE claim_payout_keys SET disabled_at=clock_timestamp() WHERE receiver='"+bank.participant()+"'");
         assertThrows(GeneralSecurityException.class,()->authority.authorize(req));
     }
@@ -243,6 +244,70 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog().unknownLocalCredit());
         verifyDiscovery(local,authorityDb,anchor,sponsor,iv,false);
         assertTrue(store.reconcile());
+    }
+    private void verifyNoncredit(PGSimpleDataSource db,TrustAnchor anchor,KeyPair schemePq,KeyPair schemeEc,
+            TestMandates.Signer sponsor,TestMandates.Signer iv,Instant from,Instant until,ClaimReservations money)throws Exception{
+        var claim=intent("5",Instant.now().plusSeconds(600));
+        var intake=new ClaimIntake(login("test_hold_intake","disposable-hold-intake-password"),domain);
+        intake.submit(claim);new ClaimFundingAuthority(db,domain,anchor).authorize(request(claim,sponsor));
+        assertEquals(ClaimReservations.State.RESERVED,money.reserve(claim.id()));
+        var a=RedemptionEvidence.Attempt.forClaim(UUID.randomUUID(),claim,BANK,
+            ClaimAccount.digest(domain,BANK,"LOCAL:"+ClaimAccount.newToken()),domain);
+        var authority=new ClaimRedemptionAuthority(db,domain,anchor);
+        authority.authorize(new ClaimRedemptionAuthority.Request(a,iv.participant(),iv.keyId(),sponsor.keyId(),
+            ownershipProof(a,iv,RedemptionEvidence.Role.IDENTITY_PROVIDER,from,until),
+            ownershipProof(a,sponsor,RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,from,until)));
+        money.beginLocal(a.id());
+        var before=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog();
+        var gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
+        var checker=new TestMandates.Signer(BANK,"noncredit-checker",sponsor.cert(),KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),gen.generateKeyPair());
+        var att=KeyAttestation.issue(BANK,checker.keyId(),checker.pq().getPublic(),checker.ec().getPublic(),from,until,
+            anchor.keyId(),schemePq.getPrivate(),schemeEc.getPrivate());
+        try(var c=owner.getConnection()){
+            try(var p=c.prepareStatement("INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until) VALUES(?,?,?,?,?,?)")){
+                p.setString(1,BANK);p.setString(2,checker.keyId());p.setBytes(3,checker.pq().getPublic().getEncoded());p.setBytes(4,checker.ec().getPublic().getEncoded());
+                p.setObject(5,from.atOffset(ZoneOffset.UTC));p.setObject(6,until.atOffset(ZoneOffset.UTC));p.executeUpdate();
+            }
+            try(var p=c.prepareStatement("INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES(?,?,?)")){
+                p.setString(1,BANK);p.setString(2,checker.keyId());p.setString(3,att.encode());p.executeUpdate();
+            }
+        }
+        Instant at=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var e=new LocalNoncreditEvidence(claim.id(),a.id(),BANK,sponsor.keyId(),checker.keyId(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),
+            claim.digest(domain),a.accountDigest(),claim.amount(),at,at);
+        var cm=e.message(LocalNoncreditEvidence.Role.POSTING_CONTROL,domain);
+        var rm=e.message(LocalNoncreditEvidence.Role.INDEPENDENT_RECONCILIATION,domain);
+        var cp=TestMandates.sign(sponsor,cm.operation(),cm.requestId(),cm.timestamp(),cm.body());
+        var rp=TestMandates.sign(checker,rm.operation(),rm.requestId(),rm.timestamp(),rm.body());
+        var nc=new LocalNoncreditAuthority(db,domain,anchor);
+        assertThrows(GeneralSecurityException.class,()->nc.confirm(e,cp.pq(),cp.ec(),rp.pq(),rp.ec()));
+        try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO claim_local_noncredit_keys(receiver,key_id,purpose) VALUES(?,?,'POSTING_CONTROL'),(?,?,'INDEPENDENT_RECONCILIATION')")){
+            p.setString(1,BANK);p.setString(2,sponsor.keyId());p.setString(3,BANK);p.setString(4,checker.keyId());p.executeUpdate();
+        }
+        assertThrows(GeneralSecurityException.class,()->nc.confirm(e,cp.pq(),cp.ec(),cp.pq(),cp.ec()));
+        var altered=new LocalNoncreditEvidence(e.claim(),e.attempt(),e.receiver(),e.controlKey(),e.reconcileKey(),e.closure(),e.controlReference(),e.reconcileReference(),
+            e.intentDigest(),"f".repeat(64),e.amount(),e.closedAt(),e.signedAt());
+        assertThrows(GeneralSecurityException.class,()->nc.confirm(altered,cp.pq(),cp.ec(),rp.pq(),rp.ec()));
+        try(var workers=Executors.newFixedThreadPool(2)){
+            var first=workers.submit(()->nc.confirm(e,cp.pq(),cp.ec(),rp.pq(),rp.ec()));
+            var second=workers.submit(()->nc.confirm(e,cp.pq(),cp.ec(),rp.pq(),rp.ec()));
+            assertEquals(e.closure(),first.get());assertEquals(first.get(),second.get());
+        }
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_local_noncredit WHERE claim_id='"+claim.id()+"'").intValueExact());
+        // A definitive closure leaves the unknown-outcome count and is reported as money still held after non-credit.
+        var after=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog();
+        assertEquals(before.unknownLocalCredit()-1,after.unknownLocalCredit());
+        assertEquals(before.noncreditHeld()+1,after.noncreditHeld());
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM claim_webhook_events WHERE claim_id='"+claim.id()+"' AND kind='LOCAL_NONCREDIT_ATTESTED'").intValueExact());
+        verifyLocalDispatch(sponsor,a,"INQUIRY_ONLY","LOCAL_NONCREDIT_ATTESTED");
+        Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var credit=new LocalClaimCredit(claim.id(),a.id(),BANK,sponsor.keyId(),UUID.randomUUID(),UUID.randomUUID(),claim.digest(domain),a.accountDigest(),claim.amount(),now,now);
+        var m=credit.message(domain);var proof=TestMandates.sign(sponsor,m.operation(),m.requestId(),m.timestamp(),m.body());
+        assertThrows(GeneralSecurityException.class,()->new LocalClaimCreditAuthority(db,domain,anchor).confirm(credit,proof.pq(),proof.ec()));
+        assertEquals(ClaimReservations.State.LOCAL_PENDING,money.expire(claim.id()));
+        assertEquals("P3501",assertThrows(SQLException.class,()->money.finishLocal(claim.id())).getSQLState());
+        refused(runtime,"42501","SELECT * FROM id_claim_local_noncredit");
+        assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));assertTrue(store.reconcile());
     }
     private void verifyLocalDispatch(TestMandates.Signer sponsor,RedemptionEvidence.Attempt a,String action,String state)throws Exception{
         byte[] body=a.id().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII);
