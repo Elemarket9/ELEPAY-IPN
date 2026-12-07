@@ -74,7 +74,7 @@ BEGIN
  parts:=string_to_array(line,'|');
  IF cardinality(parts)<>6 THEN RAISE EXCEPTION 'funding instruction must have 6 fields' USING ERRCODE='22023'; END IF;
  f:=string_to_array(convert_from(decode(parts[1],'base64'),'UTF8'),E'\n');
- IF cardinality(f)<>7 OR f[1] IS DISTINCT FROM CASE WHEN public.ipn_network_id() IS NULL THEN 'ELEPAY-IPN-FUNDING-V1' ELSE 'ELEPAY-IPN-FUNDING-PRODUCTION-V2:'||public.ipn_network_id() END OR f[4] NOT IN ('FUND','DEFUND') OR f[5]!~'^[0-9]{1,16}(\.[0-9]{1,4})?$'
+ IF cardinality(f)<>7 OR f[1] IS DISTINCT FROM (CASE WHEN public.ipn_network_id() IS NULL THEN 'ELEPAY-IPN-FUNDING-V1' ELSE 'ELEPAY-IPN-FUNDING-PRODUCTION-V2:'||public.ipn_network_id() END) OR f[4] NOT IN ('FUND','DEFUND') OR f[5]!~'^[0-9]{1,16}(\.[0-9]{1,4})?$'
  THEN RAISE EXCEPTION 'not a funding instruction' USING ERRCODE='22023'; END IF;
  iid:=f[2]::uuid; who:=f[3]; dir:=f[4]; amt:=f[5]::numeric;
  IF amt<=0 OR NOT EXISTS(SELECT 1 FROM public.participants WHERE id=who) THEN RAISE EXCEPTION 'invalid funding target' USING ERRCODE='22023'; END IF;
