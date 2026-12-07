@@ -58,9 +58,11 @@ public enum RuntimeMode {
             if (key.endsWith("_URL") && value.startsWith("jdbc:postgresql:") && !value.matches(".*[?&]sslmode=verify-full(&.*)?$"))
                 problems.add(key + " must use sslmode=verify-full in production, including on loopback");
         }
-        String backend = env.get("IPN_RESPONSE_BACKEND");
-        if (backend != null && !"pkcs11".equals(backend))
-            problems.add("IPN_RESPONSE_BACKEND=" + backend + " is a development backend; production signs with pkcs11");
+        for (String name : List.of("IPN_RESPONSE_BACKEND", "IPN_FINALITY_BACKEND")) {
+            String backend = env.get(name);
+            if (backend != null && !"pkcs11".equals(backend))
+                problems.add(name + " must be pkcs11 in production");
+        }
         return problems;
     }
 

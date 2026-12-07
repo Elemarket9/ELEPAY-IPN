@@ -82,6 +82,8 @@ public final class ConfigurationChecks {
         var ready=Map.of("IPN_ENV","production","IPN_RESPONSE_BACKEND","pkcs11",
             "IPN_GATEWAY_DB_URL","jdbc:postgresql://db.internal/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem");
         RuntimeMode.requireProductionReady(ready);
+        check(RuntimeMode.productionProblems(Map.of("IPN_FINALITY_BACKEND","development-file")).size()==1,"finality software backend rejected");
+        check(RuntimeMode.productionProblems(Map.of("IPN_FINALITY_BACKEND","pkcs11")).isEmpty(),"finality token backend accepted");
         try{RuntimeMode.requireProductionReady(Map.of("IPN_ENV","development"));throw new AssertionError("development env passed the production preflight");}
         catch(IllegalStateException expected){/* refused */}
         try{com.elepay.ipn.gateway.ProductionGatewayService.bindAddress(Map.of("IPN_GATEWAY_BIND","127.0.0.1:8443"));throw new AssertionError("loopback production bind");}

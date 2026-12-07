@@ -17,6 +17,9 @@ public final class NativeClearingService {
     private NativeClearingService(){}
     public static void main(String[] args)throws Exception{
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        run(args);
+    }
+    static void run(String[] args)throws Exception{
         if(args.length!=1)throw new IllegalArgumentException("Usage: NativeClearingService PARTICIPANT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         var db=Database.pooled("IPN_DB","clearing",Settings.getInt(Settings.Key.POOL_CLEARING));RuntimeIsolation.check(db);

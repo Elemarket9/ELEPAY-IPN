@@ -20,7 +20,7 @@ public final class NativeDispatch {
     }
     /** One bounded claim. A crash or transient failure leaves a lease that expires in PostgreSQL. */
     public boolean runOnce(String actor)throws SQLException,IOException,ParserConfigurationException{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        com.elepay.ipn.kernel.Settings.requireOperationalMode();
         ParticipantProtocol.validateActor(actor);
         UUID request;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT claim_native_dispatch(?)")){

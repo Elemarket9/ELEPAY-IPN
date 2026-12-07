@@ -84,6 +84,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
     }
     private void handle(HttpsExchange x)throws IOException{
         long started=System.nanoTime();
+        UUID auditRequest=null; String auditOperation=null;
         try(x){
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null){
                 reply(x,405,"{\"error\":\"invalid_method\"}");return;
@@ -110,7 +111,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
                     reply(x,413,"{\"error\":\"invalid_size\"}");return;
                 }
                 ParticipantProtocol.validateBody(op,body);
-                x.setAttribute("ipn.request",id);x.setAttribute("ipn.operation",op);
+                auditRequest=id;auditOperation=op;
                 var message=new HybridVerifier.Message(actor,key,op,id,signed,body);
                 if(!auth.authenticate(actor,peer,message,pq,ec)){denied(x);return;}
                 var result=api.respond(message);
@@ -125,9 +126,9 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 else{failed();reply(x,503,"{\"error\":\"temporarily_unavailable\"}");}
              }catch(java.security.GeneralSecurityException e){reply(x,503,"{\"error\":\"signature_unavailable\"}");}
         }finally{
-            Object status=x.getAttribute("ipn.status");
-            com.elepay.ipn.kernel.AuditLog.event("gateway.request",actor,(UUID)x.getAttribute("ipn.request"),null,
-                status==null?"no_response":status.toString(),started,(String)x.getAttribute("ipn.operation"));
+            int status=x.getResponseCode();
+            com.elepay.ipn.kernel.AuditLog.event("gateway.request",actor,auditRequest,null,
+                status<0?"no_response":Integer.toString(status),started,auditOperation);
         }
     }
     private synchronized boolean allow(){
@@ -163,7 +164,6 @@ public final class NativeParticipantGateway implements AutoCloseable {
         x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
         x.getResponseHeaders().set("Cache-Control","no-store");
         x.getResponseHeaders().set("X-Content-Type-Options","nosniff");
-        x.setAttribute("ipn.status",status);
         x.sendResponseHeaders(status,bytes.length);x.getResponseBody().write(bytes);
     }
     @Override public void close(){server.stop(0);workers.shutdownNow();}

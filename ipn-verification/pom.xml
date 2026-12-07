@@ -31,6 +31,14 @@
         <configuration><skip>true</skip></configuration>
       </plugin>
       <plugin>
+        <groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId><version>3.5.0</version>
+        <executions><execution><id>postgres-verification</id><phase>verify</phase><goals><goal>exec</goal></goals>
+          <configuration><executable>bash</executable><workingDirectory>${project.basedir}/..</workingDirectory>
+            <arguments><argument>scripts/run-postgres.sh</argument></arguments>
+          </configuration>
+        </execution></executions>
+      </plugin>
+      <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-dependency-plugin</artifactId>
         <executions><execution><id>junit</id><phase>package</phase><goals><goal>copy-dependencies</goal></goals>
