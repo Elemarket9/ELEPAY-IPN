@@ -17,7 +17,9 @@ import javax.sql.DataSource;
 public final class NativeParticipantApi {
     private static final Set<String> NATIVE=ParticipantProtocol.NATIVE;
     private final DataSource source;
-    public record Reply(int status,String json){}
+    public record Reply(int status,String json,UUID uetr){
+        public Reply(int status,String json){this(status,json,null);}
+    }
     private static final String NO_LOOKUPS="{\"lookups\":[]}";
     private final com.elepay.ipn.kernel.DatabaseWakeups wakeups;
     private final java.util.concurrent.Semaphore waiters;
@@ -114,7 +116,7 @@ public final class NativeParticipantApi {
                 if(status==null&&error==null)return new Reply(202,"{\"processing\":\"QUEUED\"}");
                 UUID transfer=r.getObject("uetr",UUID.class);
                 return new Reply(200,"{\"processing\":\"COMPLETE\",\"transferId\":"+quote(transfer==null?null:transfer.toString())
-                    +",\"status\":"+quote(status)+",\"error\":"+quote(error)+"}");
+                    +",\"status\":"+quote(status)+",\"error\":"+quote(error)+"}",transfer);
             }
         }
     }

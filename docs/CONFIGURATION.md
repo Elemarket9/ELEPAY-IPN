@@ -6,7 +6,7 @@ Operational values are configuration, not code. They fall into three groups, eac
 2. **Database operating parameters**: values used inside database functions, stored in the `ipn_settings` table (V038). Change one without a migration; every change is recorded in `ipn_settings_history`.
 3. **Protocol limits**: fixed parts of the participant wire contract in `com.elepay.ipn.kernel.ProtocolLimits`. These are deliberately not configurable, because banks build against them.
 
-**Runtime mode.** `IPN_ENV` must be exactly `development` or `production`; anything else (including unset) refuses to start. Every role declares its mode through `Settings.requireMode(RuntimeMode...)`, the only code that reads `IPN_ENV`. All roles are development-only except `gateway-production`, which runs only in production and refuses to start if the environment contains a development-only component: a software key file (`IPN_*_PKCS8`), a response signer other than `pkcs11`, or a database URL without `sslmode=verify-full` (loopback included). It binds `IPN_GATEWAY_BIND` (a literal non-loopback, non-wildcard address and port, e.g. `10.20.0.7:8443`).
+**Runtime mode.** `IPN_ENV` must be exactly `development` or `production`; anything else (including unset) refuses to start. Every role declares its mode through `Settings.requireMode(RuntimeMode...)`, the only code that reads `IPN_ENV`. `clearing-production` and `gateway-production` run only in production; `authority` and `finality` accept either explicit mode. Other roles retain their existing development guards. Production refuses to start if the environment contains a development-only component: a software key file (`IPN_*_PKCS8`), a response signer other than `pkcs11`, or a database URL without `sslmode=verify-full` (loopback included). The production gateway binds `IPN_GATEWAY_BIND` (a literal non-loopback, non-wildcard address and port, e.g. `10.20.0.7:8443`).
 
 `ConfigurationChecks` (in CI) fails if this page drifts from the code, if bad values are accepted, or if a hard-coded timeout, pool size or sleep appears in main sources. When you add a tunable value, add it to `Settings` (or `ipn_settings`), then regenerate the table below from `Settings.markdown()`.
 
@@ -126,3 +126,5 @@ The database refuses values outside the bounds, and refuses changes to a setting
 | `MAX_ATTESTATION_CHARS` | 16,384 | Largest scheme-authority key attestation (also a database check) |
 
 Changing one is a protocol change: a new profile version, notice to banks and recertification.
+
+Production finality additionally requires `IPN_FINALITY_BACKEND=pkcs11`, registered token keys and a successful key-possession check. Production role entry points do not establish hardware certification, real deployment readiness or production evidence-domain separation. The configured health port also exposes `GET /metrics` (process-local request counts and latency buckets, not ledger totals); bind on a private interface only.

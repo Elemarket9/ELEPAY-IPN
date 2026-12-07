@@ -37,6 +37,7 @@ public final class IsoClearingProcessor {
     public Result process(String actor,UUID requestId)throws SQLException,IOException,ParserConfigurationException{
         com.elepay.ipn.kernel.Settings.requireOperationalMode();
         if(actor==null||!MEMBER.matcher(actor).matches()||requestId==null)throw new ClearingException("invalid_request");
+        long started=System.nanoTime();
         try(Connection c=source.getConnection()){
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             c.setAutoCommit(false);
@@ -44,12 +45,12 @@ public final class IsoClearingProcessor {
                 Settings.applyTransactionTimeouts(c);
                 lock(c,"request:"+actor+":"+requestId);
                 Result existing=one(c,"SELECT uetr,status,error_code FROM iso_processing_results WHERE participant=? AND request_id=?",ClearingSql::result,actor,requestId);
-                if(existing!=null){c.commit();return existing;}
+                if(existing!=null){c.commit();audit(actor,requestId,existing,started,"replay");return existing;}
                 VerifiedInbox.Entry accepted=VerifiedInbox.read(c,actor,requestId);
                 if(!accepted.valid()){
                     SecurityEvents.record(c,actor,requestId,accepted.securitySignal());
                     Result refused=new Result(null,null,"admission_credential_invalid");
-                    insertResult(c,actor,requestId,refused);c.commit();return refused;
+                    insertResult(c,actor,requestId,refused);c.commit();audit(actor,requestId,refused,started,"unverified");return refused;
                 }
                 Inbox inbox=new Inbox(accepted.message().operation(),accepted.message().body(),
                     OffsetDateTime.ofInstant(accepted.message().timestamp(),java.time.ZoneOffset.UTC));
@@ -58,16 +59,21 @@ public final class IsoClearingProcessor {
                 try{message=envelope.verify(inbox.operation(),actor,inbox.signedAt().toInstant(),inbox.body());}
                 catch(ClearingException e){ /* malformed requests never reach the ledger */
                     SecurityEvents.record(c,actor,requestId,"MESSAGE_REJECTED");
-                    answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();return answer;
+                    answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();audit(actor,requestId,answer,started,inbox.operation());return answer;
                 }
                 answer=handle(c,actor,requestId,inbox.operation(),message,inbox.body());
                 if("iso_message_id_conflict".equals(answer.error()))SecurityEvents.record(c,actor,requestId,"IDENTITY_CONFLICT");
                 insertResult(c,actor,requestId,answer);
-                c.commit();return answer;
+                c.commit();audit(actor,requestId,answer,started,inbox.operation());return answer;
             }catch(SQLException|IOException|ParserConfigurationException|RuntimeException|Error e){
                 try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;
             }
         }
+    }
+
+    private static void audit(String actor,UUID request,Result result,long started,String operation){
+        com.elepay.ipn.kernel.AuditLog.event("clearing.message",actor,request,result.uetr(),
+            result.error()!=null?result.error():result.status()!=null?result.status():"COMPLETE",started,operation);
     }
 
     /** Receipt-bound processing inside the caller's transaction. Shared by the native ISO 20022 inbox processing path. */

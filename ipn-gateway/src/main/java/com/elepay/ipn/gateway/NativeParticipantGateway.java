@@ -84,7 +84,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
     }
     private void handle(HttpsExchange x)throws IOException{
         long started=System.nanoTime();
-        UUID auditRequest=null; String auditOperation=null;
+        UUID auditRequest=null,auditUetr=null; String auditOperation=null;
         try(x){
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null){
                 reply(x,405,"{\"error\":\"invalid_method\"}");return;
@@ -115,6 +115,9 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 var message=new HybridVerifier.Message(actor,key,op,id,signed,body);
                 if(!auth.authenticate(actor,peer,message,pq,ec)){denied(x);return;}
                 var result=api.respond(message);
+                auditUetr=result.uetr();
+                if(auditUetr==null&&java.util.Set.of("ipn.delivery","ipn.finality","ipn.settlement.proof").contains(op))
+                    auditUetr=UUID.fromString(new String(body,StandardCharsets.US_ASCII));
                 succeeded();
                 signedReply(x,message,result);
             }catch(java.security.cert.CertificateException|javax.net.ssl.SSLPeerUnverifiedException e){denied(x);}
@@ -127,7 +130,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
              }catch(java.security.GeneralSecurityException e){reply(x,503,"{\"error\":\"signature_unavailable\"}");}
         }finally{
             int status=x.getResponseCode();
-            com.elepay.ipn.kernel.AuditLog.event("gateway.request",actor,auditRequest,null,
+            com.elepay.ipn.kernel.AuditLog.event("gateway.request",actor,auditRequest,auditUetr,
                 status<0?"no_response":Integer.toString(status),started,auditOperation);
         }
     }

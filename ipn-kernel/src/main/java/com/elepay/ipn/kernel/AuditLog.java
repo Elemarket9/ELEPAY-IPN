@@ -34,13 +34,15 @@ public final class AuditLog {
      * @param detail  optional short code (e.g. the operation name), or null
      */
     public static void event(String event, String actor, UUID request, UUID uetr, String outcome, long startNanos, String detail) {
-        double ms = (System.nanoTime() - startNanos) / 1_000_000.0;
+        long elapsed = Math.max(0,System.nanoTime() - startNanos);
+        OperationalMetrics.record(event,outcome,detail,elapsed);
+        double ms = elapsed / 1_000_000.0;
         var b = new StringBuilder(192).append("{\"ts\":\"").append(Instant.now()).append('"');
         field(b, "event", event); field(b, "actor", actor);
         if (request != null) field(b, "request", request.toString());
         if (uetr != null) field(b, "uetr", uetr.toString());
         field(b, "outcome", outcome == null ? "unknown" : outcome);
-        if (detail != null) field(b, "detail", detail);
+        if (detail != null) field(b, "operation", detail);
         b.append(",\"latency_ms\":").append(String.format(Locale.ROOT, "%.2f", ms)).append('}');
         var stream = out;
         synchronized (stream) { stream.println(b); }
