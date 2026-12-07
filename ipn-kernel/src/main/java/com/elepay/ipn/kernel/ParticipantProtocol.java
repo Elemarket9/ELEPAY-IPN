@@ -37,7 +37,7 @@ public final class ParticipantProtocol {
             case "ipn.status","ipn.delivery","ipn.finality","ipn.customer.review.status","ipn.settlement.proof" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
-            case "ipn.events","ipn.customer.alerts" -> {
+            case "ipn.events","ipn.customer.alerts","ipn.liquidity.alerts" -> {
                 if(!value.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(value)<0)
                     throw new IllegalArgumentException("cursor");
             }

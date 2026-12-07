@@ -209,3 +209,8 @@ Throughput work that must not weaken any money invariant.
 - **Plan reuse, not answer caching.** The queue-claim functions and `native_locked_dispatch` moved from `LANGUAGE sql SECURITY DEFINER` (planned again on every call; 583 us per idle claim) to PL/pgSQL (plan reused within a session; 36 us). The queries are byte-for-byte the previous ones; ConfigurationChecks compares them. Every call still reads live tables and the live role catalog, so a revoked login, removed role or disabled bank is refused on its next call. No security decision is cached.
 - **Fallback poll.** `IPN_CLEARING_POLL_MS` now defaults to 2,000 ms: wake-ups (V062, V063) start real work at once, and at 250 ms 100 idle banks issued about 2,000 queue checks per second. The overdue sweep runs on its own `IPN_CLEARING_SWEEP_MS` (250 ms), so receiver deadlines are enforced as before. A lost wake-up delays a message by at most the fallback interval and changes nothing else.
 
+
+## V066 low-liquidity alerts
+- **No money path.** `liquidity_alert_check` reads balances and writes only the alert tables; it is not on the reserve or settle path and takes no position lock.
+- **Isolation.** A bank reads only its own alerts through `gateway_liquidity_alerts`, which asserts the bound gateway actor. The runtime and gateway roles cannot write alert tables; alerts are append-only, even for the owner.
+- **Wire contract.** `ipn.liquidity.alerts` is added to the database allowlist and the production wire contract (read-only, cursor body).

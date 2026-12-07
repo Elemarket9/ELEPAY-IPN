@@ -54,6 +54,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_CLEARING_METRICS_WINDOW_SECONDS` | 300 | 10–3600 | Recent durable receipt telemetry window, in seconds. |
 | `IPN_CLEARING_POLL_MS` | 2000 | 10–60000 | Fallback only: longest a clearing worker waits when no wake-up arrives. Payments, reviews, status inquiries and name enquiries wake it at once (V042, V062, V063), so a short poll mostly costs idle queries: about 2,000/s with 100 banks at 250 ms. |
 | `IPN_CLEARING_SWEEP_MS` | 250 | 50–60000 | How often each clearing worker moves payments past their receiver deadline to PENDING_INQUIRY. Independent of the fallback poll. |
+| `IPN_LIQUIDITY_ALERT_CHECK_MS` | 1000 | 100–60000 | How often each clearing worker checks its own bank's available balance against its low-liquidity floor and records a LOW or RECOVERED alert for the bank (V066). The floor itself is the database setting liquidity_alert_utilisation_percent. |
 | `IPN_CLEARING_PAYMENT_BATCH` | 32 | 1–1000 | Payment messages a clearing worker processes per pass. |
 | `IPN_CLEARING_REVIEW_BATCH` | 16 | 1–1000 | Customer review messages a clearing worker processes per pass. |
 | `IPN_CLEARING_COP_BATCH` | 16 | 1–1000 | Confirmation-of-payee messages a clearing worker processes per pass. |
@@ -109,6 +110,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `journal_shards` | 16 | 1–64 | Hash-chained journal shards new settlements are spread over by transfer ID; each has its own head (V048). Lowering it only stops new entries on the higher shards. |
 | `dispatch_max_attempts` | 20 | 1–1000 | Times the clearing worker takes a message before giving it a final `processing_failed` result (V046). |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
+| `liquidity_alert_utilisation_percent` | 75 | 1–99 | Warn a bank when this share of its funded opening balance is in use (reserved or paid out). With 75, a bank funded with 1,000 GHS is warned below 250 GHS available. The owner-set absolute minimum in native_liquidity_threshold applies too; the higher floor wins. |
 
 To change one, as the database owner:
 
