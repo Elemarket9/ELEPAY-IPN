@@ -24,26 +24,36 @@ public final class NativeParticipantService {
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
-        var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS));GatewayIsolation.check(db,actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS)+1);
-        health(db,actor,Settings.getInt(Settings.Key.GATEWAY_WORKERS)+1);
+        runGateway(actor,new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(),port));
+    }
+
+    /** Both entry points use the same bounded resources and initialization order. */
+    static void runGateway(String actor,java.net.InetSocketAddress bind)throws Exception{
         int workers=Settings.getInt(Settings.Key.GATEWAY_WORKERS),waiting=Settings.getInt(Settings.Key.GATEWAY_WAITERS);
         if(waiting>=workers)throw new IllegalStateException("IPN_GATEWAY_WAITERS must be below IPN_GATEWAY_WORKERS");
-        // One extra dedicated connection listens for this participant's pushes; size the login limit for it.
-        var wakeups=new com.elepay.ipn.kernel.DatabaseWakeups("gateway-"+actor,Database.dataSource("IPN_GATEWAY_DB"),c->{
-            try(var p=c.prepareStatement("SELECT gateway_notify_channel(?)")){p.setString(1,actor);
-                try(var r=p.executeQuery()){r.next();return r.getString(1);}}
-        });
-        var stop=new CountDownLatch(1);
-        Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
-        try(var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db,wakeups,waiting),signer(db,actor),port,Settings.getInt(Settings.Key.GATEWAY_WORKERS),Settings.getInt(Settings.Key.GATEWAY_QUEUE))){
-            System.out.println("Native isolated gateway "+actor+" listening on loopback port "+gate.port());
-            stop.await();
+        // The JDK HTTP implementation reads its properties when the first HTTP server is created.
+        // In particular the health server must not initialize it ahead of these settings.
+        NativeParticipantGateway.applyDeadlines();
+        try(var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,workers)){
+            GatewayIsolation.check(db,actor,workers+1);
+            var stop=new CountDownLatch(1);
+            Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
+            try(var wakeups=new com.elepay.ipn.kernel.DatabaseWakeups("gateway-"+actor,Database.dataSource("IPN_GATEWAY_DB"),c->{
+                    try(var p=c.prepareStatement("SELECT gateway_notify_channel(?)")){p.setString(1,actor);
+                        try(var r=p.executeQuery()){if(!r.next())throw new java.sql.SQLException("notification channel unavailable");return r.getString(1);}}
+                });
+                var gate=new NativeParticipantGateway(context(),actor,new ParticipantAuthenticator(db),
+                    new NativeParticipantApi(db,wakeups,waiting),signer(db,actor),bind,workers,Settings.getInt(Settings.Key.GATEWAY_QUEUE));
+                var health=health(db,actor,workers+1)){
+                System.out.println("Gateway "+actor+" listening on "+bind.getHostString()+":"+gate.port()+" (mutual TLS 1.3)");
+                stop.await();
+            }
         }
     }
-    /** GET /health (when IPN_HEALTH_PORT is set): database reachable, gateway login still isolated to this participant. */
-    static void health(javax.sql.DataSource db,String actor,int connections)throws java.io.IOException{
-        com.elepay.ipn.kernel.HealthServer.startIfConfigured("gateway",java.util.Map.of(
+
+    /** Starts health only after the gateway and its signing key are ready. */
+    static com.elepay.ipn.kernel.HealthServer health(javax.sql.DataSource db,String actor,int connections)throws java.io.IOException{
+        return com.elepay.ipn.kernel.HealthServer.startIfConfigured("gateway",java.util.Map.of(
             "database",com.elepay.ipn.kernel.HealthServer.database(db),
             "privileges",()->GatewayIsolation.check(db,actor,connections)));
     }

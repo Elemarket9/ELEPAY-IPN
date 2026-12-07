@@ -33,7 +33,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_POOL_FINALITY` | 2 | 1–8 | Connection pool size of the finality service. Must not exceed its login connection limit. |
 | `IPN_POOL_SECURITY_MONITOR` | 2 | 1–8 | Connection pool size of the security monitor. Must not exceed its login connection limit. |
 | `IPN_POOL_RISK` | 2 | 1–8 | Connection pool size of the financial risk worker. Must not exceed its login connection limit. |
-| `IPN_GATEWAY_WORKERS` | 4 | 1–32 | Worker threads per participant gateway; also its connection pool size. The bank's gateway login limit must be at least this. |
+| `IPN_GATEWAY_WORKERS` | 4 | 1–31 | Worker threads per participant gateway; also its connection pool size. Reserve one additional login connection for notifications. |
 | `IPN_GATEWAY_QUEUE` | 32 | 1–256 | Requests a participant gateway queues while all workers are busy; beyond this it refuses. |
 | `IPN_GATEWAY_REQUESTS_PER_SECOND` | 200 | 1–10000 | Requests per second a participant gateway accepts before answering 429. |
 | `IPN_GATEWAY_REQUEST_DEADLINE_SECONDS` | 10 | 1–120 | Seconds a bank may take to send one whole request (headers and body). Slower connections are closed, so slow senders cannot hold the gateway. |

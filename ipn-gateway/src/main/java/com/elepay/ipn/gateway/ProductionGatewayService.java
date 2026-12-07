@@ -1,7 +1,5 @@
 package com.elepay.ipn.gateway;
 
-import com.elepay.ipn.kernel.Database;
-import com.elepay.ipn.kernel.DatabaseWakeups;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.RuntimeMode;
 import com.elepay.ipn.kernel.Settings;
@@ -9,7 +7,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 
 /**
  * Production participant gateway: the same mutual-TLS 1.3 listener, request handling and isolation as the
@@ -31,22 +28,7 @@ public final class ProductionGatewayService {
         var bind=bindAddress(System.getenv());
         if(!"pkcs11".equals(NativeParticipantService.required("IPN_RESPONSE_BACKEND")))
             throw new IllegalStateException("production response signing requires IPN_RESPONSE_BACKEND=pkcs11");
-        int workers=Settings.getInt(Settings.Key.GATEWAY_WORKERS),waiting=Settings.getInt(Settings.Key.GATEWAY_WAITERS);
-        if(waiting>=workers)throw new IllegalStateException("IPN_GATEWAY_WAITERS must be below IPN_GATEWAY_WORKERS");
-        var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,workers);
-        GatewayIsolation.check(db,actor,workers+1);
-        NativeParticipantService.health(db,actor,workers+1);
-        var wakeups=new DatabaseWakeups("gateway-"+actor,Database.dataSource("IPN_GATEWAY_DB"),c->{
-            try(var p=c.prepareStatement("SELECT gateway_notify_channel(?)")){p.setString(1,actor);
-                try(var r=p.executeQuery()){r.next();return r.getString(1);}}
-        });
-        var stop=new CountDownLatch(1);
-        Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
-        try(wakeups;var gate=new NativeParticipantGateway(NativeParticipantService.context(),actor,new ParticipantAuthenticator(db),
-                new NativeParticipantApi(db,wakeups,waiting),NativeParticipantService.signer(db,actor),bind,workers,Settings.getInt(Settings.Key.GATEWAY_QUEUE))){
-            System.out.println("Production gateway "+actor+" listening on "+bind.getHostString()+":"+gate.port()+" (mutual TLS 1.3)");
-            stop.await();
-        }
+        NativeParticipantService.runGateway(actor,bind);
     }
 
     /**
