@@ -220,3 +220,8 @@ Throughput work that must not weaken any money invariant.
 - **No money path.** `liquidity_alert_check` reads balances and writes only the alert tables; it is not on the reserve or settle path and takes no position lock.
 - **Isolation.** A bank reads only its own alerts through `gateway_liquidity_alerts`, which asserts the bound gateway actor. The runtime and gateway roles cannot write alert tables; alerts are append-only, even for the owner.
 - **Wire contract.** `ipn.liquidity.alerts` is added to the database allowlist and the production wire contract (read-only, cursor body).
+
+## V068 scheme fees and statistics
+- **No money path.** Fees are an append-only billing record written by a trigger when a payment settles; positions, the journal and the funds authority are untouched, so the witness and reconciliation still explain every balance. Collection happens outside the switch.
+- **Governed tariff.** The fixed fee, rate and cap are `ipn_settings` rows with bounds and change history; all default to 0. The tariff in force is stored with each accrual.
+- **Access.** Only named operator roles read statements and statistics; the runtime and gateways cannot read or write accruals. Statistics carry no participant names or customer data.

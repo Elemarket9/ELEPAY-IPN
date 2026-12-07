@@ -31,3 +31,6 @@ PFMI Principle 13. Both steps are maker-checker actions on one participant; the 
 6. Maker: `propose-exit UUID PARTICIPANT REASON`; checker approves. Approval is refused (P1406) while any payment to or from it is in flight or any balance or hold remains. Exit suspends the participant permanently; it cannot be resumed, reactivated or funded.
 
 `lifecycle-status` lists defaulted and exited participants with their in-flight count and remaining balance. The record is one way (DEFAULTED to EXITED) and cannot be deleted, even by the owner. The rulebook must still define who may declare a default and how participants and Bank of Ghana are told.
+
+## Fee statements and disclosure statistics (V068)
+`fee-statement FROM-DATE TO-DATE` lists fees accrued per bank per Africa/Accra day for invoicing. `daily-statistics FROM-DATE TO-DATE` gives network volume, value, rejections and settlement times per day for publication. Both need a named maker, checker or emergency login and cover at most 366 days. The tariff is set by the owner in `ipn_settings` (`scheme_fee_fixed_ghs`, `scheme_fee_basis_points`, `scheme_fee_cap_ghs`) once the rulebook fixes it.

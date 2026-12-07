@@ -65,6 +65,25 @@ public final class Governance {
             return out;
         }
     }
+    /** Fees accrued per bank per day (V068), for invoicing outside the switch. Operator roles only. */
+    public static java.util.List<java.util.Map<String,Object>> feeStatement(Connection c,java.time.LocalDate from,java.time.LocalDate to)throws SQLException{
+        return rows(c,"SELECT * FROM scheme_fee_statement(?,?)",from,to);
+    }
+    /** Network volume, value and settlement time per day (V068), for public disclosure. Operator roles only. */
+    public static java.util.List<java.util.Map<String,Object>> dailyStatistics(Connection c,java.time.LocalDate from,java.time.LocalDate to)throws SQLException{
+        return rows(c,"SELECT * FROM scheme_daily_statistics(?,?)",from,to);
+    }
+    private static java.util.List<java.util.Map<String,Object>> rows(Connection c,String sql,java.time.LocalDate from,java.time.LocalDate to)throws SQLException{
+        try(var p=c.prepareStatement(sql)){
+            p.setObject(1,from);p.setObject(2,to);
+            try(var r=p.executeQuery()){
+                var out=new java.util.ArrayList<java.util.Map<String,Object>>();var meta=r.getMetaData();
+                while(r.next()){var row=new java.util.LinkedHashMap<String,Object>();
+                    for(int i=1;i<=meta.getColumnCount();i++)row.put(meta.getColumnLabel(i),r.getObject(i));out.add(row);}
+                return out;
+            }
+        }
+    }
     private static Proposal propose(Connection c,UUID id,String action,String target,String keyId,String handle,
                                      OffsetDateTime from,OffsetDateTime until,String reason)throws SQLException{
         try(var p=c.prepareStatement("SELECT gov_propose(?,?,?,?,?,?,? ,?)")){
