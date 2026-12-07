@@ -65,6 +65,8 @@ public final class NativeParticipantService {
                 ResponseSigningBackend.developmentFile(Path.of(required("IPN_RESPONSE_EC_PKCS8")),"EC"));
             case "pkcs11" -> ResponseSigningBackend.token(Path.of(required("IPN_PKCS11_CONFIG")),
                 SecretFiles.readChars(Path.of(required("IPN_PKCS11_PIN_FILE"))),required("IPN_RESPONSE_PQ_ALIAS"),required("IPN_RESPONSE_EC_ALIAS"));
+            case "provider" -> ResponseSigningBackend.provider(required("IPN_RESPONSE_PROVIDER"),required("IPN_RESPONSE_KEYSTORE_TYPE"),
+                SecretFiles.readChars(Path.of(required("IPN_RESPONSE_PIN_FILE"))),required("IPN_RESPONSE_PQ_ALIAS"),required("IPN_RESPONSE_EC_ALIAS"));
             default -> throw new IllegalArgumentException("unsupported response signing backend");
         };
         return new NativeResponseSigner(db,actor,required("IPN_RESPONSE_KEY_ID"),backend);

@@ -235,3 +235,10 @@ Throughput work that must not weaken any money invariant.
 - **Trust path.** The witness verifies each settlement-account statement against the pinned scheme authority (the settlement agent's attested keys), exactly as for funding, and compares it with its own sum of verified signed funding, never with IPN's totals. A shortfall raises `SETTLEMENT_ACCOUNT_MISMATCH`; an unverifiable statement raises `INVALID_STATEMENT`. Both alert only; neither pauses anyone.
 - **Storage.** Statements are append-only and recorded by the owner (`ipn_record_settlement_statement`), like funding; the runtime and gateways cannot read or write them.
 - **Indirect register.** Owner-only and identifiers only. A direct participant cannot also be indirect, and a defaulted or exited participant cannot take on new indirect participants.
+
+## Vendor signing provider backend (ML-DSA through an HSM)
+- **Why.** The JDK's SunPKCS11 bridge (Java 25.0.5) registers `SHA256withECDSA` but no ML-DSA algorithm, so the `pkcs11` backend cannot sign ML-DSA-65 with any token, even one that supports ML-DSA. An ML-DSA-capable HSM is reached through its vendor's own JCA provider instead.
+- **How.** `IPN_RESPONSE_BACKEND=provider` (gateway) or `IPN_FINALITY_BACKEND=provider` (finality signer), with `IPN_*_PROVIDER` (the provider's registered name), `IPN_*_KEYSTORE_TYPE`, `IPN_*_PIN_FILE` (private file) and the existing key aliases. The provider must already be registered in the JVM's security configuration: the environment selects it by name and never loads a class.
+- **Refusals.** JDK and BouncyCastle software providers are refused by name. Keys must be non-exportable, and both keys must sign a probe that the JDK's own verifiers accept under the stored certificates before the backend is used (the same self-test now also runs for `pkcs11`). The PIN is wiped after loading.
+- **Tested.** `ProviderSigningAdversarialTest` uses a test device provider: device-held keys sign; software, unregistered, key-leaking and wrongly signing providers are refused.
+- **Still to prove.** A real HSM vendor provider with ML-DSA-65 keys has not been exercised; that remains a deployment acceptance test.

@@ -26,8 +26,8 @@ public final class ProductionGatewayService {
         if(args.length!=1)throw new IllegalArgumentException("Usage: gateway-production PARTICIPANT   (bind address from IPN_GATEWAY_BIND)");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         var bind=bindAddress(System.getenv());
-        if(!"pkcs11".equals(NativeParticipantService.required("IPN_RESPONSE_BACKEND")))
-            throw new IllegalStateException("production response signing requires IPN_RESPONSE_BACKEND=pkcs11");
+        if(!RuntimeMode.tokenBackend(NativeParticipantService.required("IPN_RESPONSE_BACKEND")))
+            throw new IllegalStateException("production response signing requires IPN_RESPONSE_BACKEND=pkcs11 or provider");
         NativeParticipantService.runGateway(actor,bind);
     }
 
