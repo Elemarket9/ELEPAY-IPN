@@ -61,6 +61,18 @@ public final class IsoChecks {
     private void productionCrash()throws Exception{
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
         var a=keys(A,"d".repeat(64));var b=keys(B,"e".repeat(64));ordinaryCustomerFixtures();
+        // Prove that the real money boundary overrides unsafe session durability without downgrading remote_apply.
+        try(var c=runtime.getConnection();var q=c.createStatement()){
+            c.setAutoCommit(false);
+            for(String mode:java.util.List.of("off","local","remote_write","remote_apply")){
+                q.execute("SET LOCAL synchronous_commit='"+mode+"'");
+                q.execute("SELECT gov_assert_open('BANK-A','BANK-B')");
+                try(var r=q.executeQuery("SHOW synchronous_commit")){
+                    check(r.next()&&r.getString(1).equals(mode.equals("remote_apply")?"remote_apply":"on"),"production durability enforced");
+                }
+            }
+            c.rollback();
+        }
         var payment=payment();
         UUID req=admit(a,"pacs.008",payment.at(),credit(payment,"10.25"));
         try(var blocker=admin.getConnection()){

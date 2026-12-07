@@ -28,7 +28,7 @@ BEGIN
  IF current_setting('transaction_isolation')<>'read committed'
  THEN RAISE EXCEPTION 'read committed required' USING ERRCODE='P1402'; END IF;
  IF public.ipn_network_id() IS NOT NULL THEN
-   PERFORM set_config('synchronous_commit','on',true);
+   PERFORM set_config('synchronous_commit',CASE WHEN current_setting('synchronous_commit')='remote_apply' THEN 'remote_apply' ELSE 'on' END,true);
  END IF;
 END;
 $g$;

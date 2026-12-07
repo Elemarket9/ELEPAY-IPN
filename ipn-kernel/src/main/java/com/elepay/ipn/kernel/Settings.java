@@ -103,7 +103,7 @@ public final class Settings {
     /** Lock and statement timeouts for the current transaction, from settings, in one round trip. */
     public static void applyTransactionTimeouts(Connection c, Key lock, Key statement) throws SQLException {
         try (var p = c.prepareStatement("SELECT set_config('lock_timeout',?,true),set_config('statement_timeout',?,true)"
-                +(RuntimeMode.isProduction()?",set_config('synchronous_commit','on',true)":""))) {
+                +(RuntimeMode.isProduction()?",set_config('synchronous_commit',CASE WHEN current_setting('synchronous_commit')='remote_apply' THEN 'remote_apply' ELSE 'on' END,true)":""))) {
             p.setString(1, get(lock) + "ms"); p.setString(2, get(statement) + "ms"); p.execute();
         }
     }
