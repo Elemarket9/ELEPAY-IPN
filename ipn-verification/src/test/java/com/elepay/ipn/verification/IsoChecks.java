@@ -153,11 +153,63 @@ public final class IsoChecks {
             check(ledger.reconcile(),"production-path crash recovery and reconciliation");
         }finally{kill(restarted);}
         System.out.println("PASS: production authority restart, clearing crash before reserve, after hold and during decision; exactly one settlement");
+        productionFinalityTransactionCrash(payment.id());
         productionCapacity(a,b,authorityDir);
         }finally{
             try(var files=java.nio.file.Files.list(authorityDir)){for(var file:files.toList())java.nio.file.Files.deleteIfExists(file);}
             java.nio.file.Files.deleteIfExists(authorityDir);
         }
+    }
+    /** Actual production database finality privilege and transactional publication test.
+     * Synthetic signing in the test harness ONLY; no production signer backend bypass. */
+    private void productionFinalityTransactionCrash(UUID transfer)throws Exception{
+        var kp=schemeKeys();
+        execute("DO $ BEGIN CREATE ROLE test_crash_finality LOGIN IN ROLE ipn_finality CONNECTION LIMIT 2 PASSWORD 'disposable-finality-crash'; EXCEPTION WHEN duplicate_object THEN NULL; END $;");
+        try(var db=admin.getConnection();var p=db.prepareStatement("INSERT INTO core_finality_keys(key_id,login,ml_dsa,ecdsa,valid_from,valid_until) VALUES('crash-finality','test_crash_finality',?,?,now()-interval '1 hour',now()+interval '1 hour')")){
+            p.setBytes(1,kp[0].getPublic().getEncoded());p.setBytes(2,kp[1].getPublic().getEncoded());p.executeUpdate();
+        }
+        var db=new org.postgresql.ds.PGSimpleDataSource();db.setURL(runtime.getURL());db.setUser("test_crash_finality");db.setPassword("disposable-finality-crash");
+        byte[] body,pq,ec;
+        try(var c=db.getConnection()){
+            c.setAutoCommit(false);
+            com.elepay.ipn.kernel.WorkerRecovery.check(c);
+            int pid;
+            try(var q=c.createStatement();var r=q.executeQuery("SELECT pg_backend_pid()")){r.next();pid=r.getInt(1);}
+            try(var q=c.createStatement();var r=q.executeQuery("SELECT * FROM finality_candidate('crash-finality')")){
+                check(r.next()&&transfer.equals(r.getObject(1,UUID.class)),"committed candidate");body=r.getBytes(2);
+            }
+            check(com.elepay.ipn.finality.CoreFinality.parse(body).transfer().equals(transfer),"production evidence parses");
+            pq=signEvidence("ML-DSA-65",kp[0],body);ec=signEvidence("SHA256withECDSA",kp[1],body);
+            try(var p=c.prepareStatement("SELECT finality_publish('crash-finality',?,?,?,?)")){
+                p.setObject(1,transfer);p.setBytes(2,body);p.setBytes(3,pq);p.setBytes(4,ec);p.executeQuery().close();
+            }
+            check(count("SELECT count(*) FROM core_finality_proofs WHERE transfer=?",transfer)==0,"uncommitted proof invisible");
+            execute("SELECT pg_terminate_backend("+pid+")");
+        }catch(SQLException ended){if(!"57P01".equals(ended.getSQLState())&&!"08006".equals(ended.getSQLState())&&!"08003".equals(ended.getSQLState()))throw ended;returnAfterFinalityCrash(db,transfer,kp);return;}
+        returnAfterFinalityCrash(db,transfer,kp);
+    }
+    private void returnAfterFinalityCrash(javax.sql.DataSource db,UUID transfer,KeyPair[] keys)throws Exception{
+        check(count("SELECT count(*) FROM core_finality_proofs WHERE transfer=?",transfer)==0,"crashed publication rolled back");
+        try(var c=db.getConnection()){
+            c.setAutoCommit(false);
+            com.elepay.ipn.kernel.WorkerRecovery.check(c);
+            byte[] body;
+            try(var q=c.createStatement();var r=q.executeQuery("SELECT * FROM finality_candidate('crash-finality')")){
+                check(r.next()&&transfer.equals(r.getObject(1,UUID.class)),"candidate recovered");body=r.getBytes(2);
+            }
+            try(var p=c.prepareStatement("SELECT finality_publish('crash-finality',?,?,?,?)")){
+                p.setObject(1,transfer);p.setBytes(2,body);p.setBytes(3,signEvidence("ML-DSA-65",keys[0],body));p.setBytes(4,signEvidence("SHA256withECDSA",keys[1],body));p.executeQuery().close();
+            }
+            c.commit();
+            try(var q=c.createStatement();var r=q.executeQuery("SELECT * FROM finality_candidate('crash-finality')")){check(!r.next(),"published evidence not selected again");}
+            c.rollback();
+        }
+        check(count("SELECT count(*) FROM core_finality_proofs WHERE transfer=?",transfer)==1,"one complete proof");
+        check(ledger.reconcile(),"finality recovery leaves ledger unchanged");
+        System.out.println("PASS: production finality database role rollback and exact-once publication; synthetic test signatures, not token executable");
+    }
+    private static byte[] signEvidence(String alg,KeyPair key,byte[] body)throws Exception{
+        var signer=Signature.getInstance(alg);signer.initSign(key.getPrivate());signer.update(body);return signer.sign();
     }
     private boolean authorityWaiting()throws SQLException{
         try(var c=admin.getConnection();var q=c.createStatement();var r=q.executeQuery(

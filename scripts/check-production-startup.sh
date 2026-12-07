@@ -38,13 +38,14 @@ done
 # Satisfy the environment preflight without connecting to a database: argument checks must run first.
 for role in clearing clearing-production; do
   mode=development
-  [[ "$role" != clearing-production ]] || mode=production
-  if out=$(env IPN_ENV="$mode" IPN_DB_URL="$IPN_DB_URL?sslmode=verify-full" IPN_OWNER_URL="$IPN_OWNER_URL?sslmode=verify-full" \
+  network=()
+  if [[ "$role" == clearing-production ]]; then mode=production; else network=(-u IPN_NETWORK_ID); fi
+  if out=$(env "${network[@]}" IPN_ENV="$mode" IPN_DB_URL="$IPN_DB_URL?sslmode=verify-full" IPN_OWNER_URL="$IPN_OWNER_URL?sslmode=verify-full" \
       java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
     echo "Clearing role accepted missing participant: $role" >&2; exit 1
   fi
   grep -q 'Usage: .*PARTICIPANT' <<<"$out" || { echo "$out" >&2; exit 1; }
-  if out=$(env IPN_ENV="$mode" IPN_DB_URL="$IPN_DB_URL?sslmode=verify-full" IPN_OWNER_URL="$IPN_OWNER_URL?sslmode=verify-full" \
+  if out=$(env "${network[@]}" IPN_ENV="$mode" IPN_DB_URL="$IPN_DB_URL?sslmode=verify-full" IPN_OWNER_URL="$IPN_OWNER_URL?sslmode=verify-full" \
       java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 'bad participant' 2>&1); then
     echo "Clearing role accepted invalid participant: $role" >&2; exit 1
   fi
