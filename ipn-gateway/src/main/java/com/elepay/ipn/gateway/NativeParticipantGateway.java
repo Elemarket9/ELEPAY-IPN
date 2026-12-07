@@ -115,13 +115,13 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 }
                 ParticipantProtocol.validateBody(op,body);
                 var message=new HybridVerifier.Message(actor,key,op,id,signed,body);
-                if(!auth.authenticate(actor,peer,message,pq,ec)){denied(x);return;}
+                if(!auth.authenticateForHttp(actor,peer,message,pq,ec)){denied(x);return;}
                 var result=api.respond(message);
                 auditUetr=result.uetr();
                 if(auditUetr==null&&java.util.Set.of("ipn.delivery","ipn.finality","ipn.settlement.proof").contains(op))
                     auditUetr=UUID.fromString(new String(body,StandardCharsets.US_ASCII));
-                succeeded();
                 signedReply(x,message,result);
+                succeeded();
             }catch(java.security.cert.CertificateException|javax.net.ssl.SSLPeerUnverifiedException e){denied(x);}
              catch(IllegalArgumentException|DateTimeParseException e){reply(x,400,"{\"error\":\"invalid_request\"}");}
              catch(SQLException e){
