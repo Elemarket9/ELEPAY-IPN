@@ -179,11 +179,8 @@ public final class IndependentAuthority {
             throw new IllegalStateException("IPN_AUTHORITY_VERIFY_THREADS must be below IPN_POOL_AUTHORITY (one connection fetches work)");
         try(var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY))){
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
-        // One verifier per thread: message parsing state is not shared between threads.
-        var verifiers=ThreadLocal.withInitial(()->{
-            try{return new IndependentAuthority(db,new IsoProfile(),false,anchor);}
-            catch(java.io.IOException|org.xml.sax.SAXException e){throw new IllegalStateException("ISO profile unavailable",e);}
-        });
+        // Share only the precompiled, pinned schemas. Each validation still creates its own hardened
+        // parser and each verification opens its own database transaction.
         try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
             "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady),()->Database.poolMetrics(db))){
         if(health!=null)System.out.println("Authority health endpoint active on port "+health.port());
@@ -203,7 +200,7 @@ public final class IndependentAuthority {
             var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
             for(var next:pending)jobs.add(pool.submit(()->{
                 long started=System.nanoTime();
-                try{verifiers.get().verify(next.getKey(),next.getValue());progressed.set(true);
+                try{service.verify(next.getKey(),next.getValue());progressed.set(true);
                     com.elepay.ipn.kernel.AuditLog.event("authority.verify",next.getKey(),next.getValue(),null,"VERIFIED",started,null);}
                 catch(SQLException e){failed.set(true);System.err.println("Authority deferred: "+e.getSQLState());}
                 catch(RuntimeException e){failed.set(true);System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
