@@ -174,7 +174,9 @@ Production CI capacity evidence separates deliberately overdue payments from nor
 
 `claim_institution_identity_verification` (default 1, range 0–1): 1 accepts a claim identity check signed by a bank or EMI under its own NIA identity-verification credential (`claim_ivsp_keys.operated_by`), for lookups and redemptions into that same institution only; 0 accepts only independent identity providers. Takes effect on the next lookup or redemption.
 
-`claim_gateway_lease_seconds` (default 30, range 5–600 seconds): how long a claim gateway authority process holds partner submissions it took from the queue before another process may take them.
+`claim_gateway_lease_seconds` (default 30, range 5–600 seconds): how long a claim gateway authority process holds partner submissions it took from the queue. A submission that hit a temporary failure (database, recovery fence, pause, worker role) is retried after this; it is never released early, so a failing submission cannot hold up the queue.
+
+`claim_submission_retention_seconds` (default 2592000 = 30 days, range 1 day–10 years): signed claim lookup and redemption bodies carry the protected Ghana Card identity tag; `erase-personal-data` clears them after this once their outcome is recorded. Outcomes and the request trail stay.
 
 `claim-gateway-production` PRIVATE_CONFIG: `anchor.key.id`, `anchor.pq.file`, `anchor.ec.file`, `page.size` (1–100), `poll.millis` (100–60000). Uses only `IPN_AUTHORITY_DB` credentials.
 

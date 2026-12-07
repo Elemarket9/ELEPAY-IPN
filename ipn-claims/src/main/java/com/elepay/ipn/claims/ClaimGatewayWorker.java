@@ -25,6 +25,11 @@ public final class ClaimGatewayWorker{
     private final ClaimCreditAuthority credit;
     private final LocalClaimCreditAuthority local;
     public record Result(int examined,int completed,int rejected,int deferred){}
+    /** The outcome was already committed together with the verification (claim lookup). */
+    private static final class RecordedInTransaction extends Exception{
+        private static final long serialVersionUID=1L;
+        RecordedInTransaction(){super("recorded");}
+    }
     /** A refusal the partner should see. Anything else is treated as transient and retried. */
     private static final class Rejected extends Exception{
         private static final long serialVersionUID=1L;
@@ -64,6 +69,9 @@ public final class ClaimGatewayWorker{
             try{
                 String json;
                 try{json=process(item.actor(),item.request(),item.operation());}
+                catch(RecordedInTransaction done){
+                    completed++;AuditLog.event("claim.gateway",item.actor(),item.request(),null,"COMPLETED",started,item.operation());continue;
+                }
                 catch(Rejected refusal){
                     record(item.actor(),item.request(),"REJECTED",refusal.code,null);rejected++;
                     AuditLog.event("claim.gateway",item.actor(),item.request(),null,"REJECTED",started,refusal.code);continue;
@@ -71,13 +79,15 @@ public final class ClaimGatewayWorker{
                 record(item.actor(),item.request(),"COMPLETED",null,json);completed++;
                 AuditLog.event("claim.gateway",item.actor(),item.request(),null,"COMPLETED",started,item.operation());
             }catch(SQLException|RuntimeException transientFailure){
-                deferred++;release(item.actor(),item.request());
+                // Keep the lease: the item is retried after claim_gateway_lease_seconds, so a submission that keeps
+                // failing cannot spin or hold up the rest of the queue.
+                deferred++;
                 AuditLog.event("claim.gateway",item.actor(),item.request(),null,AuditLog.failureCode(transientFailure),started,item.operation());
             }
         }
         return new Result(items.size(),completed,rejected,deferred);
     }
-    private String process(String actor,UUID request,String queued)throws Rejected,SQLException{
+    private String process(String actor,UUID request,String queued)throws Rejected,RecordedInTransaction,SQLException{
         HybridVerifier.Message message;
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
@@ -93,12 +103,12 @@ public final class ClaimGatewayWorker{
         String[] f=new String(message.body(),StandardCharsets.US_ASCII).split("\\|",-1);
         try{
             return switch(queued){
-                case "ipn.claim.lookup" -> lookup(actor,f);
+                case "ipn.claim.lookup" -> {lookup(actor,request,f);throw new RecordedInTransaction();}
                 case "ipn.claim.redeem" -> redeem(actor,f);
                 case "ipn.claim.credit.submit" -> creditReceipt(actor,f);
                 default -> throw new Rejected("unsupported_operation",null);
             };
-        }catch(Rejected r){throw r;}
+        }catch(Rejected|RecordedInTransaction r){throw r;}
         catch(GeneralSecurityException e){throw new Rejected("evidence_rejected",e);}
         catch(IllegalArgumentException|DateTimeException|ArrayIndexOutOfBoundsException e){throw new Rejected("malformed",e);}
         catch(SQLException e){
@@ -107,22 +117,29 @@ public final class ClaimGatewayWorker{
             throw new Rejected(code,e);
         }catch(Exception e){throw new IllegalStateException("claim gateway verification unavailable",e);}
     }
-    /** Business refusals from the claim functions; connection, lock and timeout failures stay retryable. */
-    static String refusal(String state){
+    /** Business refusals from the claim functions, as the code the partner sees; null means retry after the
+     * lease (connection, lock, timeout, recovery fence, pause or role failures are never the partner's fault). */
+    public static String refusal(String state){
         if(state==null)return null;
         return switch(state){
             case "23505" -> "conflict";
             case "P3407" -> "claim_busy";
             case "P3503" -> "evidence_expired";
             case "P3501" -> "unavailable";
-            case "42501" -> "not_permitted";
+            // Not the partner's fault: a recovery fence (P3001), a paused participant (P1xxx) or a misconfigured
+            // worker role (42501) must never permanently reject a valid submission. Retry after the lease.
+            case "P3001","42501" -> null;
             default -> state.startsWith("P3")||state.startsWith("22")||state.equals("23514")?"rejected":null;
         };
     }
-    private String lookup(String actor,String[] f)throws Exception{
+    /** One-use proof references are consumed by the lookup, so its result is recorded in the same transaction:
+     * a crash can never consume the person's biometric proof without the institution receiving the page. */
+    private void lookup(String actor,UUID request,String[] f)throws Exception{
         var proof=new ClaimDiscoveryProof(uuid(f[0]),actor,f[1],f[2],f[3],new ClaimIdentity.Tag(Integer.parseInt(f[4]),f[5]),
             "START".equals(f[6])?null:uuid(f[6]),"ANY".equals(f[7])?null:uuid(f[7]),instant(f[8]),instant(f[9]),uuid(f[10]),uuid(f[11]));
-        var page=discovery.discover(actor,proof,b64(f[12]),b64(f[13]),b64(f[14]),b64(f[15]));
+        discovery.discover(actor,proof,b64(f[12]),b64(f[13]),b64(f[14]),b64(f[15]),(c,page)->record(c,actor,request,"COMPLETED",null,pageJson(page)));
+    }
+    private static String pageJson(ClaimDiscovery.Page page){
         var out=new StringBuilder("{\"lookupId\":").append(q(page.request().toString())).append(",\"claims\":[");
         boolean first=true;
         for(var s:page.claims()){
@@ -155,15 +172,13 @@ public final class ClaimGatewayWorker{
             ",\"evidence\":"+q(evidence.toString())+",\"state\":\"LOCAL_CREDIT_ATTESTED\"}";
     }
     private void record(String actor,UUID request,String outcome,String code,String json)throws SQLException{
-        try(var c=db.getConnection();var p=c.prepareStatement("SELECT public.claim_gateway_record(?,?,?,?,?)")){
+        try(var c=db.getConnection()){record(c,actor,request,outcome,code,json);}
+    }
+    private static void record(Connection c,String actor,UUID request,String outcome,String code,String json)throws SQLException{
+        try(var p=c.prepareStatement("SELECT public.claim_gateway_record(?,?,?,?,?)")){
             p.setString(1,actor);p.setObject(2,request);p.setString(3,outcome);p.setString(4,code);p.setString(5,json);
             p.setQueryTimeout(Settings.queryTimeoutSeconds());p.execute();
         }
-    }
-    private void release(String actor,UUID request){
-        try(var c=db.getConnection();var p=c.prepareStatement("SELECT public.claim_gateway_release(?,?)")){
-            p.setString(1,actor);p.setObject(2,request);p.setQueryTimeout(Settings.queryTimeoutSeconds());p.execute();
-        }catch(SQLException ignored){/* the lease expires on its own */}
     }
     private static UUID uuid(String s){
         UUID u=UUID.fromString(s);

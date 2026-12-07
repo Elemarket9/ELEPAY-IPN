@@ -24,7 +24,13 @@ public final class ClaimDiscovery{
     public ClaimDiscovery(DataSource db,SigningDomain domain,TrustAnchor anchor){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.anchor=Objects.requireNonNull(anchor);
     }
+    /** Runs inside the discovery transaction, before commit: whatever it records commits atomically with the
+     * consumption of the one-use proof references, or not at all. */
+    @FunctionalInterface public interface BeforeCommit{void accept(Connection c,Page page)throws SQLException;}
     public Page discover(String authenticatedInstitution,ClaimDiscoveryProof r,byte[] ipq,byte[] iec,byte[] bpq,byte[] bec)throws Exception{
+        return discover(authenticatedInstitution,r,ipq,iec,bpq,bec,null);
+    }
+    public Page discover(String authenticatedInstitution,ClaimDiscoveryProof r,byte[] ipq,byte[] iec,byte[] bpq,byte[] bec,BeforeCommit before)throws Exception{
         Objects.requireNonNull(r);
         if(!domain.equals(SigningDomain.current())||!r.institution().equals(authenticatedInstitution)||!signature(ipq,iec)||!signature(bpq,bec))
             throw new GeneralSecurityException("discovery authentication rejected");
@@ -65,7 +71,9 @@ public final class ClaimDiscovery{
                 }
                 UUID next=null;
                 if(summaries.size()>limit){summaries.subList(limit,summaries.size()).clear();next=summaries.getLast().claim();}
-                c.commit();return new Page(r.request(),summaries,next);
+                var page=new Page(r.request(),summaries,next);
+                if(before!=null)before.accept(c,page);
+                c.commit();return page;
             }catch(Exception e){try{c.rollback();}catch(SQLException failure){e.addSuppressed(failure);}throw e;}
         }
     }
