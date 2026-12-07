@@ -40,7 +40,7 @@ DECLARE secret_key bytea; source_token bytea; destination_token bytea; stamp tim
  p public.customer_risk_policy%ROWTYPE; n bigint; total numeric; new_payee boolean; first_seen timestamptz;
  party text; who text; seen_by text;
 BEGIN
- IF session_user<>'ipn_app' THEN RAISE EXCEPTION 'trusted core required' USING ERRCODE='42501'; END IF;
+ IF NOT public.ipn_exclusive_service_role('ipn_app') THEN RAISE EXCEPTION 'trusted core required' USING ERRCODE='42501'; END IF;
  PERFORM public.gov_read_committed();
  IF actor IS NULL OR target IS NULL OR actor=target OR tid IS NULL OR value IS NULL OR value<=0 OR source IS NULL
  OR payer IS NULL OR payee IS NULL OR payer!~'^(LOCAL|IBAN):[A-Za-z0-9][A-Za-z0-9._/-]{0,34}$'
@@ -215,7 +215,7 @@ CREATE OR REPLACE FUNCTION apply_customer_review(actor text,req uuid) RETURNS vo
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE parts text[]; tid uuid; ref uuid; confirmed timestamptz; method text; digest text; payment public.transfers%ROWTYPE; existing public.customer_review_decisions%ROWTYPE;
 BEGIN
- IF session_user<>'ipn_app' THEN RAISE EXCEPTION 'trusted core required' USING ERRCODE='42501'; END IF;
+ IF NOT public.ipn_exclusive_service_role('ipn_app') THEN RAISE EXCEPTION 'trusted core required' USING ERRCODE='42501'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.financial_authorizations WHERE participant=actor AND request_id=req)
  THEN RAISE EXCEPTION 'independent review pending' USING ERRCODE='P3501'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.financial_authorizations WHERE participant=actor AND request_id=req AND kind='REVIEW')
@@ -250,3 +250,24 @@ BEGIN
  EXCEPTION WHEN unique_violation THEN RAISE EXCEPTION 'review reference reused' USING ERRCODE='P3103'; END;
 EXCEPTION WHEN no_data_found OR invalid_text_representation OR invalid_datetime_format OR datetime_field_overflow THEN RAISE EXCEPTION 'review authority or freshness invalid' USING ERRCODE='P3103';
 END $$;
+
+-- Keep the observation linked to the actual reserved transfer, including the exact source request.
+-- Historical NULL source links remain auditable without pretending that the new evidence existed earlier.
+CREATE FUNCTION customer_observation_evidence_consistent() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT NOT EXISTS(
+  SELECT 1 FROM public.customer_payment_observations o JOIN public.transfers t ON t.id=o.transfer
+  WHERE o.sender<>t.sender OR o.receiver<>t.receiver OR o.amount<>t.amount
+   OR (o.source_request IS NOT NULL AND o.source_request IS DISTINCT FROM t.source_request)
+   OR (public.ipn_network_id() IS NOT NULL AND o.source_request IS NULL)
+ ) AND NOT EXISTS(
+  SELECT 1 FROM public.customer_review_alerts a JOIN public.transfers t ON t.id=a.transfer
+  WHERE t.state='SETTLED_FINAL' AND NOT EXISTS(
+   SELECT 1 FROM public.customer_review_requirements q JOIN public.customer_review_decisions d USING(recipient,transfer)
+   WHERE q.transfer=t.id AND q.recipient=t.sender AND d.decision='APPROVE'
+    AND d.verification_method IS NOT NULL AND d.verified_at IS NOT NULL AND d.payment_digest=t.payload_hash
+  )
+ )
+$$;
+REVOKE ALL ON FUNCTION customer_observation_evidence_consistent() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION customer_observation_evidence_consistent() TO ipn_app,ipn_recovery_reader;
