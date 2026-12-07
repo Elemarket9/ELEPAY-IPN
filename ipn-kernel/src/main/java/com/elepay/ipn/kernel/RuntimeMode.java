@@ -19,6 +19,9 @@ import java.util.TreeMap;
 public enum RuntimeMode {
     DEVELOPMENT, PRODUCTION;
 
+    /** Signing backends that keep private keys in a device: a PKCS#11 token, or a registered vendor or signer provider. */
+    public static boolean tokenBackend(String backend){return "pkcs11".equals(backend)||"provider".equals(backend);}
+
     /** Parses an IPN_ENV value strictly (exact lower-case name). */
     public static RuntimeMode parse(String value) {
         if (value != null) for (var mode : values()) if (mode.name().toLowerCase(Locale.ROOT).equals(value)) return mode;
@@ -42,7 +45,7 @@ public enum RuntimeMode {
         }
         if(mode==DEVELOPMENT){
             var env=System.getenv();
-            if(env.containsKey("IPN_NETWORK_ID")||"pkcs11".equals(env.get("IPN_RESPONSE_BACKEND"))||"pkcs11".equals(env.get("IPN_FINALITY_BACKEND")))
+            if(env.containsKey("IPN_NETWORK_ID")||tokenBackend(env.get("IPN_RESPONSE_BACKEND"))||tokenBackend(env.get("IPN_FINALITY_BACKEND")))
                 throw new IllegalStateException("development entry point refuses production network identity or token backend");
         }
         return mode;
@@ -81,8 +84,8 @@ public enum RuntimeMode {
         }
         for (String name : List.of("IPN_RESPONSE_BACKEND", "IPN_FINALITY_BACKEND")) {
             String backend = env.get(name);
-            if (backend != null && !"pkcs11".equals(backend))
-                problems.add(name + " must be pkcs11 in production");
+            if (backend != null && !tokenBackend(backend))
+                problems.add(name + " must be pkcs11 or provider in production");
         }
         try {
             if (!HealthServer.isPrivateBind(HealthServer.bindAddress(env.get("IPN_HEALTH_BIND"))))

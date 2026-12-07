@@ -23,8 +23,8 @@ public final class CoreFinalityService {
     }
     private static void run(String[] args)throws Exception{
         var mode=Settings.requireOperationalMode();
-        if(mode==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!"pkcs11".equals(required("IPN_FINALITY_BACKEND")))
-            throw new IllegalStateException("production finality requires pkcs11");
+        if(mode==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!com.elepay.ipn.kernel.RuntimeMode.tokenBackend(required("IPN_FINALITY_BACKEND")))
+            throw new IllegalStateException("production finality requires a token backend (pkcs11 or provider)");
         if(args.length!=0)throw new IllegalArgumentException("no arguments");
         try(var db=Database.pooled("IPN_FINALITY_DB","finality",Settings.getInt(Settings.Key.POOL_FINALITY))){
         String kid=required("IPN_FINALITY_KEY_ID");
@@ -34,6 +34,8 @@ public final class CoreFinalityService {
                 ResponseSigningBackend.developmentFile(Path.of(required("IPN_FINALITY_EC_PKCS8")),"EC"));
             case "pkcs11" -> ResponseSigningBackend.token(Path.of(required("IPN_FINALITY_PKCS11_CONFIG")),
                 SecretFiles.readChars(Path.of(required("IPN_FINALITY_PKCS11_PIN_FILE"))),required("IPN_FINALITY_PQ_ALIAS"),required("IPN_FINALITY_EC_ALIAS"));
+            case "provider" -> ResponseSigningBackend.provider(required("IPN_FINALITY_PROVIDER"),required("IPN_FINALITY_KEYSTORE_TYPE"),
+                SecretFiles.readChars(Path.of(required("IPN_FINALITY_PIN_FILE"))),required("IPN_FINALITY_PQ_ALIAS"),required("IPN_FINALITY_EC_ALIAS"));
             default -> throw new IllegalArgumentException("unsupported finality backend");
         };
         var signer=new CoreFinality(db,kid,backend);
