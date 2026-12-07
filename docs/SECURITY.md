@@ -215,3 +215,8 @@ Throughput work that must not weaken any money invariant.
 - **Enforcement.** Triggers on `transfers` and `funding_instructions` refuse new payments and new liquidity for a participant in `participant_lifecycle`, for every role including the owner. An exited participant's status cannot leave `SUSPENDED`; the lifecycle row is one way and cannot be deleted.
 - **Money.** No new money path. In-flight payments resolve only through the signed decision path; the balance leaves only through a settlement-agent-signed `DEFUND` (V044), so the witness still explains every balance. Exit is refused until in-flight count, holds and balance are all zero.
 - **Tested.** `ParticipantLifecycleAdversarialTest` runs the full drill with payments in flight both ways, stale and same-person approvals, reopening attempts and conservation across the three banks.
+
+## V067 dispatch queue
+- **Same claim rules.** The three clearing claim functions now read `dispatch_queue` (filled by triggers when a request becomes dispatchable, emptied when its receipt is written) instead of each bank's whole history. Every condition of the old query is still checked at claim time, and the same row lock and `native_dispatch_leases` lease are taken, so V060/V061 crash recovery is unchanged.
+- **Access.** Only the owner's triggers write the queue; the runtime cannot read or change it.
+- **Tested.** `DispatchQueueAdversarialTest` checks that the queue equals the old history definition across the whole test database, and that a claim stays under 250 ms with 100,000 processed requests behind it.
