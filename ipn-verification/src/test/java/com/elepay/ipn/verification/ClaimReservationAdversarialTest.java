@@ -62,8 +62,6 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,reserved(BANK).compareTo(new BigDecimal("100")));
         assertEquals(0,scalar(owner,"SELECT count(*) FROM id_claim_holds WHERE claim_id='"+tooMuch.id()+"'").signum());
         assertTrue(store.reconcile());
-        verifyRedemption(claim,authorityDb,anchor,pq,ec);
-        assertEquals(0,reserved(BANK).compareTo(new BigDecimal("100")));
         long ms=Duration.between(Instant.now(),claim.expiresAt()).toMillis();
         if(ms>=0)Thread.sleep(ms+20);
         try(var workers=Executors.newFixedThreadPool(2)){
@@ -76,8 +74,17 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
         assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("100")));
         assertTrue(store.reconcile());
+        var redeem=intent("40",Instant.now().plusSeconds(600));
+        intake.submit(redeem);authority.authorize(request(redeem,signer));
+        assertEquals(ClaimReservations.State.RESERVED,money.reserve(redeem.id()));
+        verifyRedemption(redeem,authorityDb,anchor,pq,ec,signer,money);
+        assertEquals(0,reserved(BANK).signum());
+        assertEquals(0,total(BANK).compareTo(new BigDecimal("960")));
+        assertEquals(0,total("HOLD-RECEIVER").compareTo(new BigDecimal("1040")));
+        assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("140")));
+        assertTrue(store.reconcile());
     }
-    private void verifyRedemption(ClaimIntent claim,PGSimpleDataSource authorityDb,TrustAnchor anchor,KeyPair schemePq,KeyPair schemeEc)throws Exception{
+    private void verifyRedemption(ClaimIntent claim,PGSimpleDataSource authorityDb,TrustAnchor anchor,KeyPair schemePq,KeyPair schemeEc,TestMandates.Signer sponsor,ClaimReservations money)throws Exception{
         var bank=mandates.signer("HOLD-RECEIVER");
         var ivPq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
         var generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));var ivEc=generator.generateKeyPair();
@@ -95,7 +102,8 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             }
         }
         var authority=new ClaimRedemptionAuthority(authorityDb,domain,anchor);
-        var a=RedemptionEvidence.Attempt.forClaim(UUID.randomUUID(),claim,bank.participant(),"b".repeat(64),domain);
+        String token=ClaimAccount.newToken();
+        var a=RedemptionEvidence.Attempt.forClaim(UUID.randomUUID(),claim,bank.participant(),ClaimAccount.digest(domain,bank.participant(),"LOCAL:"+token),domain);
         var i=ownershipProof(a,iv,RedemptionEvidence.Role.IDENTITY_PROVIDER,from,until);
         var o=ownershipProof(a,bank,RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,from,until);
         var req=new ClaimRedemptionAuthority.Request(a,iv.participant(),iv.keyId(),bank.keyId(),i,o);
@@ -120,8 +128,63 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         refused(runtime,"42501","SELECT * FROM id_claim_redemption_authorizations");
         refused(runtime,"42501","SELECT * FROM claim_redemption_context('"+claim.id()+"','"+bank.participant()+"','"+bank.keyId()+"','"+iv.participant()+"','"+iv.keyId()+"')");
         assertEquals(0,total(bank.participant()).compareTo(new BigDecimal("1000")));
+        // Submit the real native, independently verified sponsor instruction; the reserve must reuse the
+        // existing 40 GHS hold even though only 10 GHS of new daily admission quota remains.
+        var processor=new com.elepay.ipn.clearing.IsoClearingProcessor(runtime,new com.elepay.ipn.iso.IsoProfile());
+        Instant at=Instant.now();String msg=shortId(),end=shortId(),tx=shortId();
+        String payment=credit(a.id(),msg,end,tx,at,sponsor.participant(),bank.participant(),token,"40.00");
+        UUID debit=admit(sponsor,"pacs.008",bank.participant(),msg,at,payment);
+        var pending=processor.process(sponsor.participant(),debit);
+        assertEquals("PDNG",pending.status(),String.valueOf(pending.error()));
+        assertEquals(0,reserved(BANK).compareTo(new BigDecimal("40")));
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_conversions WHERE claim_id='"+claim.id()+"'").intValueExact());
+        assertEquals(ClaimReservations.State.CONVERTED,money.expire(claim.id()));
+        assertEquals(ClaimReservations.State.CONVERTED,money.reserve(claim.id()));
+        assertThrows(GeneralSecurityException.class,()->authority.authorize(other));
+        assertTrue(store.reconcile());
+        String reply=shortId();Instant decisionTime=Instant.now();
+        String status=status(a.id(),msg,end,tx,reply,decisionTime,bank.participant());
+        UUID acceptance=admit(bank,"pacs.002","IPN",reply,decisionTime,status);
+        var settled=processor.process(bank.participant(),acceptance);
+        assertEquals("ACSC",settled.status(),String.valueOf(settled.error()));
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM journal WHERE transfer='"+a.id()+"'").intValueExact());
+        assertEquals("ACSC",processor.process(bank.participant(),acceptance).status());
+        assertEquals(ClaimReservations.State.CONVERTED,money.expire(claim.id()));
         exec(owner,"UPDATE claim_payout_keys SET disabled_at=clock_timestamp() WHERE receiver='"+bank.participant()+"'");
         assertThrows(GeneralSecurityException.class,()->authority.authorize(req));
+    }
+    private UUID admit(TestMandates.Signer signer,String op,String target,String msg,Instant at,String xml)throws Exception{
+        var profile=new com.elepay.ipn.iso.IsoProfile();
+        byte[] body=com.elepay.ipn.iso.IsoEnvelope.pack(com.elepay.ipn.iso.IsoEnvelope.header(signer.participant(),target,com.elepay.ipn.iso.IsoProfile.versionFor(op),msg,at),
+            xml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        UUID req=UUID.randomUUID();var signed=TestMandates.sign(signer,op,req,Instant.now(),body);
+        assertTrue(mandates.gateway(signer.participant(),com.elepay.ipn.gateway.DebitMandates.iso20022(profile))
+            .authenticateTrustedFingerprint(signer.participant(),signer.cert(),signed.message(),signed.pq(),signed.ec()));
+        mandates.verify(signer.participant(),req);return req;
+    }
+    private static String shortId(){return UUID.randomUUID().toString().replace("-","");}
+    private static String agent(String name,String member){
+        return "<"+name+"><FinInstnId><ClrSysMmbId><MmbId>"+member+"</MmbId></ClrSysMmbId></FinInstnId></"+name+">";
+    }
+    private static String doc(String version,String root,String contents){
+        return "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:"+version+"\"><"+root+">"+contents+"</"+root+"></Document>";
+    }
+    private static String credit(UUID id,String msg,String end,String tx,Instant at,String sender,String receiver,String token,String amount){
+        String day=at.atZone(ZoneId.of("Africa/Accra")).toLocalDate().toString();
+        String g="<GrpHdr><MsgId>"+msg+"</MsgId><CreDtTm>"+at+"</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>"+amount+
+            "</CtrlSum><TtlIntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</TtlIntrBkSttlmAmt><IntrBkSttlmDt>"+day+"</IntrBkSttlmDt><SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"+
+            agent("InstgAgt",sender)+agent("InstdAgt",receiver)+"</GrpHdr>";
+        String t="<CdtTrfTxInf><PmtId><EndToEndId>"+end+"</EndToEndId><TxId>"+tx+"</TxId><UETR>"+id+
+            "</UETR></PmtId><IntrBkSttlmAmt Ccy=\"GHS\">"+amount+"</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Test Sponsor</Nm></Dbtr><DbtrAcct><Id><Othr><Id>TEST1</Id></Othr></Id></DbtrAcct>"+
+            agent("DbtrAgt",sender)+agent("CdtrAgt",receiver)+"<Cdtr><Nm>Test Recipient</Nm></Cdtr><CdtrAcct><Id><Othr><Id>"+token+"</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>";
+        return doc(com.elepay.ipn.iso.IsoProfile.CREDIT,"FIToFICstmrCdtTrf",g+t+
+            "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt></CustomerSecurity></Envlp></SplmtryData>");
+    }
+    private static String status(UUID id,String msg,String end,String tx,String reply,Instant at,String receiver){
+        String h="<GrpHdr><MsgId>"+reply+"</MsgId><CreDtTm>"+at+"</CreDtTm>"+agent("InstgAgt",receiver)+agent("InstdAgt","IPN")+"</GrpHdr>";
+        String original="<OrgnlGrpInf><OrgnlMsgId>"+msg+"</OrgnlMsgId><OrgnlMsgNmId>"+com.elepay.ipn.iso.IsoProfile.CREDIT+
+            "</OrgnlMsgNmId></OrgnlGrpInf><OrgnlEndToEndId>"+end+"</OrgnlEndToEndId><OrgnlTxId>"+tx+"</OrgnlTxId><OrgnlUETR>"+id+"</OrgnlUETR>";
+        return doc(com.elepay.ipn.iso.IsoProfile.STATUS,"FIToFIPmtStsRpt",h+"<TxInfAndSts>"+original+"<TxSts>ACSP</TxSts></TxInfAndSts>");
     }
     private RedemptionEvidence.Signed ownershipProof(RedemptionEvidence.Attempt a,TestMandates.Signer k,RedemptionEvidence.Role role,Instant from,Instant until)throws Exception{
         UUID reference=UUID.randomUUID();Instant issued=Instant.now().truncatedTo(ChronoUnit.MICROS);
