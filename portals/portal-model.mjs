@@ -144,7 +144,7 @@ export function parseSection(key,payload,scope,previousCursor="0"){
    if(key!=="statistics"||previousCursor!=="0"||typeof payload.reportBase64!=="string"||payload.reportBase64.length>350000)throw new Error("Invalid publication");
    const report=parseReport(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.reportBase64),c=>c.charCodeAt(0))),"daily-statistics");
    if(!/^\d{4}-\d{2}-\d{2}$/.test(payload.from)||!/^\d{4}-\d{2}-\d{2}$/.test(payload.to)||payload.from>payload.to||report.rows.some(r=>r[0]<payload.from||r[0]>payload.to))throw new Error("Invalid publication period");
-   payload={schema:"ipn-portal-data-v1",scope:payload.scope,asOf:payload.asOf,data:{statistics:report.rows.map(r=>Object.fromEntries(report.columns.map((c,i)=>[c,r[i]])))}};
+   payload={schema:"ipn-portal-data-v1",scope:payload.scope,asOf:payload.asOf,period:{from:payload.from,to:payload.to},data:{statistics:report.rows.map(r=>Object.fromEntries(report.columns.map((c,i)=>[c,r[i]])))}};
  }
  if(!has(SECTIONS,key)||!object(payload)||payload.schema!=="ipn-portal-data-v1"||payload.scope!==scope||
  !validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||!object(payload.data))throw new Error("Invalid or out-of-scope data");
@@ -158,7 +158,7 @@ export function parseSection(key,payload,scope,previousCursor="0"){
    if(BigInt(candidate)<BigInt(previous)|| (items.length>0&&candidate===previous))throw new Error("Non-advancing cursor");
    if(items.length>0)next=candidate;
  }
- return {asOf:payload.asOf,items,currency:data.currency,next};
+ return {asOf:payload.asOf,items,currency:data.currency,next,period:payload.period};
 }
 
 // Only visible fields are searchable. No unapproved response properties are exposed.

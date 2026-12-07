@@ -46,7 +46,7 @@ function openDetail(key,item,data,trigger){
  document.body.append(dialog);dialog.showModal();close.focus();
 }
 function renderData(key,data,state){
- const spec=SECTIONS[key];state.body.replaceChildren();state.stamp.textContent="As of "+data.asOf;
+ const spec=SECTIONS[key];state.body.replaceChildren();state.stamp.textContent="As of "+data.asOf+(data.period?" · Period "+data.period.from+" to "+data.period.to:"");
  if(spec.type==="metrics"){
   const grid=el("div",undefined,"cards");
   spec.fields.forEach(([field,label,type])=>grid.append(card(label,display(data.metrics[field],type,data.metrics.currency))));

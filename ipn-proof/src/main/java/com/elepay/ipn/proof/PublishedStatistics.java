@@ -9,17 +9,18 @@ import java.time.*;
 import java.util.*;
 
 /** Verify a separately signed regulatory publication without access to a database or signer. */
-final class PublishedStatistics {
+public final class PublishedStatistics {
     private PublishedStatistics(){}
-    static String read(Path file,String scope,String keyId,PublicKey pq,PublicKey ec,Instant now,Duration maxAge)throws Exception{
+    public static String read(Path file,String scope,String keyId,PublicKey pq,PublicKey ec,Instant now,Duration maxAge,Instant validFrom,Instant validUntil,SigningDomain domain)throws Exception{
         byte[] data;
         try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){data=in.readNBytes(1_048_577);}
         if(data.length>1_048_576)throw new IOException("publication too large");
         String[] p=new String(data,StandardCharsets.US_ASCII).split("\n",-1);
-        if(p.length!=9||!p[8].isEmpty()||!SigningDomain.current().statement("REGULATORY-STATISTICS").equals(p[0])||
+        if(p.length!=9||!p[8].isEmpty()||!domain.statement("REGULATORY-STATISTICS").equals(p[0])||
             !keyId.equals(p[1]))throw new GeneralSecurityException("publication domain or key mismatch");
         Instant issued=Instant.parse(p[2]);LocalDate from=LocalDate.parse(p[3]),to=LocalDate.parse(p[4]);
-        if(issued.isAfter(now)||!issued.plus(maxAge).isAfter(now)||to.isBefore(from)||
+        if(issued.isBefore(validFrom)||!issued.isBefore(validUntil)||now.isBefore(validFrom)||!now.isBefore(validUntil)||
+            maxAge.isNegative()||maxAge.isZero()||issued.isAfter(now)||!issued.plus(maxAge).isAfter(now)||to.isBefore(from)||
             java.time.temporal.ChronoUnit.DAYS.between(from,to)>365)throw new GeneralSecurityException("publication stale or invalid period");
         var decoder=Base64.getDecoder();
         byte[] signed=String.join("\n",Arrays.copyOf(p,6)).getBytes(StandardCharsets.US_ASCII);

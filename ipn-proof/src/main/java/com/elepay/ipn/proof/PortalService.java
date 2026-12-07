@@ -122,7 +122,8 @@ public final class PortalService {
                 var ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pins.getProperty("ec.spki"))));
                 audit(account.user,"oversight.statistics");
                 json(x,200,PublishedStatistics.read(c.path("publication.file"),account.scope,pins.getProperty("key.id"),pq,ec,now,
-                    Duration.ofSeconds(c.number("publication.max.age.seconds",1,604800))));return;
+                    Duration.ofSeconds(c.number("publication.max.age.seconds",1,604800)),Instant.parse(pins.getProperty("valid.from")),
+                    Instant.parse(pins.getProperty("valid.until")),SigningDomain.current()));return;
             }
             if(operator){
                 if(!"POST".equals(method)||!"/action/governance".equals(path)||query!=null)throw new Denied(404);

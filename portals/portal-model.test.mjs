@@ -126,3 +126,12 @@ test("structured reports preserve exact large monetary values and reject unexpec
  assert.throws(()=>parseReport(JSON.stringify({...report,columns:["participant","day","payments","secret"]}),"fee-statement"));
  assert.throws(()=>parseReport(JSON.stringify({...report,rows:[["BANK-A","2026-01-01",123,"1.0000"]]}),"fee-statement"));
 });
+
+test("regulatory publication is restricted to its signed date range and session",async()=>{
+ const {REPORT_COLUMNS}=await import("./portal-model.mjs");
+ const report={schema:"ipn-structured-report-v1",operation:"daily-statistics",asOf:"2026-01-02T00:00:00Z",columns:REPORT_COLUMNS["daily-statistics"],rows:[["2026-01-01","5","4","1","0","9007199254740993.0001","12.0","30.0","2"]]};
+ const p={schema:"ipn-portal-publication-v1",scope:"TEST-A",asOf:"2026-01-02T00:00:01Z",from:"2026-01-01",to:"2026-01-01",reportBase64:btoa(JSON.stringify(report))};
+ const out=parseSection("statistics",p,"TEST-A");assert.equal(out.items[0].settled_value,"9007199254740993.0001");assert.equal(out.period.from,p.from);
+ assert.throws(()=>parseSection("statistics",{...p,from:"2026-01-02",to:"2026-01-02"},"TEST-A"));
+ assert.throws(()=>parseSection("statistics",p,"OTHER"));assert.throws(()=>parseSection("liquidity",p,"TEST-A"));
+});
