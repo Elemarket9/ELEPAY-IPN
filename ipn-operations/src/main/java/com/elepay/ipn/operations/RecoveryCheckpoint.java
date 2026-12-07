@@ -51,6 +51,9 @@ public final class RecoveryCheckpoint {
                 """);var r=p.executeQuery()){
                 if(!r.next()||!r.getBoolean(1))throw new GeneralSecurityException("offline recovery reader required");
             }
+            try(var p=c.prepareStatement("SELECT recovery_reader_authorized()");var r=p.executeQuery()){
+                if(!r.next()||!r.getBoolean(1))throw new GeneralSecurityException("exclusive recovery reader required");
+            }
             com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
             if(com.elepay.ipn.kernel.RuntimeMode.isProduction()){
                 try(var p=c.prepareStatement("SELECT recovering,paused FROM recovery_status()");var r=p.executeQuery()){

@@ -57,7 +57,18 @@ public final class RecoveryChecks {
         check(!initial.digest().equals(RecoveryCheckpoint.capture(reader).digest()),"reservation changes checkpoint");
         try(var emergency=session("test_recovery_emergency");var maker=session("test_recovery_maker");var checker=session("test_recovery_checker");var app=core.getConnection()){
             expect("42501",()->call(app,"SELECT recovery_begin('forbidden')"));
-            long epoch=begin(emergency);
+            long epoch=Governance.beginRecovery(emergency,"synthetic recovery drill");
+            var status=Governance.recoveryStatus(maker);
+            check(status.epoch()==epoch&&status.recovering()&&status.paused(),"recovery status shows active fence");
+            expect("42501",()->Governance.recoveryStatus(app));
+            try(var read=reader.getConnection()){
+                check(Governance.recoveryStatus(read).equals(status),"independent reader sees identical recovery state");
+            }
+            execute("GRANT ipn_witness TO test_recovery_reader");
+            try{
+                try{RecoveryCheckpoint.capture(reader);throw new AssertionError("mixed recovery reader accepted");}
+                catch(java.security.GeneralSecurityException denied){/* expected */}
+            }finally{execute("REVOKE ipn_witness FROM test_recovery_reader");}
             var frozen=RecoveryCheckpoint.capture(reader);
             expect("P3001",()->mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
             expect("P3001",()->mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.REJECT));
@@ -69,11 +80,14 @@ public final class RecoveryChecks {
             expect("42501",()->approve(maker,epoch,frozen.digest()));
             review(maker,epoch,frozen.digest());
             expect("P3001",()->approve(checker,epoch,"a".repeat(64)));
-            approve(checker,epoch,frozen.digest());
+            Governance.approveRecovery(checker,epoch,frozen.digest());
+            var approved=Governance.recoveryStatus(checker);
+            check(approved.epoch()==epoch&&!approved.recovering()&&approved.paused(),"approval clears only recovery latch");
             expect("P1403",()->Governance.approve(checker,premature.id(),premature.digest()));
             expect("P1401",()->mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.ACCEPT));
             var proper=Governance.resume(maker,UUID.randomUUID(),"*","independent recovery verified");
             Governance.approve(checker,proper.id(),proper.digest());
+            check(!Governance.recoveryStatus(checker).paused(),"fresh independent resume clears global pause");
             mandates.decide(ledger,"RISK-C",held,JdbcClearingStore.Decision.ACCEPT);
             expect("P3001",()->approve(checker,epoch,frozen.digest()));
         }
