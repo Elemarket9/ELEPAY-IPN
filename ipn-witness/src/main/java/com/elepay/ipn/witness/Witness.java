@@ -293,7 +293,9 @@ public final class Witness {
                             throw new java.security.GeneralSecurityException("claim funding evidence");
                         boolean converted=verifyClaimConversion(c,intent,at,now);
                         if(converted&&released!=null)throw new java.security.GeneralSecurityException("converted claim also expired");
-                        if(released==null&&!converted)totals.merge(sponsor,intent.amount(),BigDecimal::add);
+                        int local=verifyLocalClaim(c,intent,at,now);
+                        if(local!=0&&(converted||released!=null))throw new java.security.GeneralSecurityException("conflicting claim disposition");
+                        if(released==null&&!converted&&local!=2)totals.merge(sponsor,intent.amount(),BigDecimal::add);
                     }catch(RuntimeException|java.security.GeneralSecurityException invalid){
                         add(found,sponsor,"HOLDS_MISMATCH","unverified claim reservation "+id);
                     }
@@ -347,6 +349,44 @@ public final class Witness {
                         throw new java.security.GeneralSecurityException("claim payment destination");
                 }catch(java.io.IOException|javax.xml.parsers.ParserConfigurationException|org.xml.sax.SAXException e){throw new java.security.GeneralSecurityException("claim payment parsing",e);}
                 return true;
+            }
+        }
+    }
+    /** 0=no local dispatch, 1=still encumbered, 2=verified local credit and release. */
+    private int verifyLocalClaim(Connection c,com.elepay.ipn.claims.ClaimIntent intent,java.time.Instant reserved,java.time.Instant now)
+            throws SQLException,java.security.GeneralSecurityException{
+        try(var p=c.prepareStatement("SELECT * FROM witness_claim_local(?)")){
+            p.setObject(1,intent.id());p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var row=p.executeQuery()){
+                if(!row.next())return 0;
+                var domain=com.elepay.ipn.kernel.SigningDomain.current();
+                var at=instant(row,"dispatched_at");var authorized=instant(row,"authorized_at");var until=instant(row,"usable_until");
+                var receiver=row.getString("receiver");UUID attempt=row.getObject("attempt_id",UUID.class);
+                if(!intent.sponsor().equals(receiver)||authorized.isBefore(reserved)||at.isBefore(authorized)||!at.isBefore(until)||
+                    !at.isBefore(intent.expiresAt())||at.isAfter(now))throw new java.security.GeneralSecurityException("local dispatch terms");
+                var a=com.elepay.ipn.claims.RedemptionEvidence.Attempt.forClaim(attempt,intent,receiver,row.getString("account_digest"),domain);
+                var identity=claimKeys(row,"provider",row.getString("provider"),row.getString("provider_key"),at);
+                var bank=claimKeys(row,"receiver",receiver,row.getString("receiver_key"),at);
+                var i=new com.elepay.ipn.claims.RedemptionEvidence.Signed(row.getObject("identity_reference",UUID.class),
+                    java.time.Instant.parse(row.getString("identity_issued")),row.getBytes("identity_pq"),row.getBytes("identity_ec"));
+                var o=new com.elepay.ipn.claims.RedemptionEvidence.Signed(row.getObject("ownership_reference",UUID.class),
+                    java.time.Instant.parse(row.getString("ownership_issued")),row.getBytes("ownership_pq"),row.getBytes("ownership_ec"));
+                if(!com.elepay.ipn.claims.RedemptionEvidence.verify(intent,a,
+                    new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.IDENTITY_PROVIDER,identity),i,
+                    new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,bank),o,
+                    domain,at,java.time.Duration.ofSeconds(900)))throw new java.security.GeneralSecurityException("local ownership evidence");
+                var released=instant(row,"released_at");var recorded=instant(row,"recorded_at");
+                if(recorded==null){if(released!=null)throw new java.security.GeneralSecurityException("local release without credit");return 1;}
+                var receipt=new com.elepay.ipn.claims.LocalClaimCredit(intent.id(),row.getObject("receipt_attempt",UUID.class),row.getString("receipt_receiver"),
+                    row.getString("credit_key"),row.getObject("receipt_reference",UUID.class),row.getObject("posting_reference",UUID.class),
+                    row.getString("receipt_intent"),row.getString("receipt_account"),row.getBigDecimal("receipt_amount"),
+                    java.time.Instant.parse(row.getString("credited_at_exact")),java.time.Instant.parse(row.getString("signed_at_exact")));
+                var keys=claimKeys(row,"credit",receiver,receipt.keyId(),recorded);
+                if(!attempt.equals(receipt.attempt())||recorded.isAfter(now)||(released!=null&&(released.isBefore(recorded)||released.isAfter(now)))||
+                    !receipt.verify(intent.digest(domain),a.accountDigest(),intent.amount(),at,keys,
+                        KeyAttestation.decode(row.getString("credit_attestation")),anchor,domain,recorded,row.getBytes("receipt_pq"),row.getBytes("receipt_ec")))
+                    throw new java.security.GeneralSecurityException("local credit evidence");
+                return released==null?1:2;
             }
         }
     }
