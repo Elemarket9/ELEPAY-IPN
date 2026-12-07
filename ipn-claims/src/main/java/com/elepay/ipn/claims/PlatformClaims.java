@@ -92,6 +92,36 @@ public final class PlatformClaims{
             return new Batch(batch,items);
         }
     }
+    public record FxStatus(UUID quote,UUID claim,UUID reference,String currency,BigDecimal sourceAmount,BigDecimal rate,
+        BigDecimal gross,Integer markupBps,BigDecimal markup,BigDecimal net,Instant expires,String state){}
+    public FxStatus requestFx(String cert,UUID quote,UUID claim,UUID reference,String currency,BigDecimal source)throws Exception{
+        return transaction(c->{
+            var scope=scope(c,cert);
+            if(!scope.foreign())throw new GeneralSecurityException("FX scope unavailable");
+            var r=new ClaimFxQuote.Request(quote,claim,scope.platform(),reference,scope.sponsor(),currency,source);
+            try(var p=c.prepareStatement("SELECT * FROM public.claim_platform_fx_submit(?,?,?,?,?,?)")){
+                p.setString(1,cert);p.setObject(2,r.quote());p.setObject(3,r.claim());p.setObject(4,r.platformReference());
+                p.setString(5,r.currency());p.setBigDecimal(6,r.sourceAmount());p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                try(var row=p.executeQuery()){if(!row.next())throw new SQLException("FX request receipt absent");return fxRow(row);}
+            }
+        });
+    }
+    public Optional<FxStatus> fxStatus(String cert,UUID quote)throws Exception{
+        Objects.requireNonNull(quote);
+        return transaction(c->{
+            if(!scope(c,cert).foreign())throw new GeneralSecurityException("FX scope unavailable");
+            try(var p=c.prepareStatement("SELECT * FROM public.claim_platform_fx_status(?,?)")){
+                p.setString(1,cert);p.setObject(2,quote);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                try(var row=p.executeQuery()){return row.next()?Optional.of(fxRow(row)):Optional.empty();}
+            }
+        });
+    }
+    private static FxStatus fxRow(ResultSet r)throws SQLException{
+        var expiry=r.getObject("expires_at",OffsetDateTime.class);
+        return new FxStatus(r.getObject("quote_id",UUID.class),r.getObject("claim_id",UUID.class),r.getObject("platform_reference",UUID.class),
+            r.getString("currency"),r.getBigDecimal("source_amount"),r.getBigDecimal("rate"),r.getBigDecimal("gross_ghs"),
+            r.getObject("markup_bps",Integer.class),r.getBigDecimal("markup_ghs"),r.getBigDecimal("net_ghs"),expiry==null?null:expiry.toInstant(),r.getString("state"));
+    }
     private static Scope scope(Connection c,String cert)throws Exception{
         if(cert==null||!cert.matches("[0-9a-f]{64}"))throw new GeneralSecurityException("invalid peer");
         try(var p=c.prepareStatement("SELECT * FROM public.claim_platform_auth(?)")){

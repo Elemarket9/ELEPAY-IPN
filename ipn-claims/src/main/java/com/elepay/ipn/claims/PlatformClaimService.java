@@ -68,7 +68,7 @@ public final class PlatformClaimService{
                     respond(e,405,"{\"error\":\"method_not_allowed\"}");return;
                 }
                 String path=e.getRequestURI().getRawPath();
-                if(!Set.of("/v1/payouts","/v1/payouts/status","/v1/payouts/batches","/v1/payouts/batches/status").contains(path)){
+                if(!Set.of("/v1/payouts","/v1/payouts/status","/v1/payouts/batches","/v1/payouts/batches/status","/v1/fx/quotes","/v1/fx/quotes/status").contains(path)){
                     respond(e,404,"{\"error\":\"not_found\"}");return;
                 }
                 var types=e.getRequestHeaders().get("Content-Type");
@@ -87,6 +87,13 @@ public final class PlatformClaimService{
                         var batch=parseBatch(body);respond(e,202,json(service.submitBatch(fingerprint,batch.id(),batch.items())));
                     }else if(path.equals("/v1/payouts/batches/status")){
                         var result=service.batchStatus(fingerprint,uuid(body));
+                        if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
+                    }else if(path.equals("/v1/fx/quotes")){
+                        String[] fields=body.split("\n",-1);
+                        if(fields.length!=5||!fields[4].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?"))throw new IllegalArgumentException("FX format");
+                        respond(e,202,json(service.requestFx(fingerprint,uuid(fields[0]),uuid(fields[1]),uuid(fields[2]),fields[3],new BigDecimal(fields[4]))));
+                    }else if(path.equals("/v1/fx/quotes/status")){
+                        var result=service.fxStatus(fingerprint,uuid(body));
                         if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
                     }else{
                         var result=service.status(fingerprint,uuid(body));
@@ -130,6 +137,15 @@ public final class PlatformClaimService{
         for(var item:b.items())items.add("{\"ordinal\":"+item.ordinal()+",\"reference\":\""+item.reference()+"\",\"payout\":"+json(item.status())+"}");
         return "{\"batchId\":\""+b.batch()+"\",\"items\":"+items+"}";
     }
+    private static String json(PlatformClaims.FxStatus q){
+        if(!q.currency().matches("[A-Z]{3}")||!q.state().matches("[A-Z_]+"))throw new IllegalStateException("FX response encoding");
+        return "{\"quoteId\":\""+q.quote()+"\",\"claimId\":\""+q.claim()+"\",\"reference\":\""+q.reference()+
+            "\",\"sourceCurrency\":\""+q.currency()+"\",\"sourceAmount\":\""+q.sourceAmount().toPlainString()+
+            "\",\"targetCurrency\":\"GHS\",\"rate\":"+decimal(q.rate())+",\"grossGhs\":"+decimal(q.gross())+
+            ",\"markupBps\":"+q.markupBps()+",\"markupGhs\":"+decimal(q.markup())+",\"netGhs\":"+decimal(q.net())+
+            ",\"expiresAt\":"+(q.expires()==null?"null":"\""+q.expires()+"\"")+",\"status\":\""+q.state()+"\"}";
+    }
+    private static String decimal(BigDecimal v){return v==null?"null":"\""+v.toPlainString()+"\"";}
     private static UUID uuid(String value){UUID id=UUID.fromString(value);if(!id.toString().equals(value))throw new IllegalArgumentException("UUID format");return id;}
     private static String json(PlatformClaims.Status s){
         if(!s.state().matches("[A-Z_]+"))throw new IllegalStateException("status encoding");
@@ -150,7 +166,7 @@ public final class PlatformClaimService{
             return new ClaimIdentity(integer(p,"identity.version",1,Integer.MAX_VALUE),secret,provider,domain);
         }finally{Arrays.fill(pin,'\0');}
     }
-    private static SSLContext tls(Properties p)throws Exception{
+    static SSLContext tls(Properties p)throws Exception{
         char[] pass=SecretFiles.readChars(Path.of(req(p,"tls.key.password.file")));
         char[] trustPass=SecretFiles.readChars(Path.of(req(p,"tls.trust.password.file")));
         try{
@@ -163,8 +179,8 @@ public final class PlatformClaimService{
         Path p=Path.of(filename);SecretFiles.requirePrivate(p);var k=KeyStore.getInstance("PKCS12");
         try(var in=Files.newInputStream(p,LinkOption.NOFOLLOW_LINKS)){k.load(in,pass);}return k;
     }
-    private static String req(Properties p,String key){String v=p.getProperty(key);if(v==null||v.isBlank())throw new IllegalArgumentException("missing configuration "+key);return v;}
-    private static int integer(Properties p,String key,int min,int max){int v=Integer.parseInt(req(p,key));if(v<min||v>max)throw new IllegalArgumentException("configuration range "+key);return v;}
+    static String req(Properties p,String key){String v=p.getProperty(key);if(v==null||v.isBlank())throw new IllegalArgumentException("missing configuration "+key);return v;}
+    static int integer(Properties p,String key,int min,int max){int v=Integer.parseInt(req(p,key));if(v<min||v>max)throw new IllegalArgumentException("configuration range "+key);return v;}
     private static final class Rate{
         private final int limit;private long second;private int used;
         Rate(int limit){this.limit=limit;}
