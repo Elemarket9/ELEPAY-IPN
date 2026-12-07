@@ -56,7 +56,7 @@ public final class ConfigurationChecks {
         try(Stream<Path> files=Files.walk(root)){
             for(Path f:(Iterable<Path>)files.filter(p->p.toString().endsWith(".java")&&p.toString().contains("/src/main/")&&!p.endsWith("Settings.java"))::iterator){
                 var lines=Files.readAllLines(f);
-                for(int i=0;i<lines.size();i++)if(lines.get(i).matches(".*SET LOCAL (lock|statement|idle_in_transaction_session)_timeout.*"))
+                for(int i=0;i<lines.size();i++)if(lines.get(i).matches("(?i).*SET\\s+LOCAL\\s+(lock|statement|idle_in_transaction_session)_timeout.*"))
                     raw.append("\n  ").append(root.relativize(f)).append(':').append(i+1);
             }
         }

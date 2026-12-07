@@ -78,6 +78,8 @@ public final class CoreFinality {
             SELECT k.ml_dsa,k.ecdsa FROM finality_bound_key(?) k
             WHERE current_database() ~ '^elepay_ipn_[a-z0-9_]+$'
               AND NOT has_schema_privilege(session_user,'public','CREATE')
+              AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+              AND NOT has_function_privilege(session_user,'public.ipn_decide(text,uuid,boolean)','EXECUTE')
               AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
                 WHERE n.nspname='public' AND t.relkind IN ('r','p','v','m','f')
                 AND (has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
