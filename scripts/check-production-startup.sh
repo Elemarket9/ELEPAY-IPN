@@ -14,7 +14,8 @@ done
 if out=$(env IPN_ENV=production IPN_RESPONSE_BACKEND=development-file IPN_RESPONSE_PQ_PKCS8=/dev/null IPN_GATEWAY_BIND=10.0.0.5:8443 \
     java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.gateway.ProductionGatewayService BANK-A 2>&1); then
   echo 'production gateway started with development components' >&2; exit 1; fi
-grep -q "IPN_RESPONSE_PQ_PKCS8" <<<"$out" && grep -q "IPN_DB_URL" <<<"$out"
+grep -q "IPN_RESPONSE_PQ_PKCS8" <<<"$out" || { echo "$out" >&2; exit 1; }
+grep -q "IPN_DB_URL" <<<"$out" || { echo "$out" >&2; exit 1; }
 if env IPN_ENV=development java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.gateway.ProductionGatewayService BANK-A >/dev/null 2>&1; then
   echo 'production gateway started in development mode' >&2; exit 1; fi
 for role in clearing-production finality-production authority-production; do
@@ -58,3 +59,24 @@ for role in clearing-production authority-production finality-production gateway
 done
 IPN_ENV=production java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionSigningChecks
 echo "PASS: production money roles refuse development components; clearing validates participant before database access"
+
+# Verify the actual production data-source factory, not only the environment preflight.
+secret=$(mktemp)
+trap 'rm -f "$secret"' EXIT
+chmod 600 "$secret"
+printf '%s' 'disposable-mounted-test-password' > "$secret"
+export IPN_ENV=production IPN_STARTUP_DB_USER=test_login
+export IPN_STARTUP_DB_URL='jdbc:postgresql://127.0.0.1/elepay_ipn_startup_test?sslmode=verify-full'
+export IPN_STARTUP_DB_PASSWORD_FILE="$secret"
+java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionDatabaseChecks
+chmod 644 "$secret"
+if out=$(java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionDatabaseChecks 2>&1); then
+  echo 'world-readable database password accepted' >&2; exit 1
+fi
+grep -q 'IPN_STARTUP_DB_PASSWORD_FILE' <<<"$out" || { echo "$out" >&2; exit 1; }
+chmod 600 "$secret"
+if out=$(env IPN_STARTUP_DB_PASSWORD=disposable-test-only java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionDatabaseChecks 2>&1); then
+  echo 'raw production password accepted' >&2; exit 1
+fi
+grep -q 'IPN_STARTUP_DB_PASSWORD' <<<"$out" || { echo "$out" >&2; exit 1; }
+echo 'PASS: production JDBC factory reads only private password files'
