@@ -27,6 +27,7 @@ public final class Ipn {
 
     private static final Map<String,Role> ROLES = new LinkedHashMap<>();
     static {
+        ROLES.put("platform-webhook-production", com.elepay.ipn.claims.ClaimWebhookWorker::main);
         ROLES.put("platform-fx-production", com.elepay.ipn.claims.PlatformFxWorker::main);
         ROLES.put("platform-claims-production", com.elepay.ipn.claims.PlatformClaimService::main);
         ROLES.put("gateway", NativeParticipantService::main);          // one per participant, its own gateway login

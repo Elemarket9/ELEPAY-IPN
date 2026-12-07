@@ -20,7 +20,7 @@ BEGIN
  pg_has_role(r.oid,'ipn_app','MEMBER') OR pg_has_role(r.oid,'ipn_gateway','MEMBER') OR pg_has_role(r.oid,'ipn_authority','MEMBER')
  OR pg_has_role(r.oid,'ipn_finality','MEMBER') OR pg_has_role(r.oid,'ipn_security_monitor','MEMBER')
  OR pg_has_role(r.oid,'ipn_security_auditor','MEMBER') OR pg_has_role(r.oid,'ipn_risk_worker','MEMBER')
- OR pg_has_role(r.oid,'ipn_risk_reader','MEMBER') OR pg_has_role(r.oid,'ipn_recovery_reader','MEMBER') OR pg_has_role(r.oid,'ipn_claim_intake','MEMBER'))
+ OR pg_has_role(r.oid,'ipn_risk_reader','MEMBER') OR pg_has_role(r.oid,'ipn_recovery_reader','MEMBER') OR pg_has_role(r.oid,'ipn_claim_intake','MEMBER') OR pg_has_role(r.oid,'ipn_claim_webhook','MEMBER'))
  AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication
  OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_has_role(r.oid,c.relowner,'MEMBER'))
  OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prosecdef AND pg_has_role(r.oid,p.proowner,'MEMBER'))
@@ -29,10 +29,12 @@ BEGIN
  SELECT string_agg(r.rolname,', ') INTO unsafe FROM pg_roles r WHERE r.rolcanlogin AND
  (SELECT count(*) FROM pg_roles g WHERE g.rolname IN ('ipn_app','ipn_gateway','ipn_authority','ipn_finality',
     'ipn_maker','ipn_checker','ipn_emergency','ipn_security_monitor','ipn_security_auditor',
-    'ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness','ipn_claim_intake')
+    'ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness','ipn_claim_intake','ipn_claim_webhook')
   AND pg_has_role(r.oid,g.oid,'MEMBER'))>1;
  IF unsafe IS NOT NULL THEN RAISE EXCEPTION 'overlapping service or governance roles: %',unsafe; END IF;
- IF has_function_privilege('ipn_claim_intake','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+ IF has_function_privilege('ipn_claim_webhook','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+ OR has_function_privilege('ipn_claim_webhook','public.ipn_decide(text,uuid,boolean)','EXECUTE')
+ OR has_function_privilege('ipn_claim_intake','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
  OR has_function_privilege('ipn_claim_intake','public.ipn_decide(text,uuid,boolean)','EXECUTE')
  OR has_function_privilege('ipn_app','public.authority_record(text,uuid,text,jsonb)','EXECUTE')
  OR has_function_privilege('ipn_gateway','public.authority_record(text,uuid,text,jsonb)','EXECUTE')
