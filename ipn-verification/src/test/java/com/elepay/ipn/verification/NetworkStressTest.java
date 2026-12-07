@@ -364,6 +364,7 @@ public final class NetworkStressTest {
                 pct(lat, 0.50), pct(lat, 0.95), pct(lat, 0.99), lat.getLast());
         System.out.printf(Locale.ROOT, "STRESS INTEGRITY: journal_postings=%d (settled %d) double_postings=%d money_total=%s expected=%s conserved=%s reserved=%s open_amount=%s reconcile=%s avg_lock_waiters=%.2f%n",
             postings, settled, doubles, held.toPlainString(), expected.toPlainString(), held.compareTo(expected) == 0, reserved.toPlainString(), pending.toPlainString(), reconciles, avgLockWaiters);
+        reportStages(settled);
         System.out.println("STRESS MESSAGE OUTCOMES:" + results);
         System.out.println("STRESS DEADLINE: receiving banks have payee_response_deadline_seconds="
             + count(owner, "SELECT value FROM ipn_settings WHERE key='payee_response_deadline_seconds'")
@@ -376,6 +377,36 @@ public final class NetworkStressTest {
             || admissionFailures.get() != 0 || answerFailures.get() != 0
             || settled + rejected + forgedRefused.get() + refusedAtGateway.get() + (scenario ? overLimitDone(owner) : 0) != total) {
             throw new IllegalStateException("stress run failed integrity or completion checks");
+        }
+    }
+
+    /** Diagnostic only: split settlement latency at durable milestones using one database clock. */
+    private void reportStages(int settled)throws SQLException {
+        String[] stages={"credit_authority","authority_to_reserve","reserve_to_reply","reply_authority","authority_to_settle"};
+        var samples=new ArrayList<List<Long>>();
+        for(String stage:stages)samples.add(new ArrayList<>());
+        try(var c=owner.getConnection();var p=c.prepareStatement("""
+                SELECT (extract(epoch FROM (credit.created_at - admission.accepted_at))*1000)::bigint,
+                       (extract(epoch FROM (t.created_at - credit.created_at))*1000)::bigint,
+                       (extract(epoch FROM (reply.accepted_at - t.created_at))*1000)::bigint,
+                       (extract(epoch FROM (decision.created_at - reply.accepted_at))*1000)::bigint,
+                       (extract(epoch FROM (t.decided_at - decision.created_at))*1000)::bigint
+                FROM transfers t
+                JOIN authenticated_requests admission ON (admission.participant,admission.request_id)=(t.sender,t.source_request)
+                JOIN financial_authorizations credit USING (participant,request_id)
+                JOIN iso_processing_results result ON result.uetr=t.id AND result.participant=t.receiver AND result.status='ACSC'
+                JOIN authenticated_requests reply ON (reply.participant,reply.request_id)=(result.participant,result.request_id)
+                  AND reply.operation='pacs.002'
+                JOIN financial_authorizations decision ON (decision.participant,decision.request_id)=(reply.participant,reply.request_id)
+                WHERE t.sender LIKE 'STRESS-%' AND t.state='SETTLED_FINAL'
+                """);var r=p.executeQuery()){
+            while(r.next())for(int i=0;i<stages.length;i++)samples.get(i).add(r.getLong(i+1));
+        }
+        for(int i=0;i<stages.length;i++){
+            var data=samples.get(i);data.sort(null);
+            if(!data.isEmpty())System.out.printf(Locale.ROOT,
+                "STRESS STAGE: %s samples=%d/%d p50_ms=%d p95_ms=%d p99_ms=%d%n",
+                stages[i],data.size(),settled,pct(data,0.50),pct(data,0.95),pct(data,0.99));
         }
     }
 

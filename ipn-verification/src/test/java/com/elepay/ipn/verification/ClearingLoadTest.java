@@ -30,6 +30,15 @@ public final class ClearingLoadTest {
     private static final List<Integer> lockSamples=Collections.synchronizedList(new ArrayList<>());
     private static final java.util.concurrent.ConcurrentHashMap<String,Integer> lockKinds=new java.util.concurrent.ConcurrentHashMap<>();
 
+    // Do not dump JDBC messages or detail: they can include SQL values. SQLSTATE is enough to classify a failure.
+    private static String failureKind(Exception failure){
+        for(Throwable cause=failure;cause!=null;cause=cause.getCause()){
+            if(cause instanceof SQLException sql&&sql.getSQLState()!=null)
+                return failure.getClass().getSimpleName()+"[SQLSTATE="+sql.getSQLState()+"]";
+        }
+        return failure.getClass().getSimpleName();
+    }
+
     public static void main(String[] args)throws Exception{
         int banks=arg(args,0,8),rounds=arg(args,1,5),perRound=arg(args,2,600),workers=arg(args,3,16),preparers=arg(args,4,8);
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
@@ -61,7 +70,11 @@ public final class ClearingLoadTest {
         // Provision once, before concurrent preparation. Each fixture has separate keys but shares the
         // single active gateway identity. Do not race CREATE ROLE / gateway_principals.
         for(String id:ids)fixtures.getFirst().gatewayLogin(id);
-        for(var fixture:fixtures)for(String id:ids)fixture.signer(id);
+        for(var fixture:fixtures){
+            for(String id:ids)fixture.signer(id);
+            // All fixtures use the same authority login. Concurrent CREATE ROLE can raise 23505, not duplicate_object.
+            fixture.prepareAuthority();
+        }
         for(int round=1;round<=rounds;round++){
             // Prepare (untimed for the clearing figure): signed debit + signed receiver acceptance, both verified.
             var batch=new ConcurrentLinkedQueue<Payment>();
@@ -78,7 +91,7 @@ public final class ClearingLoadTest {
                     var p=new Payment(s,d,UUID.randomUUID(),r.nextInt(1,900)+"."+String.format("%02d",r.nextInt(100)));
                     try{if(fx.authorize(p.sender(),p.receiver(),p.id(),p.amount())
                             &&fx.authorizeDecision(p.receiver(),p.id(),JdbcClearingStore.Decision.ACCEPT))batch.add(p);}
-                    catch(Exception e){failureKinds.add("prepare:"+e.getClass().getSimpleName());}
+                    catch(Exception e){failureKinds.add("prepare:"+failureKind(e));}
                 }
                 return null;
             });}
