@@ -42,7 +42,7 @@ public final class ClaimRecoveryWorker{
                 }catch(SQLException e){
                     // Never suppress infrastructure, privilege, or unexpected database errors.
                     String state=e.getSQLState();
-                    if(state==null||!(state.startsWith("P34")||state.startsWith("P35")||state.equals("P1001")))throw e;
+                    if(state==null||!Set.of("P3403","P3404","P3405","P3407","P3501","P3503","P1001").contains(state))throw e;
                     deferred++;
                 }
                 cursors.put(action,id);
@@ -84,12 +84,18 @@ public final class ClaimRecoveryWorker{
         var worker=new ClaimRecoveryWorker(Database.dataSource("IPN_DB"),args[0],Settings.getInt(Settings.Key.CLEARING_PAYMENT_BATCH));
         int poll=Settings.getInt(Settings.Key.CLEARING_SWEEP_MS);
         Backlog last=null;
+        long lastSample=0;
+        long sampleInterval=java.time.Duration.ofSeconds(Settings.getInt(Settings.Key.CLEARING_METRICS_WINDOW_SECONDS)).toNanos();
         while(!Thread.currentThread().isInterrupted()){
             try{
                 var pass=worker.runOnce();
-                var backlog=worker.backlog();
                 if(pass.examined()>0)System.out.println("Claim recovery pass: "+pass);
-                if(!backlog.equals(last)){System.out.println("Claim recovery backlog: "+backlog);last=backlog;}
+                long now=System.nanoTime();
+                if(last==null||now-lastSample>=sampleInterval){
+                    var backlog=worker.backlog();
+                    if(!backlog.equals(last))System.out.println("Claim recovery backlog: "+backlog);
+                    last=backlog;lastSample=now;
+                }
             }catch(SQLException failure){
                 System.err.println("Claim recovery unavailable: "+Objects.toString(failure.getSQLState(),"unknown"));
                 // The next pass rechecks journal and recovery fences. No money operation is retried blindly.

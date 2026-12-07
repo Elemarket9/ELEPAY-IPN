@@ -65,9 +65,9 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         long ms=Duration.between(Instant.now(),claim.expiresAt()).toMillis();
         if(ms>=0)Thread.sleep(ms+20);
         try(var workers=Executors.newFixedThreadPool(2)){
-            var a=workers.submit(()->money.expire(claim.id()));
+            var a=workers.submit(()->new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).runOnce());
             var b=workers.submit(()->money.expire(claim.id()));
-            assertEquals(ClaimReservations.State.EXPIRED,a.get());assertEquals(a.get(),b.get());
+            a.get();assertEquals(ClaimReservations.State.EXPIRED,b.get());
         }
         assertEquals(ClaimReservations.State.EXPIRED,money.reserve(claim.id()));
         refused(authorityDb,"42501","SELECT * FROM claim_worker_candidates('"+BANK+"','RESERVE',NULL,10)");
@@ -193,6 +193,10 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals("P3501",assertThrows(SQLException.class,()->money.finishLocal(local.id())).getSQLState());
         assertThrows(GeneralSecurityException.class,()->authority.authorize(req));
         assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));
+        var unknown=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32);
+        assertEquals(1,unknown.backlog().unknownLocalCredit());
+        unknown.runOnce();
+        assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));
         assertTrue(store.reconcile());
         Instant signed=Instant.now().truncatedTo(ChronoUnit.MICROS);
         var receipt=new LocalClaimCredit(local.id(),a.id(),sponsor.participant(),sponsor.keyId(),UUID.randomUUID(),UUID.randomUUID(),
@@ -207,8 +211,9 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));
         refused(authorityDb,"42501","SELECT ipn_claim_local_finish('"+local.id()+"')");
         try(var workers=Executors.newFixedThreadPool(2)){
-            var first=workers.submit(()->money.finishLocal(local.id()));var second=workers.submit(()->money.finishLocal(local.id()));
-            assertEquals(ClaimReservations.State.LOCAL_COMPLETED,first.get());assertEquals(first.get(),second.get());
+            var first=workers.submit(()->new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).runOnce());
+            var second=workers.submit(()->money.finishLocal(local.id()));
+            first.get();assertEquals(ClaimReservations.State.LOCAL_COMPLETED,second.get());
         }
         assertEquals(dispatched,money.beginLocal(a.id()));
         assertEquals(ClaimReservations.State.LOCAL_COMPLETED,money.expire(local.id()));
@@ -217,6 +222,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,scalar(owner,"SELECT count(*) FROM transfers WHERE id='"+a.id()+"'").signum());
         assertEquals(0,scalar(owner,"SELECT count(*) FROM journal WHERE transfer='"+a.id()+"'").signum());
         assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_local_releases WHERE claim_id='"+local.id()+"'").intValueExact());
+        assertEquals(0,new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog().unknownLocalCredit());
         verifyDiscovery(local,authorityDb,anchor,sponsor,iv,false);
         assertTrue(store.reconcile());
     }
