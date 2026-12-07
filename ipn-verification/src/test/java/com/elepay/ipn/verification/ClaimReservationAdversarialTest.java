@@ -259,6 +259,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             ownershipProof(a,sponsor,RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,from,until)));
         money.beginLocal(a.id());
         var before=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog();
+        claimStatus(a,"PROCESSING");
         var gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
         var checker=new TestMandates.Signer(BANK,"noncredit-checker",sponsor.cert(),KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),gen.generateKeyPair());
         var att=KeyAttestation.issue(BANK,checker.keyId(),checker.pq().getPublic(),checker.ec().getPublic(),from,until,
@@ -304,10 +305,20 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         var credit=new LocalClaimCredit(claim.id(),a.id(),BANK,sponsor.keyId(),UUID.randomUUID(),UUID.randomUUID(),claim.digest(domain),a.accountDigest(),claim.amount(),now,now);
         var m=credit.message(domain);var proof=TestMandates.sign(sponsor,m.operation(),m.requestId(),m.timestamp(),m.body());
         assertThrows(GeneralSecurityException.class,()->new LocalClaimCreditAuthority(db,domain,anchor).confirm(credit,proof.pq(),proof.ec()));
+        // Partner status (V090): a definitive closure is NOT_CREDITED, never PROCESSING forever and never PAID.
+        claimStatus(a,"NOT_CREDITED");
         assertEquals(ClaimReservations.State.LOCAL_PENDING,money.expire(claim.id()));
         assertEquals("P3501",assertThrows(SQLException.class,()->money.finishLocal(claim.id())).getSQLState());
         refused(runtime,"42501","SELECT * FROM id_claim_local_noncredit");
         assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));assertTrue(store.reconcile());
+    }
+    private void claimStatus(RedemptionEvidence.Attempt a,String state)throws Exception{
+        var m=new HybridVerifier.Message(BANK,"unused","ipn.claim.status",UUID.randomUUID(),Instant.now(),
+            a.id().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        var reply=new com.elepay.ipn.gateway.NativeParticipantApi(mandates.gatewayLogin(BANK)).respond(m);
+        assertEquals(200,reply.status(),reply.json());
+        assertTrue(reply.json().contains("\"route\":\"LOCAL\"")&&reply.json().contains("\"state\":\""+state+"\""),reply.json());
+        assertTrue(reply.json().contains("\"paidAt\":null"),reply.json());
     }
     private void verifyLocalDispatch(TestMandates.Signer sponsor,RedemptionEvidence.Attempt a,String action,String state)throws Exception{
         byte[] body=a.id().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII);
