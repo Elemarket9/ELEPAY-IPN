@@ -39,10 +39,10 @@ public final class FinancialRiskService {
                         try{
                             int liquidity=observeLiquidity(db,actor);
                             if(liquidity>0)System.err.println("IPN liquidity review: "+actor+" signals="+liquidity);
-                            for(int i=0;i<16;i++){
+                            for(int i=0;i<Settings.getInt(Settings.Key.RISK_BATCH);i++){
                                 int score=evaluate(db,actor);
                                 if(score<0)break;
-                                if(score>=70)System.err.println("IPN risk review: "+actor+" score="+score);
+                                if(score>=Settings.getInt(Settings.Key.RISK_LOG_SCORE))System.err.println("IPN risk review: "+actor+" score="+score);
                             }
                         }catch(SQLException failure){System.err.println("Risk evaluation deferred: "+actor+" "+failure.getSQLState());}
                     }

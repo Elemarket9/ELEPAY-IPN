@@ -56,6 +56,8 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_FINALITY_POLL_MS` | 250 | 10–60000 | Milliseconds between finality evidence passes. |
 | `IPN_FINALITY_BATCH` | 16 | 1–1000 | Finality evidence items signed per pass. |
 | `IPN_SECURITY_MONITOR_POLL_MS` | 1000 | 100–60000 | Milliseconds between security monitor evaluations. |
+| `IPN_RISK_BATCH` | 16 | 1–1000 | Risk evaluations per institution in a single pass. |
+| `IPN_RISK_LOG_SCORE` | 70 | 0–100 | Minimum shadow risk score to log for operator review; does not authorize financial action. |
 | `IPN_RISK_POLL_MS` | 1000 | 100–60000 | Milliseconds between financial risk worker passes. |
 | `IPN_WITNESS_POLL_MS` | 1000 | 100–60000 | Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance. |
 | `IPN_WITNESS_JOURNAL_BATCH` | 500 | 1–10000 | Ledger entries the witness reads per query while catching up. |
@@ -143,3 +145,5 @@ Before onboarding any participant or key, migrate a **fresh** database and, as i
 Production independent authority requires the pinned scheme trust anchor (`IPN_AUTHORITY_ANCHOR_KEY_ID`, `IPN_AUTHORITY_ANCHOR_PQ`, `IPN_AUTHORITY_ANCHOR_EC`) before opening its database pool. Customer observations now reference the exact independent debit authorization. Historical observations remain unchanged. Concurrent branch instructions from the same payer serialize identity checks; a conflicting pending holder creates a mandatory sending-bank review, even before the first transfer settles. The database setting `customer_review_max_age_seconds` governs review admission and confirmation freshness (default 300, validated range 10–900 seconds). It does not waive sender-only approval or the signed payment digest. Configure thresholds with participating institutions; no live NIA integration or identity-provider certification is claimed.
 
 Phase 07: clearing and independent authority immediately drain successful work rather than sleeping after every nonempty batch; failures/idle polls retain the configured backoff. Health requests use a bounded queue. Authority batch size remains governed by `authority_batch_size`; its scheduling interleaves institutions by queue rank. A benchmark is not production acceptance: the disposable clearing-only harness must settle every requested payment, conserve funds and reconcile, and does not measure bank gateways or HSM throughput.
+
+Production governance uses `IPN_GOVERNANCE_DB_URL`, `IPN_GOVERNANCE_DB_USER` and a private `IPN_GOVERNANCE_DB_PASSWORD_FILE`; the role is assigned by the database, not a CLI flag. `governance_approval_seconds` (60–900 seconds; default 900) is a governed setting for new proposals. See GOVERNANCE.md for operator commands.

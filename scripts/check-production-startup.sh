@@ -65,6 +65,16 @@ if out=$(env -u IPN_AUTHORITY_ANCHOR_KEY_ID -u IPN_AUTHORITY_ANCHOR_PQ -u IPN_AU
   echo 'production authority accepted missing identity trust anchor' >&2; exit 1
 fi
 grep -q 'IPN_AUTHORITY_ANCHOR_KEY_ID' <<<"$out" || { echo "$out" >&2; exit 1; }
+for role in governance-production security-monitor-production risk-production audit-export-production; do
+  if out=$(env IPN_ENV=development java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
+    echo "Production role accepted development mode: $role" >&2; exit 1
+  fi
+  grep -q 'IPN_ENV' <<<"$out" || { echo "$out" >&2; exit 1; }
+  if out=$(env IPN_ENV=production IPN_RESPONSE_PQ_PKCS8=/nonexistent/software-key java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
+    echo "Production role accepted development key: $role" >&2; exit 1
+  fi
+  grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "$out" >&2; exit 1; }
+done
 IPN_ENV=production java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionSigningChecks
 echo "PASS: production money roles refuse development components; clearing validates participant before database access"
 
