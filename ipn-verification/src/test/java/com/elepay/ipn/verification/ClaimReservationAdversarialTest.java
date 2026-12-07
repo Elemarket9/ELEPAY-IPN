@@ -150,8 +150,47 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(1,scalar(owner,"SELECT count(*) FROM journal WHERE transfer='"+a.id()+"'").intValueExact());
         assertEquals("ACSC",processor.process(bank.participant(),acceptance).status());
         assertEquals(ClaimReservations.State.CONVERTED,money.expire(claim.id()));
+        verifyCredit(claim,a,bank,authorityDb,anchor);
         exec(owner,"UPDATE claim_payout_keys SET disabled_at=clock_timestamp() WHERE receiver='"+bank.participant()+"'");
         assertThrows(GeneralSecurityException.class,()->authority.authorize(req));
+    }
+    private void verifyCredit(ClaimIntent claim,RedemptionEvidence.Attempt a,TestMandates.Signer bank,PGSimpleDataSource authorityDb,TrustAnchor anchor)throws Exception{
+        String paymentHash,journalHash;Instant credited;
+        try(var c=owner.getConnection();var p=c.prepareStatement("SELECT t.payload_hash,encode(j.entry_hash,'hex'),t.decided_at FROM transfers t JOIN journal j ON j.transfer=t.id WHERE t.id=?")){
+            p.setObject(1,a.id());try(var row=p.executeQuery()){
+                assertTrue(row.next());paymentHash=row.getString(1);journalHash=row.getString(2);
+                credited=row.getObject(3,OffsetDateTime.class).toInstant().plus(1,ChronoUnit.MICROS);
+            }
+        }
+        Instant signed=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        UUID posting=UUID.randomUUID();
+        var receipt=new ClaimCreditReceipt(claim.id(),a.id(),bank.participant(),bank.keyId(),UUID.randomUUID(),posting,
+            claim.digest(domain),a.accountDigest(),claim.amount(),paymentHash,journalHash,credited,signed);
+        var proof=TestMandates.sign(bank,receipt.message(domain).operation(),receipt.reference(),signed,receipt.message(domain).body());
+        var credit=new ClaimCreditAuthority(authorityDb,domain,anchor);
+        assertThrows(GeneralSecurityException.class,()->credit.confirm(receipt,proof.pq(),proof.ec()));
+        try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO claim_credit_keys(receiver,key_id) VALUES(?,?)")){
+            p.setString(1,bank.participant());p.setString(2,bank.keyId());p.executeUpdate();
+        }
+        var changed=new ClaimCreditReceipt(claim.id(),a.id(),bank.participant(),bank.keyId(),receipt.reference(),posting,
+            claim.digest(domain),"d".repeat(64),claim.amount(),paymentHash,journalHash,credited,signed);
+        assertThrows(GeneralSecurityException.class,()->credit.confirm(changed,proof.pq(),proof.ec()));
+        var result=credit.confirm(receipt,proof.pq(),proof.ec());
+        assertEquals("BENEFICIARY_CREDIT_ATTESTED",result.state());
+        assertEquals(result,credit.confirm(receipt,proof.pq(),proof.ec()));
+        Instant retryTime=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var retry=new ClaimCreditReceipt(claim.id(),a.id(),bank.participant(),bank.keyId(),UUID.randomUUID(),posting,
+            claim.digest(domain),a.accountDigest(),claim.amount(),paymentHash,journalHash,credited,retryTime);
+        var retryProof=TestMandates.sign(bank,retry.message(domain).operation(),retry.reference(),retryTime,retry.message(domain).body());
+        assertEquals(result,credit.confirm(retry,retryProof.pq(),retryProof.ec()));
+        var conflict=new ClaimCreditReceipt(claim.id(),a.id(),bank.participant(),bank.keyId(),UUID.randomUUID(),UUID.randomUUID(),
+            claim.digest(domain),a.accountDigest(),claim.amount(),paymentHash,journalHash,credited,retryTime);
+        var conflictingProof=TestMandates.sign(bank,conflict.message(domain).operation(),conflict.reference(),retryTime,conflict.message(domain).body());
+        assertEquals("23505",assertThrows(SQLException.class,()->credit.confirm(conflict,conflictingProof.pq(),conflictingProof.ec())).getSQLState());
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_credit_receipts WHERE claim_id='"+claim.id()+"'").intValueExact());
+        refused(runtime,"42501","SELECT * FROM id_claim_credit_receipts");
+        refused(runtime,"42501","UPDATE id_claim_credit_receipts SET amount=1");
+        assertEquals(0,total(bank.participant()).compareTo(new BigDecimal("1040")));
     }
     private UUID admit(TestMandates.Signer signer,String op,String target,String msg,Instant at,String xml)throws Exception{
         var profile=new com.elepay.ipn.iso.IsoProfile();
