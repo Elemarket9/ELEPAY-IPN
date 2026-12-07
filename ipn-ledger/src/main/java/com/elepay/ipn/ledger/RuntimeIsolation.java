@@ -28,7 +28,7 @@ public final class RuntimeIsolation {
                        'governance_proposals','governance_audit','customer_payment_observations',
                        'customer_review_requirements','customer_review_decisions','participants','participant_event_cursor',
                        'authenticated_requests','ingress_inbox','native_dispatch_leases','funding_instructions',
-                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references')
+                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references','id_claim_conversions')
                     AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                       OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')

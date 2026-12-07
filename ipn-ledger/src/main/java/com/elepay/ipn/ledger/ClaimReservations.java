@@ -11,7 +11,7 @@ import java.util.UUID;
 public final class ClaimReservations {
     private final DataSource db;
     public ClaimReservations(DataSource db){this.db=Objects.requireNonNull(db);}
-    public enum State { RESERVED, EXPIRED }
+    public enum State { RESERVED, EXPIRED, CONVERTED }
     public State reserve(UUID claim)throws SQLException{return run("SELECT public.ipn_claim_reserve(?)",claim);}
     public State expire(UUID claim)throws SQLException{return run("SELECT public.ipn_claim_expire(?)",claim);}
     private State run(String sql,UUID claim)throws SQLException{

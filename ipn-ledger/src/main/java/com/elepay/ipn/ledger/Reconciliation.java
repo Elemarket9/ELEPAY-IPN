@@ -62,7 +62,7 @@ final class Reconciliation {
                        UNION ALL SELECT sponsor,stripe,amount FROM claim_holds WHERE open),
                    holds AS (SELECT sender,sum(amount) AS amount FROM pending GROUP BY sender),
                    streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient),
-                   admission_rows AS (SELECT sender AS participant,admission_day AS business_day,stripe,amount FROM transfers
+                   admission_rows AS (SELECT sender AS participant,admission_day AS business_day,stripe,amount FROM transfers t WHERE NOT EXISTS(SELECT 1 FROM claim_converted_transfers() x WHERE x.transfer=t.id)
                        UNION ALL SELECT sponsor,business_day,stripe,amount FROM claim_holds),
                    admissions AS (SELECT participant,business_day,stripe,sum(amount) AS admitted FROM admission_rows GROUP BY participant,business_day,stripe)
                 SELECT NOT financial_debit_evidence_consistent() OR NOT customer_observation_evidence_consistent()

@@ -290,7 +290,9 @@ public final class Witness {
                             !com.elepay.ipn.claims.ClaimFundingAuthorization.verify(intent,req,keys,
                                 com.elepay.ipn.proof.KeyAttestation.decode(row.getString("attestation")),anchor,domain,at))
                             throw new java.security.GeneralSecurityException("claim funding evidence");
-                        if(released==null)totals.merge(sponsor,intent.amount(),BigDecimal::add);
+                        boolean converted=verifyClaimConversion(c,intent,at,now);
+                        if(converted&&released!=null)throw new java.security.GeneralSecurityException("converted claim also expired");
+                        if(released==null&&!converted)totals.merge(sponsor,intent.amount(),BigDecimal::add);
                     }catch(RuntimeException|java.security.GeneralSecurityException invalid){
                         add(found,sponsor,"HOLDS_MISMATCH","unverified claim reservation "+id);
                     }
@@ -298,6 +300,63 @@ public final class Witness {
             }
         }
         return totals;
+    }
+    /** Verify conversion independently of the database's accounting projection. The ordinary journal proof
+     * still verifies settlement separately. This never credits a customer account. */
+    private boolean verifyClaimConversion(Connection c,com.elepay.ipn.claims.ClaimIntent intent,java.time.Instant reserved,java.time.Instant now)
+            throws SQLException,java.security.GeneralSecurityException{
+        try(var p=c.prepareStatement("SELECT * FROM witness_claim_conversion(?)")){
+            p.setObject(1,intent.id());p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var row=p.executeQuery()){
+                if(!row.next())return false;
+                var domain=com.elepay.ipn.kernel.SigningDomain.current();
+                var at=instant(row,"converted_at");var authorized=instant(row,"authorized_at");var until=instant(row,"usable_until");
+                UUID transfer=row.getObject("attempt_id",UUID.class);String receiver=row.getString("receiver");
+                if(at.isBefore(reserved)||authorized.isBefore(reserved)||at.isBefore(authorized)||!at.isBefore(until)||at.isAfter(now)||
+                   !at.isBefore(intent.expiresAt())||!intent.sponsor().equals(row.getString("payment_sender"))||
+                   !receiver.equals(row.getString("payment_receiver"))||intent.amount().compareTo(row.getBigDecimal("payment_amount"))!=0||
+                   row.getInt("payment_stripe")!=row.getInt("hold_stripe"))
+                    throw new java.security.GeneralSecurityException("claim conversion terms");
+                var a=com.elepay.ipn.claims.RedemptionEvidence.Attempt.forClaim(transfer,intent,receiver,row.getString("account_digest"),domain);
+                var identity=claimKeys(row,"provider",row.getString("provider"),row.getString("provider_key"),at);
+                var bank=claimKeys(row,"receiver",receiver,row.getString("receiver_key"),at);
+                var i=new com.elepay.ipn.claims.RedemptionEvidence.Signed(row.getObject("identity_reference",UUID.class),
+                    java.time.Instant.parse(row.getString("identity_issued")),row.getBytes("identity_pq"),row.getBytes("identity_ec"));
+                var o=new com.elepay.ipn.claims.RedemptionEvidence.Signed(row.getObject("ownership_reference",UUID.class),
+                    java.time.Instant.parse(row.getString("ownership_issued")),row.getBytes("ownership_pq"),row.getBytes("ownership_ec"));
+                // Historical rulebook cap; exact admission freshness is enforced by the clearing transaction.
+                if(!com.elepay.ipn.claims.RedemptionEvidence.verify(intent,a,
+                    new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.IDENTITY_PROVIDER,identity),i,
+                    new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,bank),o,
+                    domain,at,java.time.Duration.ofSeconds(900)))
+                    throw new java.security.GeneralSecurityException("claim ownership signatures");
+                var sender=claimKeys(row,"sender",intent.sponsor(),row.getString("payment_key"),at);
+                var signed=java.time.Instant.parse(row.getString("payment_signed"));
+                byte[] body=row.getBytes("payment_body");
+                var message=new com.elepay.ipn.kernel.HybridVerifier.Message(intent.sponsor(),sender.keyId(),"pacs.008",
+                    row.getObject("source_request",UUID.class),signed,body);
+                if(signed.isAfter(at)||!new com.elepay.ipn.kernel.HybridVerifier(java.time.Clock.fixed(signed,java.time.ZoneOffset.UTC),domain)
+                    .verify(intent.sponsor(),sender,message,row.getBytes("payment_pq"),row.getBytes("payment_ec")))
+                    throw new java.security.GeneralSecurityException("claim payment signature");
+                try{
+                    var parsed=new com.elepay.ipn.iso.IsoEnvelope(new com.elepay.ipn.iso.IsoProfile()).verify("pacs.008",intent.sponsor(),signed,body);
+                    if(!(parsed instanceof com.elepay.ipn.iso.IsoProfile.Credit credit)||!credit.uetr().equals(transfer)||
+                        !credit.receiver().equals(receiver)||credit.amount().compareTo(intent.amount())!=0||
+                        !com.elepay.ipn.claims.ClaimAccount.digest(domain,receiver,credit.creditorAccount()).equals(a.accountDigest()))
+                        throw new java.security.GeneralSecurityException("claim payment destination");
+                }catch(java.io.IOException|javax.xml.parsers.ParserConfigurationException e){throw new java.security.GeneralSecurityException("claim payment parsing",e);}
+                return true;
+            }
+        }
+    }
+    private com.elepay.ipn.kernel.HybridVerifier.Keys claimKeys(ResultSet row,String prefix,String actor,String kid,java.time.Instant at)
+            throws SQLException,java.security.GeneralSecurityException{
+        var pq=java.security.KeyFactory.getInstance("ML-DSA-65").generatePublic(new java.security.spec.X509EncodedKeySpec(row.getBytes(prefix+"_pq")));
+        var ec=java.security.KeyFactory.getInstance("EC").generatePublic(new java.security.spec.X509EncodedKeySpec(row.getBytes(prefix+"_ec")));
+        var att=KeyAttestation.decode(row.getString(prefix+"_attestation"));
+        if(!att.signedBy(anchor)||!att.covers(actor,kid,pq,ec,at))throw new java.security.GeneralSecurityException("claim key attestation");
+        var revoked=instant(row,prefix+"_revoked");
+        return new com.elepay.ipn.kernel.HybridVerifier.Keys(actor,kid,pq,ec,instant(row,prefix+"_from"),instant(row,prefix+"_until"),revoked!=null&&!revoked.isAfter(at));
     }
     private static java.time.Instant instant(ResultSet row,String field)throws SQLException{
         var v=row.getObject(field,java.time.OffsetDateTime.class);return v==null?null:v.toInstant();
