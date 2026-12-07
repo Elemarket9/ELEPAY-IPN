@@ -1,6 +1,6 @@
 # Security phase 6: deployment isolation checklist (development only)
 
-The software still refuses production mode. Do not expose its loopback listeners directly to external institutions.
+The software exposes explicit production entry points subject to environment and database checks. This is an acceptance checklist, not proof of a production deployment. Do not expose development loopback listeners directly to external institutions.
 
 ## Trust zones
 
@@ -45,3 +45,7 @@ Run IndependentAuthority on a separately administered host/VM, not merely a diff
 - The deployment operator must demonstrate broker denial for missing/duplicate approvers, expired authorization, unapproved change, revoked credentials and attempts to connect directly. Record actual host separation and firewall/HBA tests; require TLS client identity and verify-full server verification, unique credentials and deny direct access outside allowed networks. The repository cannot attest these infrastructure facts without a deployment.
 
 Run `psql -X -v ON_ERROR_STOP=1 -f scripts/check-deployment-roles.sql` against the isolated candidate database before any deployment acceptance. The read-only audit rejects LOGIN/privileged public object and SECURITY DEFINER owners, runtime inheritance of ownership, and authority/money procedure overlap. It deliberately fails against the disposable CI database. This does not prove external MFA, host identity or two-person approval; obtain separate broker and network evidence.
+
+## Production phase 03 — exclusive identities and gateway resource budget
+
+V053 requires gateway, financial authority, finality and witness identities to belong to only their designated service-role group among all IPN trust groups. The database rechecks membership on privileged calls, including calls on existing sessions. Clearing rejects conflicting groups at startup and health re-check. The production gateway shares the same isolated lifecycle as development: request deadlines are applied before HTTP initialization; health becomes available after the signer and listener start; pool, notification listener, gateway and health resources are closed on normal exit. Set gateway workers within the validated Settings range and reserve one additional connection for the notification listener. This does not establish cross-host fault isolation or throughput under attack; measure those in the deployed environment.

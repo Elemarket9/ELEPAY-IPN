@@ -131,6 +131,7 @@ public final class ConfigurationChecks {
             catch(IllegalStateException expected){check(!expected.getMessage().contains("password@"),"no URL in error");}
         }
         check(!RuntimeMode.productionProblems(Map.of("IPN_DB_PASSWORD","secret")).isEmpty(),"raw DB password rejected");
+        check(Settings.Key.GATEWAY_WORKERS.max()==31,"gateway worker budget leaves one notification connection");
         System.out.println("PASS: database connections require verified TLS and production JDBC property allowlist");
     }
     private static org.postgresql.ds.PGSimpleDataSource url(String u){var d=new org.postgresql.ds.PGSimpleDataSource();d.setURL(u);return d;}

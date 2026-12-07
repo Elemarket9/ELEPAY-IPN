@@ -17,7 +17,7 @@ public final class RuntimeIsolation {
                   AND NOT has_schema_privilege(session_user,'public','CREATE')
                   AND NOT EXISTS(SELECT 1 FROM pg_roles other_role
                     WHERE other_role.rolname IN ('ipn_finality','ipn_emergency','ipn_maker','ipn_checker',
-                      'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader')
+                      'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness')
                       AND pg_has_role(session_user,other_role.oid,'MEMBER'))
                   AND NOT EXISTS(
                     SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
