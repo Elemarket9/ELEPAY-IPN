@@ -76,10 +76,26 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("100")));
         assertTrue(store.reconcile());
         var redeem=intent("40",Instant.now().plusSeconds(600));
-        intake.submit(redeem);authority.authorize(request(redeem,signer));
+        intake.submit(redeem);
+        var initial=requestAt(redeem,signer,Instant.now().minusSeconds(28).truncatedTo(ChronoUnit.MICROS));
+        authority.authorize(initial);
+        assertEquals("23505",assertThrows(SQLException.class,()->authority.authorize(request(redeem,signer))).getSQLState());
+        long wait=Duration.between(Instant.now(),initial.issued().plusSeconds(30)).toMillis();
+        if(wait>=0)Thread.sleep(wait+30);
+        assertEquals("P3503",assertThrows(SQLException.class,()->money.reserve(redeem.id())).getSQLState());
+        var renewal=request(redeem,signer);
+        try(var threads=Executors.newFixedThreadPool(2)){
+            var first=threads.submit(()->authority.authorize(renewal));var second=threads.submit(()->authority.authorize(renewal));
+            assertEquals(first.get(),second.get());
+        }
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_funding_renewals WHERE claim_id='"+redeem.id()+"'").intValueExact());
+        assertEquals(0,reserved(BANK).signum());
+        refused(runtime,"42501","SELECT * FROM id_claim_funding_renewals");
         var recovery=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32);
         assertTrue(recovery.runOnce().completed()>=1);
         assertEquals(ClaimReservations.State.RESERVED,money.reserve(redeem.id()));
+        assertEquals("23505",assertThrows(SQLException.class,()->authority.authorize(request(redeem,signer))).getSQLState());
+        assertTrue(store.reconcile());
         assertEquals(0,new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog().expiredUnreleased());
         verifyRedemption(redeem,authorityDb,anchor,pq,ec,signer,money);
         assertEquals(0,reserved(BANK).signum());
@@ -372,7 +388,10 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             new BigDecimal(amount),ClaimIntent.Purpose.CREATOR_EARNINGS,expiry.truncatedTo(ChronoUnit.MICROS));
     }
     private ClaimFundingAuthorization.Request request(ClaimIntent i,TestMandates.Signer k)throws Exception{
-        UUID rid=UUID.randomUUID();Instant at=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        return requestAt(i,k,Instant.now().truncatedTo(ChronoUnit.MICROS));
+    }
+    private ClaimFundingAuthorization.Request requestAt(ClaimIntent i,TestMandates.Signer k,Instant at)throws Exception{
+        UUID rid=UUID.randomUUID();
         String digest=i.digest(domain);
         var m=ClaimFundingAuthorization.message(i.id(),rid,BANK,k.keyId(),k.cert(),at,digest,domain);
         var signed=TestMandates.sign(k,m.operation(),rid,at,m.body());
