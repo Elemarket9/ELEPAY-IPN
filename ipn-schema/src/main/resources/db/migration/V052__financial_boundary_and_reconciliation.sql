@@ -7,7 +7,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $f$
 DECLARE active int; cap numeric; v jsonb; original public.transfers%ROWTYPE; used numeric; taken smallint;
 BEGIN
  PERFORM public.gov_read_committed();
- IF p_id IS NULL OR p_sender IS NULL OR p_receiver IS NULL OR p_source IS NULL
+ IF p_id IS NULL OR p_sender IS NULL OR p_receiver IS NULL 
     OR p_amount IS NULL OR p_amount<=0 OR p_amount<>trunc(p_amount,4)
     OR p_payload_hash IS NULL OR p_payload_hash !~ '^[0-9a-f]{64}$'
  THEN RAISE EXCEPTION 'invalid reservation arguments' USING ERRCODE='22023'; END IF;

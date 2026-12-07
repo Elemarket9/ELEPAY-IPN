@@ -53,6 +53,43 @@ class FinancialRaceAdversarialTest extends AdversarialFixture {
         catch(ClearingException conflict){assertEquals("decision_conflict",conflict.code());return null;}
     }
 
+    @Test void competingDirectSqlReservationsCannotSilentlyShareIdentity()throws Exception{
+        UUID id=UUID.randomUUID();
+        BigDecimal amount=new BigDecimal("4.0000"), held1=reserved("ADV-R1"), held2=reserved("ADV-R2");
+        assertTrue(mandates.authorize("ADV-R1","ADV-R2",id,amount.toPlainString()));
+        assertTrue(mandates.authorize("ADV-R2","ADV-R1",id,amount.toPlainString()));
+        UUID source1=debitSource("ADV-R1","ADV-R2",id,amount),source2=debitSource("ADV-R2","ADV-R1",id,amount);
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var go=new CountDownLatch(1);
+            var a=pool.submit(()->directReserve(go,"ADV-R1","ADV-R2",id,amount,source1));
+            var b=pool.submit(()->directReserve(go,"ADV-R2","ADV-R1",id,amount,source2));
+            go.countDown();
+            boolean first=a.get(30,TimeUnit.SECONDS),second=b.get(30,TimeUnit.SECONDS);
+            assertNotEquals(first,second,"one signed instruction owns the identity; the other gets an explicit conflict");
+            assertEquals(0,held1.add(first?amount:BigDecimal.ZERO).compareTo(reserved("ADV-R1")));
+            assertEquals(0,held2.add(second?amount:BigDecimal.ZERO).compareTo(reserved("ADV-R2")));
+            assertEquals(BigDecimal.ONE,scalar(owner,"SELECT count(*) FROM transfers WHERE id='"+id+"'"));
+            assertTrue(store.reconcile());
+            mandates.decide(store,first?"ADV-R2":"ADV-R1",id,Decision.REJECT);
+        }
+    }
+
+    private UUID debitSource(String sender,String receiver,UUID id,BigDecimal amount)throws Exception{
+        try(var c=runtime.getConnection();var p=c.prepareStatement("SELECT financial_pick_debit(?,?,?,?)")){
+            p.setString(1,sender);p.setString(2,receiver);p.setObject(3,id);p.setBigDecimal(4,amount);
+            try(var r=p.executeQuery()){assertTrue(r.next());UUID source=r.getObject(1,UUID.class);assertNotNull(source);return source;}
+        }
+    }
+
+    private boolean directReserve(CountDownLatch go,String sender,String receiver,UUID id,BigDecimal amount,UUID source)throws Exception{
+        go.await();
+        try(var c=runtime.getConnection();var p=c.prepareStatement("SELECT id FROM ipn_reserve(?,?,?,?,?,?)")){
+            p.setString(1,sender);p.setString(2,receiver);p.setObject(3,id);p.setBigDecimal(4,amount);
+            p.setString(5,"a".repeat(64));p.setObject(6,source);
+            try(var r=p.executeQuery()){assertTrue(r.next(),"winner must return the new transfer");assertEquals(id,r.getObject(1,UUID.class));return true;}
+        }catch(java.sql.SQLException conflict){assertEquals("P3402",conflict.getSQLState());return false;}
+    }
+
     @Test void sqlBoundaryRejectsNullDecisionAndFractionalPesewaScale()throws Exception{
         UUID id=UUID.randomUUID();
         refused(runtime,"22023","SELECT * FROM ipn_decide('ADV-R2','"+id+"',NULL)");
