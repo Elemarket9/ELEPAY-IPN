@@ -20,7 +20,7 @@ import javax.net.ssl.TrustManagerFactory;
 public final class NativeParticipantService {
     private NativeParticipantService(){}
     public static void main(String[] args)throws Exception{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(args.length!=2)throw new IllegalArgumentException("Usage: NativeParticipantService PARTICIPANT PORT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int port=Integer.parseInt(args[1]);if(port<1024||port>65535)throw new IllegalArgumentException("port");
@@ -40,7 +40,7 @@ public final class NativeParticipantService {
             stop.await();
         }
     }
-    private static NativeResponseSigner signer(javax.sql.DataSource db,String actor)throws Exception{
+    static NativeResponseSigner signer(javax.sql.DataSource db,String actor)throws Exception{
         ResponseSigningBackend backend=switch(required("IPN_RESPONSE_BACKEND")){
             case "development-file" -> ResponseSigningBackend.software(
                 ResponseSigningBackend.developmentFile(Path.of(required("IPN_RESPONSE_PQ_PKCS8")),"ML-DSA-65"),
@@ -51,7 +51,7 @@ public final class NativeParticipantService {
         };
         return new NativeResponseSigner(db,actor,required("IPN_RESPONSE_KEY_ID"),backend);
     }
-    private static SSLContext context()throws Exception{
+    static SSLContext context()throws Exception{
         char[] password=SecretFiles.readChars(Path.of(required("IPN_TLS_KEY_PASSWORD_FILE")));
         char[] trustPassword=SecretFiles.readChars(Path.of(required("IPN_TLS_TRUST_PASSWORD_FILE")));
         try{
@@ -67,7 +67,7 @@ public final class NativeParticipantService {
         var store=KeyStore.getInstance("PKCS12");
         try(var in=Files.newInputStream(Path.of(file))){store.load(in,password);}return store;
     }
-    private static String required(String name){
+    static String required(String name){
         String value=System.getenv(name);
         if(value==null||value.isBlank())throw new IllegalStateException("Missing "+name);
         return value;

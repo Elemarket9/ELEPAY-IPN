@@ -35,7 +35,7 @@ public final class IsoClearingProcessor {
     }
 
     public Result process(String actor,UUID requestId)throws SQLException,IOException,ParserConfigurationException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(actor==null||!MEMBER.matcher(actor).matches()||requestId==null)throw new ClearingException("invalid_request");
         try(Connection c=source.getConnection()){
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);

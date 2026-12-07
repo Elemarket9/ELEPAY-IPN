@@ -16,10 +16,8 @@ public final class Main {
             System.err.println("Usage: audit | sweep-overdue | erase-personal-data");
             System.exit(2);
         }
-        if (!"development".equals(System.getenv("IPN_ENV"))) {
-            System.err.println("This increment requires IPN_ENV=development; live use is disabled.");
-            System.exit(2);
-        }
+        try { com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT); }
+        catch (IllegalStateException refused) { System.err.println(refused.getMessage()); System.exit(2); }
         var db = Database.dataSource("IPN_DB");
         RuntimeIsolation.check(db);
         var ledger = new JdbcClearingStore(db);

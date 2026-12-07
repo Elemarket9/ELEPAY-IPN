@@ -14,7 +14,7 @@ public final class CustomerReviewDispatch {
     private final DataSource source;
     public CustomerReviewDispatch(DataSource source){this.source=source;}
     public boolean runOnce(String actor)throws SQLException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         UUID id;
         try(var c=source.getConnection();var p=c.prepareStatement("SELECT claim_customer_review(?)")){
             p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);

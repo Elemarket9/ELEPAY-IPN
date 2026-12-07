@@ -48,7 +48,7 @@ public final class ParticipantIngress implements AutoCloseable {
 
     public ParticipantIngress(SSLContext context,String participant,ParticipantAuthenticator authenticator,
                               int port,int concurrency,int queue,int perSecond) throws IOException {
-        if(!"development".equals(System.getenv("IPN_ENV"))) throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(participant==null || !ACTOR.matcher(participant).matches() || concurrency<1 || concurrency>32 ||
                 queue<1 || queue>256 || perSecond<1 || perSecond>10000)
             throw new IllegalArgumentException("invalid ingress configuration");

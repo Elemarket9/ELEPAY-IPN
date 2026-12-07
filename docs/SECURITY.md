@@ -176,3 +176,10 @@ Throughput work that must not weaken any money invariant.
 - **Deadlock fix.** With settlements no longer serialized on one head, a latent V047 bug surfaced: a `SKIP LOCKED` read can keep a lock on a row it skips after a failed recheck, which deadlocked two reservations rebalancing the same participant. Both quick paths in `position_take` now run in a subtransaction that is rolled back unless it takes the funds. Five repeated 64-thread runs: no deadlocks, no timeouts.
 - **Runtime roles** still have no write on `journal`, `journal_heads` or any money table; settlements still go only through `ipn_decide`.
 
+## V049 runtime mode and production gateway
+- **Fails closed.** `IPN_ENV` is parsed strictly by `RuntimeMode`; unset or unknown values refuse to start. Every role declares its allowed mode, and ConfigurationChecks rejects any other read of `IPN_ENV`. In production mode every database connection must use `sslmode=verify-full`, loopback included.
+- **Production refuses development components.** Software key files, the `development-file` response signer, unverified database TLS and loopback or wildcard binds are each named and refused before the gateway starts.
+- **Certificate pre-check.** The gateway checks the peer certificate's fingerprint against the participant registry (`gateway_certificate_active`, bound to the gateway login's own participant) before parsing the request. A certificate the TLS layer trusts but that is not registered to the participant, or has been revoked, gets 403 without its request being read.
+- **V050 stripe lock fix.** CI found another deadlock in the 64-thread stripe check: V048 ran both quick paths of `position_take` in one subtransaction, so a lock left by the non-waiting free-stripe path was still held while the hashed-stripe path waited. Each path now has its own subtransaction, so no reservation waits for a stripe while holding another.
+- **Not yet production-proven.** The production entry point has run only in tests here. It still needs a run against a real PKCS#11 token, real participant certificates and an external network before any bank connects.
+

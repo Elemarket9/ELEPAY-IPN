@@ -57,7 +57,7 @@ public final class IsoAccountReports {
     }
     private Document generate(String actor,long after,Long requested,boolean intraday)
             throws SQLException,IOException,SAXException,ParserConfigurationException,XMLStreamException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(actor==null||!MEMBER.matcher(actor).matches()||after<0||(requested!=null&&requested<after))
             throw new ClearingException("invalid_report_range");
         try(var c=source.getConnection()){

@@ -29,7 +29,7 @@ public final class IsoStatusReports {
         return new IsoEnvelope(profile).outbound(actor,IsoProfile.STATUS,report(actor,requestId));
     }
     public byte[] report(String actor,UUID requestId)throws SQLException,IOException,SAXException,ParserConfigurationException,XMLStreamException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(actor==null||requestId==null)throw new ClearingException("invalid_request");
         try(var c=source.getConnection();var p=c.prepareStatement("""
             SELECT r.uetr,r.status,r.processed_at,coalesce(f.original_message_id,b.message_id) AS original_message_id,

@@ -26,7 +26,12 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
 
-/** Loopback-only development HTTPS API, one bounded listener per participant. */
+/**
+ * Participant HTTPS API over mutual TLS 1.3, one bounded listener per participant (each with its own gateway
+ * database login). The development constructor binds loopback; {@link ProductionGatewayService} binds a real
+ * interface. Either way the client certificate must name the participant and be registered to it (checked right
+ * after the handshake, before the request is parsed), then every message is hybrid-signature authenticated.
+ */
 public final class NativeParticipantGateway implements AutoCloseable {
     private final HttpsServer server;
     private final ThreadPoolExecutor workers;
@@ -39,13 +44,22 @@ public final class NativeParticipantGateway implements AutoCloseable {
 
     public NativeParticipantGateway(SSLContext context,String actor,ParticipantAuthenticator auth,
                                     NativeParticipantApi api,NativeResponseSigner signer,int port,int concurrency,int queue)throws IOException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        this(context,actor,auth,api,signer,development(port),concurrency,queue);
+    }
+    private static InetSocketAddress development(int port){
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        return new InetSocketAddress(InetAddress.getLoopbackAddress(),port);
+    }
+    /** Binds {@code bind}. Used by the production entry point, which has already refused loopback binds. */
+    public NativeParticipantGateway(SSLContext context,String actor,ParticipantAuthenticator auth,
+                                    NativeParticipantApi api,NativeResponseSigner signer,InetSocketAddress bind,int concurrency,int queue)throws IOException{
+        Objects.requireNonNull(bind);
         ParticipantProtocol.validateActor(actor);
         if(concurrency<1||concurrency>32||queue<1||queue>256)throw new IllegalArgumentException("bounds");
         this.actor=actor;this.auth=Objects.requireNonNull(auth);this.api=Objects.requireNonNull(api);this.signer=Objects.requireNonNull(signer);
         Objects.requireNonNull(context);
         applyDeadlines();
-        server=HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(),port),queue);
+        server=HttpsServer.create(bind,queue);
         workers=new ThreadPoolExecutor(concurrency,concurrency,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),
             Thread.ofPlatform().name("ipn-https-"+actor+"-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
         server.setHttpsConfigurator(new HttpsConfigurator(context){
@@ -77,7 +91,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
             try{
                 var peer=(X509Certificate)x.getSSLSession().getPeerCertificates()[0];
                 peer.checkValidity();
-                if(!ParticipantIngress.identityMatches(peer,actor)){denied(x);return;}
+                if(!ParticipantIngress.identityMatches(peer,actor)||!auth.certificateRegistered(actor,peer)){denied(x);return;}
                 String op=header(x,"X-IPN-Operation",64);
                 if(!NativeParticipantApi.matches(x.getRequestURI().getRawPath(),op)){
                     reply(x,400,"{\"error\":\"invalid_operation\"}");return;

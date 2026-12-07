@@ -55,7 +55,7 @@ public final class IsoRecallCases {
         }
     }
     private static void requireActor(String actor){
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(actor==null||!MEMBER.matcher(actor).matches())throw new ClearingException("invalid_participant");
     }
     private static Recall read(ResultSet r)throws SQLException{

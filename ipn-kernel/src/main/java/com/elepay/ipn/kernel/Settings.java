@@ -131,4 +131,7 @@ public final class Settings {
              .append(" | ").append(k.description).append(" |\n");
         return b.toString();
     }
+
+    /** Refuses to continue unless IPN_ENV names one of {@code allowed} (see {@link RuntimeMode}). */
+    public static RuntimeMode requireMode(RuntimeMode... allowed) { return RuntimeMode.require(allowed); }
 }
