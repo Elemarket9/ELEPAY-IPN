@@ -228,7 +228,7 @@ public final class IsoChecks {
             "-cp",System.getenv("IPN_TEST_CLASSPATH"),"com.elepay.ipn.app.Ipn","authority-production");
         pb.environment().keySet().removeIf(k->k.startsWith("IPN_OWNER"));
         var env=pb.environment();
-        env.put("IPN_AUTHORITY_DB_URL",runtime.getURL());
+        env.put("IPN_AUTHORITY_DB_URL",System.getenv("IPN_DB_URL")); // preserve the allowlisted URL, not driver-added properties
         env.put("IPN_AUTHORITY_DB_USER","test_independent_authority");
         env.put("IPN_AUTHORITY_DB_PASSWORD_FILE",dir.resolve("password").toString());
         env.put("IPN_AUTHORITY_ANCHOR_KEY_ID","scheme-2026");
