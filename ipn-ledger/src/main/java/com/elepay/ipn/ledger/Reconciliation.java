@@ -141,17 +141,21 @@ final class Reconciliation {
                       OR (e.kind='TRANSFER_REJECTED' AND t.state<>'REJECTED')
                       OR (e.kind='INQUIRY_REQUIRED' AND t.state='AWAITING')
                 ) OR EXISTS (
-                   SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
-                   WHERE NOT EXISTS (SELECT 1 FROM participant_event e WHERE e.transfer=t.id
-                     AND e.recipient=p.party AND e.kind='TRANSFER_RESERVED')
-                ) OR EXISTS (
-                   SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
-                   WHERE NOT EXISTS (
-                     SELECT 1 FROM participant_event e WHERE e.transfer=t.id AND e.recipient=p.party
-                     AND e.kind=CASE t.state WHEN 'AWAITING' THEN 'TRANSFER_RESERVED'
-                       WHEN 'PENDING_INQUIRY' THEN 'INQUIRY_REQUIRED'
-                       WHEN 'SETTLED_FINAL' THEN 'TRANSFER_SETTLED' WHEN 'REJECTED' THEN 'TRANSFER_REJECTED' END
+                   -- Compare required receipts in bulk. Correlated lateral probes could rescan the
+                   -- growing event stream for each payment when the audit planner had stale statistics.
+                   WITH required AS (
+                      SELECT id AS transfer,sender,receiver,'TRANSFER_RESERVED'::text AS kind FROM transfers
+                      UNION ALL
+                      SELECT id,sender,receiver,CASE state
+                        WHEN 'PENDING_INQUIRY' THEN 'INQUIRY_REQUIRED'
+                        WHEN 'SETTLED_FINAL' THEN 'TRANSFER_SETTLED'
+                        WHEN 'REJECTED' THEN 'TRANSFER_REJECTED' END
+                      FROM transfers WHERE state<>'AWAITING'
                    )
+                   (SELECT transfer,sender AS recipient,kind FROM required
+                    UNION ALL
+                    SELECT transfer,receiver,kind FROM required)
+                   EXCEPT SELECT transfer,recipient,kind FROM participant_event
                 )
                 """,rs -> rs.getBoolean(1)));
     }
