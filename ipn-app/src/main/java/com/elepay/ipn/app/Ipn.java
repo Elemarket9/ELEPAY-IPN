@@ -43,6 +43,7 @@ public final class Ipn {
         ROLES.put("audit-export", SecurityAuditExport::main);
         ROLES.put("risk", FinancialRiskService::main);
         ROLES.put("operator", Main::main);                             // audit | sweep-overdue
+        ROLES.put("recovery-checkpoint-production", RecoveryCheckpoint::productionMain);
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
         ROLES.put("scheme-authority", SchemeAuthorityTool::main);
         ROLES.put("settlement-agent", com.elepay.ipn.proof.SettlementAgentTool::main);   // settlement account holder only: keygen | fund

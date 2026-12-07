@@ -1,6 +1,6 @@
 # Phase 9 — disaster recovery acceptance plan
 
-Development only. Never promote a restored copy while the old primary can accept writes.
+Production recovery tooling is explicit; infrastructure acceptance is outstanding. Never promote a restored copy while the old primary can accept writes.
 
 ## Planned backup
 1. Quiesce ingress and workers; emergency operator calls recovery_begin to fence money movement. Drain and stop non-financial writers as well.
@@ -22,3 +22,14 @@ On the isolated candidate, activate recovery_begin and perform independent revie
 - Independent recovery exercise with banks, settlement operator and external reconciliation.
 
 CI proves logical restore equality and detects modified data only in a disposable cluster. It cannot establish multi-region availability or a production RPO/RTO guarantee.
+
+## Production operator commands (V059)
+All commands require the provisioned IPN_NETWORK_ID and production TLS/private credentials. Use an isolated candidate that has already been externally fenced and promoted to primary; never route normal clients to it during recovery. Production JDBC always selects primary servers and rejects standby preference. This does not distinguish two writable primaries: external quorum and fencing remain mandatory.
+
+- Emergency: `governance-production recovery-begin INCIDENT-TICKET` (returns epoch, drains production admissions and fences money).
+- Named recovery operator: `governance-production recovery-status` (epoch, recovery latch, global pause revision and journal root).
+- Offline recovery reader: `recovery-checkpoint-production [expected-digest]` using IPN_RECOVERY_DB credentials. Requires both the global pause and recovery latch. Stop all non-financial writers and background workers before capture; new admissions are rejected during recovery, including status requests. Existing reservations are retained. Preserve the digest externally and verify it on an isolated restore before any governance changes to that snapshot.
+- Maker: `governance-production recovery-propose EPOCH EXTERNAL-DIGEST`; checker independently verifies the external evidence and runs `governance-production recovery-approve EPOCH EXTERNAL-DIGEST`. The digest is a human-reviewed evidence reference, not automatic proof of external completeness.
+- Verify status again: recovery latch clears but global pause remains. A fresh ordinary maker/checker resume is required. Keep ingress disconnected until the candidate is accepted. If any command outcome is ambiguous, inspect durable state before retrying; never reset an epoch blindly.
+
+No automated failover controller, synchronous replication configuration or infrastructure fencing is invented here. Measure RPO/RTO on real separately administered infrastructure.

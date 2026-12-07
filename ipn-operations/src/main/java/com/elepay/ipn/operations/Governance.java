@@ -66,4 +66,22 @@ public final class Governance {
             p.setObject(1,id);p.setString(2,reviewedDigest);p.execute();
         }
     }
+    public record RecoveryStatus(long epoch,boolean recovering,boolean paused,long revision,long journalSequence,String journalHash){}
+    public static RecoveryStatus recoveryStatus(Connection c)throws SQLException{
+        try(var p=c.prepareStatement("SELECT * FROM recovery_status()");var r=p.executeQuery()){
+            if(!r.next())throw new SQLException("missing recovery state","P3001");
+            return new RecoveryStatus(r.getLong(1),r.getBoolean(2),r.getBoolean(3),r.getLong(4),r.getLong(5),r.getString(6));
+        }
+    }
+    public static long beginRecovery(Connection c,String reason)throws SQLException{
+        try(var p=c.prepareStatement("SELECT recovery_begin(?)")){
+            p.setString(1,reason);try(var r=p.executeQuery()){if(!r.next())throw new SQLException("missing recovery epoch");return r.getLong(1);}
+        }
+    }
+    public static void proposeRecovery(Connection c,long epoch,String digest)throws SQLException{
+        try(var p=c.prepareStatement("SELECT recovery_propose(?,?)")){p.setLong(1,epoch);p.setString(2,digest);p.execute();}
+    }
+    public static void approveRecovery(Connection c,long epoch,String digest)throws SQLException{
+        try(var p=c.prepareStatement("SELECT recovery_approve(?,?)")){p.setLong(1,epoch);p.setString(2,digest);p.execute();}
+    }
 }

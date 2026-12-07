@@ -27,7 +27,7 @@ public final class RecoveryCheckpoint {
                 s.execute("SET LOCAL bytea_output='hex'");s.execute("SET LOCAL extra_float_digits=3");
             }
             try(var p=c.prepareStatement("""
-                SELECT current_database() ~ '^elepay_ipn_[a-z0-9_]+$'
+                SELECT rolcanlogin
                   AND pg_has_role(session_user,'ipn_recovery_reader','MEMBER')
                   AND NOT pg_has_role(session_user,'ipn_app','MEMBER')
                   AND NOT pg_has_role(session_user,'ipn_gateway','MEMBER')
@@ -39,6 +39,8 @@ public final class RecoveryCheckpoint {
                   AND NOT pg_has_role(session_user,'ipn_security_auditor','MEMBER')
                   AND NOT pg_has_role(session_user,'ipn_risk_worker','MEMBER')
                   AND NOT pg_has_role(session_user,'ipn_risk_reader','MEMBER')
+                  AND NOT pg_has_role(session_user,'ipn_authority','MEMBER')
+                  AND NOT pg_has_role(session_user,'ipn_witness','MEMBER')
                   AND NOT(rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
                   AND NOT has_schema_privilege(session_user,'public','CREATE')
                   AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
@@ -48,6 +50,13 @@ public final class RecoveryCheckpoint {
                 FROM pg_catalog.pg_roles WHERE rolname=session_user
                 """);var r=p.executeQuery()){
                 if(!r.next()||!r.getBoolean(1))throw new GeneralSecurityException("offline recovery reader required");
+            }
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+            if(com.elepay.ipn.kernel.RuntimeMode.isProduction()){
+                try(var p=c.prepareStatement("SELECT recovering,paused FROM recovery_status()");var r=p.executeQuery()){
+                    if(!r.next()||!r.getBoolean(1)||!r.getBoolean(2))
+                        throw new GeneralSecurityException("production checkpoint requires the recovery fence and global pause");
+                }
             }
             if(!new JdbcClearingStore(db).boundTo(c).reconcile())throw new GeneralSecurityException("ledger reconciliation failed");
             var digest=MessageDigest.getInstance("SHA-256");put(digest,"ELEPAY-IPN-LOGICAL-CHECKPOINT-V1");
@@ -89,7 +98,15 @@ public final class RecoveryCheckpoint {
     }
     public static void main(String[] args)throws Exception{
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
-        if(args.length>1)throw new IllegalArgumentException("Usage: [expected digest]");
+        run(args);
+    }
+    public static void productionMain(String[] args)throws Exception{
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        run(args);
+    }
+    private static void run(String[] args)throws Exception{
+        if(args.length>1||(args.length==1&&!args[0].matches("[0-9a-f]{64}")))throw new IllegalArgumentException("Usage: [expected digest]");
         var a=capture(Database.dataSource("IPN_RECOVERY_DB"));
         if(args.length==1&&!a.digest().equals(args[0]))throw new GeneralSecurityException("external checkpoint mismatch");
         System.out.println(a.digest());

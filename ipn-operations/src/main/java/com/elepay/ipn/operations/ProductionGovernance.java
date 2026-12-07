@@ -13,10 +13,12 @@ public final class ProductionGovernance {
         Settings.requireMode(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
         Settings.validate();
-        if(args.length==0)throw new IllegalArgumentException("Usage: pause|disable-gateway|revoke-ingress|revoke-response SCOPE REASON; propose-resume UUID SCOPE REASON; review UUID; approve UUID DIGEST");
+        if(args.length==0)throw new IllegalArgumentException("Usage: pause|disable-gateway|revoke-ingress|revoke-response SCOPE REASON; propose-resume UUID SCOPE REASON; review UUID; approve UUID DIGEST; recovery-begin REASON; recovery-status; recovery-propose EPOCH DIGEST; recovery-approve EPOCH DIGEST");
         String command=args[0];
         int count=switch(command){
-            case "pause","disable-gateway","revoke-ingress","revoke-response","approve"->3;
+            case "pause","disable-gateway","revoke-ingress","revoke-response","approve","recovery-propose","recovery-approve"->3;
+            case "recovery-status"->1;
+            case "recovery-begin"->2;
             case "propose-resume"->4;
             case "review"->2;
             default->throw new IllegalArgumentException("unknown governance command");
@@ -27,6 +29,11 @@ public final class ProductionGovernance {
             try{
                 Settings.applyTransactionTimeouts(c);SigningDomain.current().requireDatabase(c);
                 Object result=switch(command){
+                    case "recovery-begin"->Governance.beginRecovery(c,args[1]);
+                    case "recovery-status"->Governance.recoveryStatus(c);
+                    case "recovery-propose","recovery-approve"->{
+                        long epoch=Long.parseLong(args[1]);if(epoch<1||!args[2].matches("[0-9a-f]{64}"))throw new IllegalArgumentException("epoch and external evidence digest required");
+                        if(command.equals("recovery-propose"))Governance.proposeRecovery(c,epoch,args[2]);else Governance.approveRecovery(c,epoch,args[2]);yield "recorded";}
                     case "pause"->Governance.pause(c,args[1],args[2]);
                     case "disable-gateway"->Governance.disableGateway(c,args[1],args[2]);
                     case "revoke-ingress"->Governance.revokeParticipantCredentials(c,args[1],args[2]);

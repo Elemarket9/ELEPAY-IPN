@@ -43,6 +43,7 @@ public final class Database {
         String url=required(prefix+"_URL");
         if(RuntimeMode.isProduction())requireProductionUrl(prefix,url);
         db.setURL(url);
+        if(RuntimeMode.isProduction())db.setTargetServerType("primary"); // never prefer a standby or arbitrary host
         db.setUser(required(prefix+"_USER"));
         var password = System.getenv(prefix+"_PASSWORD");
         var file = System.getenv(prefix+"_PASSWORD_FILE");
@@ -86,6 +87,8 @@ public final class Database {
                 throw new IllegalStateException(message);
         }
         if(!"verify-full".equals(properties.get("sslmode")))throw new IllegalStateException(message);
+        if(!"primary".equals(properties.getOrDefault("targetServerType","primary")))
+            throw new IllegalStateException(prefix+" requires targetServerType=primary in production");
     }
 
     /** Database traffic that leaves the host must be encrypted and the server authenticated: any non-loopback
