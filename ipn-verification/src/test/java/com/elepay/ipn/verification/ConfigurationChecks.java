@@ -76,10 +76,10 @@ public final class ConfigurationChecks {
         var dev=Map.of("IPN_ENV","production","IPN_RESPONSE_BACKEND","development-file","IPN_RESPONSE_PQ_PKCS8","/keys/pq.p8",
             "IPN_GATEWAY_DB_URL","jdbc:postgresql://127.0.0.1/ipn");
         var problems=RuntimeMode.productionProblems(dev);
-        check(problems.size()==3,"production names each development component: "+problems);
+        check(problems.size()==4,"production names each development component: "+problems);
         try{RuntimeMode.requireProductionReady(dev);throw new AssertionError("development components accepted in production");}
         catch(IllegalStateException expected){check(expected.getMessage().contains("IPN_RESPONSE_PQ_PKCS8"),"refusal names the component");}
-        var ready=Map.of("IPN_ENV","production","IPN_RESPONSE_BACKEND","pkcs11",
+        var ready=Map.of("IPN_ENV","production","IPN_NETWORK_ID","test-network","IPN_RESPONSE_BACKEND","pkcs11",
             "IPN_GATEWAY_DB_URL","jdbc:postgresql://db.internal/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem");
         RuntimeMode.requireProductionReady(ready);
         for(String address:new String[]{"127.0.0.1","10.0.0.1","172.16.0.1","192.168.1.1","[::1]","[fd00::1]"})

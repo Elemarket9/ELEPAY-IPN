@@ -1,6 +1,7 @@
 package com.elepay.ipn.proof;
 
 import com.elepay.ipn.kernel.Money;
+import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -31,8 +32,8 @@ import java.util.regex.Pattern;
 public record IdentityVerification(UUID reference,String provider,String bank,String document,String result,Instant verifiedAt,
                                    String challenge,String subject,String providerKeyId,byte[] mlDsaSpki,byte[] ecdsaSpki,
                                    String attestation,byte[] pqSignature,byte[] ecSignature){
-    static final String DOMAIN="ELEPAY-IPN-IDENTITY-VERIFICATION-V1";
-    static final String CHALLENGE_DOMAIN="ELEPAY-IPN-IDENTITY-CHALLENGE-V1";
+    private static String domain(){return SigningDomain.current().statement("IDENTITY-VERIFICATION");}
+    private static String challengeDomain(){return SigningDomain.current().statement("IDENTITY-CHALLENGE");}
     public static final Set<String> DOCUMENTS=Set.of("GHANA_CARD","NON_CITIZEN_CARD","REFUGEE_ID_CARD");
     private static final Pattern HEX64=Pattern.compile("[0-9a-f]{64}"),KEY_ID=Pattern.compile("[A-Za-z0-9_.-]{1,64}");
 
@@ -48,13 +49,13 @@ public record IdentityVerification(UUID reference,String provider,String bank,St
 
     /** The payment binding the bank sends to the provider before the biometric check, and IPN recomputes. */
     public static String challenge(String sender,UUID uetr,BigDecimal amount,String receiver,String debtorAccount,String creditorAccount){
-        String text=String.join("\n",CHALLENGE_DOMAIN,sender,uetr.toString(),Money.parse(amount.toPlainString()).toPlainString(),receiver,debtorAccount,creditorAccount);
+        String text=String.join("\n",challengeDomain(),sender,uetr.toString(),Money.parse(amount.toPlainString()).toPlainString(),receiver,debtorAccount,creditorAccount);
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));}
         catch(GeneralSecurityException e){throw new IllegalStateException(e);}
     }
 
     public byte[] statement(){
-        return String.join("\n",DOMAIN,reference.toString(),provider,bank,document,result,verifiedAt.toString(),challenge,subject,providerKeyId)
+        return String.join("\n",domain(),reference.toString(),provider,bank,document,result,verifiedAt.toString(),challenge,subject,providerKeyId)
             .getBytes(StandardCharsets.US_ASCII);
     }
 
@@ -96,7 +97,7 @@ public record IdentityVerification(UUID reference,String provider,String bank,St
         if(p.length!=6)throw new IllegalArgumentException("identity verification");
         var d=Base64.getDecoder();
         String[] f=new String(d.decode(p[0]),StandardCharsets.US_ASCII).split("\n",-1);
-        if(f.length!=10||!DOMAIN.equals(f[0]))throw new IllegalArgumentException("identity verification statement");
+        if(f.length!=10||!domain().equals(f[0]))throw new IllegalArgumentException("identity verification statement");
         var v=new IdentityVerification(UUID.fromString(f[1]),f[2],f[3],f[4],f[5],Instant.parse(f[6]),f[7],f[8],f[9],d.decode(p[1]),d.decode(p[2]),p[3],d.decode(p[4]),d.decode(p[5]));
         if(!v.encode().equals(encoded))throw new IllegalArgumentException("non-canonical identity verification");
         return v;

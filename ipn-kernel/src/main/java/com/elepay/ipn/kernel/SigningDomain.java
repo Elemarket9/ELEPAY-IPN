@@ -22,6 +22,10 @@ public record SigningDomain(String networkId) {
     public boolean isProduction(){return networkId!=null;}
     public String ingress(){return isProduction()?"ELEPAY-IPN-INGRESS-PRODUCTION-V2:"+networkId:"ELEPAY-IPN-INGRESS-V1";}
     public String response(){return isProduction()?"ELEPAY-IPN-RESPONSE-PRODUCTION-V2:"+networkId:"ELEPAY-IPN-RESPONSE-DEVELOPMENT-V1";}
+    /** External signed statements retain their legacy format only in a development context. */
+    public String statement(String purpose){
+        return "ELEPAY-IPN-"+purpose+(isProduction()?"-PRODUCTION-V2:"+networkId:"-V1");
+    }
     public String finality(int version){
         if(version!=1&&version!=2)throw new IllegalArgumentException("finality version");
         return "ELEPAY-IPN-CORE-LEDGER-FINALITY-"+(isProduction()?"PRODUCTION-V"+version+":"+networkId:"DEVELOPMENT-V"+version);
