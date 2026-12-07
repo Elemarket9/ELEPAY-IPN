@@ -16,15 +16,22 @@ public final class ClaimIntake {
         this.db=java.util.Objects.requireNonNull(db);this.domain=java.util.Objects.requireNonNull(domain);
     }
     public Receipt submit(ClaimIntent intent)throws Exception{
+        return submit(intent,null);
+    }
+    public Receipt submitForeign(ClaimIntent intent,UUID quote)throws Exception{
+        return submit(intent,java.util.Objects.requireNonNull(quote));
+    }
+    private Receipt submit(ClaimIntent intent,UUID quote)throws Exception{
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
             try{
                 Settings.applyTransactionTimeouts(c);domain.requireDatabase(c);
-                try(var p=c.prepareStatement("SELECT public.claim_intake_submit(?,?,?,?,?,?,?,?,?,?)")){
-                    p.setObject(1,intent.id());p.setString(2,intent.platform());p.setObject(3,intent.platformReference());
-                    p.setString(4,intent.sponsor());p.setInt(5,intent.subject().version());p.setString(6,intent.subject().digest());
-                    p.setBigDecimal(7,intent.amount());p.setString(8,intent.purpose().name());p.setObject(9,intent.expiresAt().atOffset(ZoneOffset.UTC));
-                    p.setString(10,intent.digest(domain));p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                try(var p=c.prepareStatement(quote==null?"SELECT public.claim_intake_submit(?,?,?,?,?,?,?,?,?,?)":"SELECT public.claim_fx_bind(?,?,?,?,?,?,?,?,?,?,?)")){
+                    int i=1;if(quote!=null)p.setObject(i++,quote);
+                    p.setObject(i++,intent.id());p.setString(i++,intent.platform());p.setObject(i++,intent.platformReference());
+                    p.setString(i++,intent.sponsor());p.setInt(i++,intent.subject().version());p.setString(i++,intent.subject().digest());
+                    p.setBigDecimal(i++,intent.amount());p.setString(i++,intent.purpose().name());p.setObject(i++,intent.expiresAt().atOffset(ZoneOffset.UTC));
+                    p.setString(i,intent.digest(domain));p.setQueryTimeout(Settings.queryTimeoutSeconds());
                     try(var r=p.executeQuery()){
                         if(!r.next()||!intent.id().equals(r.getObject(1,UUID.class)))throw new SQLException("claim receipt mismatch");
                     }
