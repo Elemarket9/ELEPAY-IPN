@@ -14,10 +14,15 @@ permissions:
 jobs:
   frontend:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Validate frontend contracts
         run: |
           node --input-type=module --check < portals/portal.js
           node --test portals/portal-model.test.mjs
+      - name: Exercise actual browser against isolated test fixture
+        run: |
+          node --version
+          google-chrome --version
+          timeout 90s node --experimental-websocket portals/tests/browser-smoke.mjs

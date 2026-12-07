@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {sameOriginPath,parseSession,parseSection,cursor,display,filterRows,statesFor,reference,parseInquiry} from "./portal-model.mjs";
+import {sameOriginPath,parseSession,parseSection,cursor,display,filterRows,statesFor,reference,parseInquiry,ScopeError} from "./portal-model.mjs";
 const base="https://portal.example.test/workspace/";
 function fixture(){return {schema:"ipn-portal-session-v1",identity:{displayName:"Test only",scope:"TEST-A"},environment:"test",views:["participant"],endpoints:{participant:{liquidity:"/read/liquidity",events:"/read/events"}}};}
 test("endpoints must remain same-origin and canonical",()=>{
@@ -59,4 +59,10 @@ test("inquiries reject cross-scope, cross-operation and wrong reference",()=>{
  assert.deepEqual(parseInquiry("request",{...p,outcome:"absent"},"TEST-A",id).fields,[]);
  assert.throws(()=>parseInquiry("request",{...p,outcome:"rejected"},"TEST-A",id));
  assert.equal(parseInquiry("request",p,"TEST-A",id).fields.some(([,value])=>value==="not rendered"),false);
+});
+
+test("a mismatched authorization scope has a distinct fatal error",()=>{
+ const p={schema:"ipn-portal-data-v1",scope:"other",asOf:"2026-01-01T00:00:00Z",data:{}};
+ assert.throws(()=>parseSection("liquidity",p,"TEST-A"),ScopeError);
+ assert.throws(()=>parseInquiry("request",{scope:"other"},"TEST-A","12345678-1234-1234-1234-123456789abc"),ScopeError);
 });

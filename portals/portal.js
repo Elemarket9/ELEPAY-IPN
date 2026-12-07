@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -65,7 +65,7 @@ async function loadSection(key,state,cursor,token,signal){
   const url=sameOriginPath(path,location.href);if(cursor!=="0")url.searchParams.set("cursor",cursor);
   const payload=await readJson(url,signal);if(token!==epoch)return;
   const data=parseSection(key,payload,session.identity.scope,cursor);renderData(key,data,state);
- }catch(e){if(token!==epoch||signal.aborted)return;if(e instanceof AccessError){invalidate("Session expired or access denied. Reconnect to continue.");return;}
+ }catch(e){if(token!==epoch||signal.aborted)return;if(e instanceof AccessError||e instanceof ScopeError){invalidate("Session expired, access denied or scope mismatch. Reconnect to continue.");return;}
  state.body.replaceChildren(el("p","Unable to retrieve data. No cached or assumed values are displayed.","muted"));
  const retry=el("button","Retry","secondary");retry.addEventListener("click",()=>loadSection(key,state,cursor,epoch,aborter.signal));state.body.append(retry);
  }finally{state.busy=false;}
@@ -90,15 +90,15 @@ function buildInquiries(token,signal){
    try{
     const url=sameOriginPath(path,location.href);
     // POST read-only inquiry keeps identifiers out of browser history and URL access logs.
-    const raw=await readJson(url,signal,{kind,reference:id});if(token!==epoch||run!==attempt)return;
-    const data=parseInquiry(kind,raw,session.identity.scope,id);
+    const raw=await readJson(url,signal,{kind,reference:id});if(token!==epoch)return;
+    const data=parseInquiry(kind,raw,session.identity.scope,id);if(run!==attempt)return;
     result.replaceChildren(el("p","Source timestamp: "+data.asOf,"muted"));
     if(data.outcome==="absent")result.append(el("p","No matching evidence returned. The financial outcome is not established."));
     else{const list=el("dl",undefined,"evidence");for(const [name,value] of data.fields)list.append(el("dt",name),el("dd",value));result.append(list);}
     result.append(el("p","This view does not independently verify settlement or authorize a payment.","muted"));
    }catch(e){
     if(token!==epoch||signal.aborted)return;
-    if(e instanceof AccessError){invalidate("Session expired or access denied. Reconnect to continue.");return;}
+    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Session expired, access denied or scope mismatch. Reconnect to continue.");return;}
     if(run===attempt)result.textContent="Inquiry unavailable. No financial conclusion can be drawn.";
    }finally{if(run===attempt)button.disabled=false;}
   }

@@ -100,7 +100,12 @@ export function display(value,type,currency){
  if(typeof value==="string"&&value.length<=2048)return value;
  return "Unavailable";
 }
+export class ScopeError extends Error{}
+function requireScope(payload,scope){
+ if(object(payload)&&payload.scope!==scope)throw new ScopeError("Response does not match the active authorization scope");
+}
 export function parseSection(key,payload,scope,previousCursor="0"){
+ requireScope(payload,scope);
  if(!has(SECTIONS,key)||!object(payload)||payload.schema!=="ipn-portal-data-v1"||payload.scope!==scope||
  !validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||!object(payload.data))throw new Error("Invalid or out-of-scope data");
  const spec=SECTIONS[key],data=payload.data;
@@ -135,6 +140,7 @@ export function reference(value){
  return value;
 }
 export function parseInquiry(kind,payload,scope,id){
+ requireScope(payload,scope);
  if(!has(INQUIRIES,kind)||!object(payload)||payload.schema!=="ipn-portal-inquiry-v1"||payload.scope!==scope||
  payload.kind!==kind||payload.reference!==reference(id)||!validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||
  !object(payload.data))throw new Error("Invalid inquiry correlation");

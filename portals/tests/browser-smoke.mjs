@@ -1,0 +1,120 @@
+// Test-only loopback host; never deploy this file or its fixtures.
+import assert from "node:assert/strict";
+import {createServer} from "node:http";
+import {readFile,mkdtemp,rm} from "node:fs/promises";
+import {spawn} from "node:child_process";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {once} from "node:events";
+import {randomUUID} from "node:crypto";
+import {setTimeout as sleep} from "node:timers/promises";
+
+const scope=randomUUID(),foreign=randomUUID(),receipt=randomUUID(),second=randomUUID(),missing=randomUUID();
+const stamp=new Date().toISOString();
+const root=new URL("../",import.meta.url);
+const assets=new Map([["/","index.html"],["/portal.css","portal.css"],["/portal.js","portal.js"],["/portal-model.mjs","portal-model.mjs"]]);
+const mime={html:"text/html",css:"text/css",js:"text/javascript",mjs:"text/javascript"};
+let mode="normal",inquiryRequests=0;
+const counts={};
+const server=createServer(async(req,res)=>{
+ try{
+  const url=new URL(req.url,"http://127.0.0.1");
+  const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"frame-ancestors 'none'"};
+  const json=(body,status=200)=>{res.writeHead(status,{...headers,"Content-Type":"application/json"});res.end(JSON.stringify(body));};
+  const data=(value,scopeValue=scope)=>json({schema:"ipn-portal-data-v1",scope:scopeValue,asOf:stamp,data:value});
+  counts[url.pathname]=(counts[url.pathname]||0)+1;
+  if(req.method==="GET"&&assets.has(url.pathname)){
+   const file=assets.get(url.pathname);res.writeHead(200,{...headers,"Content-Type":mime[file.split(".").pop()]});res.end(await readFile(new URL(file,root)));return;
+  }
+  if(url.pathname==="/session"&&req.method==="GET"){
+   if(mode==="denied"){json({},401);return;}
+   const participant={liquidity:"/read/liquidity",events:"/read/events",risk:"/read/risk"};
+   const operator={network:"/read/network"};
+   const oversight={reconciliation:"/read/reconciliation"};
+   const developer={api:"/read/api"};
+   const views=mode==="narrow"?["participant"]:["participant","operator","oversight","developer"];
+   const all={participant,operator,oversight,developer};
+   json({schema:"ipn-portal-session-v1",identity:{displayName:"Browser test institution",scope},environment:"test-only",
+    views,endpoints:Object.fromEntries(views.map(v=>[v,all[v]])),inquiries:{request:"/inquiry/request"},workflows:{participant:{review:"/institution/review"}}});return;
+  }
+  if(mode==="denied"){json({},401);return;}
+  if(req.method==="GET"){
+   switch(url.pathname){
+    case "/read/liquidity":data({available:"9999999999999999.0001",reserved:"0.0000",currency:"GHS"},mode==="foreign"?foreign:scope);return;
+    case "/read/events":{
+     const cursor=url.searchParams.get("cursor");
+     if(cursor===null){data({events:[{sequence:"9007199254740993",transferId:receipt,kind:"RESERVED",amount:"2.0000",currency:"GHS"},{sequence:"9007199254740994",transferId:second,kind:"SETTLED",amount:"3.0000",currency:"GHS"}],nextCursor:"9007199254740994"});return;}
+     assert.equal(cursor,"9007199254740994");data({events:[{sequence:"9007199254740995",transferId:"next-page-only",kind:"SETTLED"}],nextCursor:"9007199254740995"});return;
+    }
+    case "/read/risk":data({alerts:[{transferId:receipt,reason:"<img src=x onerror=alert(1)>",reviewState:"PENDING",amount:"2.0000",currency:"GHS"}]});return;
+    case "/read/network":data({online:17});return;
+    case "/read/reconciliation":data({checks:[{check:"test-only check",status:"PASS"}]});return;
+    case "/read/api":data({endpoints:[{method:"POST",path:"/v1/messages",operation:"pacs.008"}]});return;
+   }
+  }
+  if(req.method==="POST"&&url.pathname==="/inquiry/request"){
+   assert.equal(url.search,"");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   const q=JSON.parse(body);assert.equal(q.kind,"request");inquiryRequests++;
+   json({schema:"ipn-portal-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,outcome:q.reference===missing?"absent":"found",data:{processing:"QUEUED"}});return;
+  }
+  json({},404);
+ }catch(e){console.error("test host:",e);res.writeHead(500);res.end();}
+});
+server.listen(0,"127.0.0.1");await once(server,"listening");
+const origin="http://127.0.0.1:"+server.address().port;
+const profile=await mkdtemp(join(tmpdir(),"ipn-browser-"));
+const executable=process.env.IPN_TEST_CHROME||"google-chrome";
+let chrome,ws;
+try{
+ chrome=spawn(executable,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:"ignore"});
+ let launchError;chrome.on("error",e=>{launchError=e;});
+ async function until(fn,label,ms=12000){
+  const stop=Date.now()+ms;
+  while(Date.now()<stop){if(launchError)throw launchError;const v=await fn();if(v)return v;await sleep(80);}
+  throw new Error("Timed out: "+label);
+ }
+ const port=await until(async()=>{try{return Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);}catch{return 0;}},"Chrome debug port");
+ const tabs=await (await fetch("http://127.0.0.1:"+port+"/json/list")).json();
+ const tab=tabs.find(x=>x.type==="page");assert.ok(tab);
+ ws=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true});});
+ let sequence=0;const pending=new Map();
+ ws.addEventListener("message",e=>{const r=JSON.parse(e.data);const p=pending.get(r.id);if(p){pending.delete(r.id);r.error?p.reject(Error(r.error.message)):p.resolve(r.result);}});
+ function cmd(method,params={}){const id=++sequence;return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});}
+ async function evaluate(expression){const r=await cmd("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text);return r.result.value;}
+ async function waitText(value){await until(()=>evaluate("document.body?.innerText.includes("+JSON.stringify(value)+")"),value);}
+ async function clickText(value){assert.equal(await evaluate("(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.textContent==="+JSON.stringify(value)+");if(!b)return false;b.click();return true})()"),true);}
+ await cmd("Page.enable");await cmd("Runtime.enable");await cmd("Page.navigate",{url:origin+"/"});
+ await waitText("GHS 9,999,999,999,999,999.0001");await waitText("Read-only view");await waitText(receipt);
+ assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),4);
+ assert.equal(await evaluate("document.querySelectorAll('img').length"),0); // HTML in test alert is rendered as text.
+ await waitText("<img src=x onerror=alert(1)>");
+ assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
+ await evaluate("(()=>{const s=document.querySelector('input[aria-label=\"Search Transaction events\"]');s.value="+JSON.stringify(second)+";s.dispatchEvent(new Event('input'));return true})()");
+ await waitText("1 of 2 records on this page");
+ await clickText("Next page");await waitText("next-page-only");
+ await clickText("Previous page");await waitText(second);
+ const lookup=async id=>{await evaluate("(()=>{const i=document.querySelector('#inquiry-request');i.value="+JSON.stringify(id)+";i.dispatchEvent(new Event('input'));i.parentElement.querySelector('button').click();return true})()");};
+ await lookup("invalid");await waitText("Enter the original canonical UUID.");assert.equal(inquiryRequests,0);
+ await lookup(receipt);await waitText("QUEUED");assert.equal(inquiryRequests,1);
+ await lookup(missing);await waitText("The financial outcome is not established.");assert.equal(inquiryRequests,2);
+ await clickText("Network operations");await waitText("Participants online");await waitText("Read-only view");
+ assert.equal(await evaluate("document.querySelector('#content').innerText.includes("+JSON.stringify(receipt)+")"),false);
+ await clickText("Regulatory oversight");await waitText("test-only check");await waitText("Read-only view");
+ await clickText("Developer integration");await waitText("pacs.008");await waitText("Read-only view");
+ mode="narrow";await clickText("Refresh data");await waitText("Institution overview");await waitText("Read-only view");
+ assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),1);
+ mode="foreign";await clickText("Refresh data");await waitText("scope mismatch");
+ assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
+ assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),0);
+ mode="normal";await clickText("Reconnect");await waitText("Read-only view");await waitText(receipt);
+ mode="denied";await clickText("Refresh data");await waitText("Authentication required or access denied");
+ assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
+ assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),0);
+ assert.ok(counts["/session"]>=5);
+ console.log("PASS: real Chromium dashboard rendering, exact amounts, literal text, pagination, inquiry correlation, role refresh and fail-closed scope/session handling (test fixtures only)");
+}finally{
+ ws?.close();
+ if(chrome&&chrome.exitCode===null&&!chrome.killed){chrome.kill("SIGTERM");await Promise.race([once(chrome,"exit").catch(()=>{}),sleep(1500)]);}
+ server.closeAllConnections();server.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+}
