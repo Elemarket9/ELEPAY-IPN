@@ -49,10 +49,11 @@ on "$primary" -d drill -c "CREATE TABLE acknowledged(id uuid PRIMARY KEY, at tim
 # The writer runs beside the standby, so it survives the primary. A write counts as acknowledged only after the
 # server confirmed its commit; a write cut off by the loss is uncertain and is not counted either way.
 docker exec -d -e PGPASSWORD="$password" "$standby" bash -c '
-  echo ipn-failover-primary > /tmp/target; : > /tmp/acked
+  : > /tmp/acked
+  trap "touch /tmp/writer-done" EXIT
   while [ ! -e /tmp/stop ]; do
-    u=$(cat /proc/sys/kernel/random/uuid); t=$(cat /tmp/target)
-    if psql -X -q -h "$t" -U postgres -d drill -c "INSERT INTO acknowledged(id) VALUES ('"'"'$u'"'"')" >/dev/null 2>&1; then echo "$u" >> /tmp/acked; fi
+    u=$(cat /proc/sys/kernel/random/uuid)
+    if timeout 15s env PGCONNECT_TIMEOUT=3 psql -X -q -v ON_ERROR_STOP=1 -h ipn-failover-primary -U postgres -d drill -c "INSERT INTO acknowledged(id) VALUES ('"'"'$u'"'"')" >/dev/null 2>&1; then echo "$u" >> /tmp/acked; fi
   done'
 sleep "$load"
 before=$(docker exec "$standby" sh -c 'wc -l < /tmp/acked')
@@ -63,23 +64,35 @@ lost=$(date +%s%N)
 docker kill "$primary" >/dev/null
 docker rm -f "$primary" >/dev/null
 docker exec -e PGPASSWORD="$password" "$standby" psql -X -q -h "$standby" -U postgres -d postgres -c "SELECT pg_promote(true,60)" >/dev/null
-docker exec "$standby" sh -c "echo $standby > /tmp/target"
-for _ in $(seq 1 600); do
-  if on "$standby" -d drill -c "INSERT INTO acknowledged(id) VALUES (gen_random_uuid())" >/dev/null 2>&1; then break; fi
+# Stop the old-target writer and wait for its final acknowledgement before reading its log.
+docker exec "$standby" touch /tmp/stop
+post_id=$(cat /proc/sys/kernel/random/uuid)
+writable=0
+while (( $(date +%s%N) - lost < max_rto * 1000000000 )); do
+  if timeout 10s docker exec -e PGPASSWORD="$password" -e PGCONNECT_TIMEOUT=3 "$standby" \
+      psql -X -q -v ON_ERROR_STOP=1 -h "$standby" -U postgres -d drill \
+      -c "INSERT INTO acknowledged(id) VALUES ('$post_id') ON CONFLICT (id) DO NOTHING" >/dev/null 2>&1; then
+    writable=$(date +%s%N); break
+  fi
   sleep 0.1
 done
-writable=$(date +%s%N)
+(( writable > 0 )) || { echo 'promoted standby never acknowledged a write' >&2; exit 1; }
 rto_ms=$(( (writable - lost) / 1000000 ))
 [[ "$(on "$standby" -d postgres -Atc 'SELECT pg_is_in_recovery()')" == f ]] || { echo 'standby was not promoted' >&2; exit 1; }
-sleep 2
-docker exec "$standby" touch /tmp/stop; sleep 1
+[[ "$(on "$standby" -d drill -Atc "SELECT count(*) FROM acknowledged WHERE id='$post_id'")" == 1 ]] || { echo 'post-promotion acknowledgement missing' >&2; exit 1; }
+for _ in $(seq 1 40); do
+  docker exec "$standby" test -e /tmp/writer-done && break
+  sleep 0.5
+done
+docker exec "$standby" test -e /tmp/writer-done || { echo 'old-target writer did not stop' >&2; exit 1; }
 
 acked=$(docker exec "$standby" sh -c 'wc -l < /tmp/acked')
+(( acked >= before )) || { echo 'acknowledgement log shrank' >&2; exit 1; }
 docker exec "$standby" sh -c 'sort -u /tmp/acked > /tmp/acked.sorted'
 missing=$(on "$standby" -d drill -Atc "CREATE TEMP TABLE a(id uuid); COPY a FROM '/tmp/acked.sorted'; SELECT count(*) FROM a LEFT JOIN acknowledged k USING(id) WHERE k.id IS NULL;" | tail -1)
-timeline=$(on "$standby" -d postgres -Atc "SELECT timeline_id FROM pg_control_checkpoint()")
-echo "FAILOVER DRILL: acknowledged_before_loss=$before acknowledged_total=$acked lost_acknowledged=$missing rto_ms=$rto_ms new_timeline=$timeline"
+timeline=$(on "$standby" -d postgres -Atc "SELECT left(pg_walfile_name(pg_current_wal_lsn()),8)")
+[[ "$timeline" != 00000001 ]] || { echo 'WAL timeline did not advance' >&2; exit 1; }
+echo "FAILOVER DRILL: acknowledged_before_loss=$before acknowledged_primary=$acked post_promotion_acknowledged=1 lost_acknowledged=$missing rto_ms=$rto_ms new_timeline=$timeline"
 (( missing == 0 )) || { echo "acknowledged writes lost in failover: $missing" >&2; exit 1; }
-(( acked > before )) || { echo 'no write was acknowledged by the promoted standby' >&2; exit 1; }
 (( rto_ms <= max_rto * 1000 )) || { echo "recovery took ${rto_ms} ms, over ${max_rto} s" >&2; exit 1; }
 echo 'PASS: primary lost under write load; fenced, standby promoted; zero acknowledged writes lost'
