@@ -74,7 +74,7 @@ public final class ParticipantClient {
         this.signer=Objects.requireNonNull(signer);this.trust=Objects.requireNonNull(trust);this.timeout=timeout;
         var tls=new javax.net.ssl.SSLParameters();tls.setProtocols(new String[]{"TLSv1.3"});tls.setEndpointIdentificationAlgorithm("HTTPS");
         this.http=HttpClient.newBuilder().sslContext(Objects.requireNonNull(mutualTls)).sslParameters(tls)
-            .connectTimeout(timeout).followRedirects(HttpClient.Redirect.NEVER).build();
+            .connectTimeout(timeout).version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).build();
     }
     /** Persist the exact Prepared envelope before first submission; never generate a new UUID on ambiguous admission. */
     public Prepared prepare(Operation op,byte[] body)throws GeneralSecurityException{

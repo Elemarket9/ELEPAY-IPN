@@ -412,6 +412,7 @@ public final class IngressChecks {
             check(listed.statusCode()==200&&listed.body().contains("{\"id\":\"BANK-B\",\"name\":\"Synthetic Bank B\",\"type\":\"BANK\"}")
                 &&listed.body().contains("\"type\":\"MOBILE_MONEY\"")&&!listed.body().contains("\"BANK-A\""),"receiving bank and wallet directory");
             verifyReply(outbound,list,listed);
+            portalTransport(gateway.port(),gatewayB.port(),clientA,clientB,a,b,outbound,outboundB,submit.m().requestId());
             var withStatus=command("BANK-B",b,"ipn.cop.answer",lookupId+"|FOUND|"+java.util.Base64.getEncoder().encodeToString("Synthetic Customer".getBytes(StandardCharsets.UTF_8))+"|ACTIVE");
             check(wrong.send(http(gatewayB.port(),"/v1/cop/answer",withStatus),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"answers carry the name only, no account status");
             nameBinding();
@@ -500,6 +501,64 @@ public final class IngressChecks {
             verifyReply(outboundB,stillHealthy,healthy);
         }
         System.out.println("PASS: native HTTPS mTLS, signed admission, replay, path binding and directory");
+    }
+    /** Exercise the actual bank-side SDK and portal helper against the existing real mTLS listeners. */
+    private static void portalTransport(int portA,int portB,SSLContext tlsA,SSLContext tlsB,
+            Signing a,Signing b,Signing outboundA,Signing outboundB,UUID requestA)throws Exception{
+        var clock=java.time.Clock.systemUTC();
+        var clientA=portalClient(portA,"BANK-A",tlsA,a,outboundA,clock);
+        var clientB=portalClient(portB,"BANK-B",tlsB,b,outboundB,clock);
+        var portalA=com.elepay.ipn.proof.PortalReads.forClient(clientA,clock);
+        var portalB=com.elepay.ipn.proof.PortalReads.forClient(clientB,clock);
+        var scopeA=UUID.randomUUID().toString();var scopeB=UUID.randomUUID().toString();
+        for(var section:com.elepay.ipn.proof.PortalReads.Read.values()){
+            String envelope=portalA.section(section,scopeA,"0");
+            check(envelope.contains("\"scope\":\""+scopeA+"\""),"portal session scope preserved");
+            String nativeBody=portalBody(envelope);
+            String field=switch(section){
+                case LIQUIDITY -> "available";
+                case EVENTS -> "events";
+                case RISK,LIQUIDITY_ALERTS -> "alerts";
+                case DIRECTORY -> "participants";
+            };
+            check(nativeBody.contains("\""+field+"\""),"native portal read: "+section);
+            if(section==com.elepay.ipn.proof.PortalReads.Read.DIRECTORY)
+                check(nativeBody.contains("\"BANK-B\"")&&!nativeBody.contains("\"BANK-A\""),"native portal directory is participant scoped");
+        }
+        var status=portalA.inquiry(com.elepay.ipn.proof.PortalReads.Inquiry.REQUEST,scopeA,requestA.toString());
+        check(status.contains("\"reference\":\""+requestA+"\"")&&portalBody(status).contains("\"processing\""),"own admitted request visible through native portal client");
+        var foreign=portalB.inquiry(com.elepay.ipn.proof.PortalReads.Inquiry.REQUEST,scopeB,requestA.toString());
+        check(foreign.contains("\"outcome\":\"absent\"")&&!foreign.contains("nativeBodyBase64"),"foreign request invisible through real gateway");
+        var absent=portalA.inquiry(com.elepay.ipn.proof.PortalReads.Inquiry.FINALITY,scopeA,UUID.randomUUID().toString());
+        check(absent.contains("\"outcome\":\"absent\""),"missing evidence not reported as settled");
+        // Same participant and certificate but wrong pinned response keys: no verified read is returned.
+        var wrongTrust=com.elepay.ipn.proof.PortalReads.forClient(portalClient(portA,"BANK-A",tlsA,a,outboundB,clock),clock);
+        try{
+            wrongTrust.section(com.elepay.ipn.proof.PortalReads.Read.LIQUIDITY,scopeA,"0");
+            throw new AssertionError("portal accepted foreign response keys");
+        }catch(java.security.GeneralSecurityException expected){/* fail closed */}
+        System.out.println("PASS: portal read helper against real mTLS IPN gateways; own reads, foreign request isolation and response key rejection");
+    }
+    private static String portalBody(String envelope){
+        String marker="\"nativeBodyBase64\":\"";
+        int start=envelope.indexOf(marker);check(start>=0,"native portal envelope");
+        start+=marker.length();int end=envelope.indexOf('"',start);check(end>start,"native portal body");
+        return new String(java.util.Base64.getDecoder().decode(envelope.substring(start,end)),StandardCharsets.UTF_8);
+    }
+    private static com.elepay.ipn.proof.ParticipantClient portalClient(int port,String actor,SSLContext tls,
+            Signing ingress,Signing outbound,java.time.Clock clock){
+        var now=clock.instant();
+        var trust=new com.elepay.ipn.proof.ParticipantClient.ResponseKey("switch-test",outbound.pq().getPublic(),outbound.ec().getPublic(),
+            now.minusSeconds(300),now.plusSeconds(300),false);
+        return new com.elepay.ipn.proof.ParticipantClient(java.net.URI.create("https://localhost:"+port),actor,"tls-test",
+            com.elepay.ipn.kernel.SigningDomain.development(),clock,tls,
+            new com.elepay.ipn.proof.ParticipantClient.Signer(){
+                public byte[] pq(byte[] input)throws java.security.GeneralSecurityException{return signPortal("ML-DSA-65",ingress.pq(),input);}
+                public byte[] ec(byte[] input)throws java.security.GeneralSecurityException{return signPortal("SHA256withECDSA",ingress.ec(),input);}
+            },id->"switch-test".equals(id)?trust:null,java.time.Duration.ofSeconds(8));
+    }
+    private static byte[] signPortal(String algorithm,KeyPair key,byte[] input)throws java.security.GeneralSecurityException{
+        var s=Signature.getInstance(algorithm);s.initSign(key.getPrivate());s.update(input);return s.sign();
     }
     private static Signed command(String actor,Signing keys,String operation,String body)throws Exception{
         var m=new HybridVerifier.Message(actor,"tls-test",operation,UUID.randomUUID(),Instant.now(),body.getBytes(StandardCharsets.US_ASCII));
