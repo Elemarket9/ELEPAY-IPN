@@ -41,6 +41,30 @@ public final class Governance {
     public static Proposal resume(Connection c,UUID id,String scope,String reason)throws SQLException{
         return propose(c,id,"RESUME",scope,null,null,null,null,reason);
     }
+    /**
+     * Maker proposal to declare a suspended participant in default (V065). The emergency role must have paused it
+     * first; approval binds to that exact pause. Afterwards no new payment can involve it and it cannot be funded.
+     */
+    public static Proposal declareDefault(Connection c,UUID id,String participant,String reason)throws SQLException{
+        return propose(c,id,"DEFAULT",participant,null,null,null,null,reason);
+    }
+    /**
+     * Maker proposal to remove a defaulted participant (V065). Approval is refused while any payment to or from it
+     * is in flight or any balance remains; return the balance first with a settlement-agent-signed DEFUND.
+     */
+    public static Proposal exit(Connection c,UUID id,String participant,String reason)throws SQLException{
+        return propose(c,id,"EXIT",participant,null,null,null,null,reason);
+    }
+    public record Lifecycle(String participant,String state,OffsetDateTime defaultedAt,OffsetDateTime exitedAt,
+                            long inFlight,java.math.BigDecimal balance){}
+    public static java.util.List<Lifecycle> lifecycle(Connection c)throws SQLException{
+        try(var p=c.prepareStatement("SELECT * FROM participant_lifecycle_status()");var r=p.executeQuery()){
+            var out=new java.util.ArrayList<Lifecycle>();
+            while(r.next())out.add(new Lifecycle(r.getString(1),r.getString(2),r.getObject(3,OffsetDateTime.class),
+                r.getObject(4,OffsetDateTime.class),r.getLong(5),r.getBigDecimal(6)));
+            return out;
+        }
+    }
     private static Proposal propose(Connection c,UUID id,String action,String target,String keyId,String handle,
                                      OffsetDateTime from,OffsetDateTime until,String reason)throws SQLException{
         try(var p=c.prepareStatement("SELECT gov_propose(?,?,?,?,?,?,? ,?)")){

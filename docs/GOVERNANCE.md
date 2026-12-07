@@ -19,3 +19,15 @@ V030 recovery: emergency role calls recovery_begin; maker calls recovery_propose
 
 ## Phase 08 production administration
 Run `java -jar ipn-app.jar governance-production COMMAND ...` with IPN_ENV=production, IPN_NETWORK_ID, and IPN_GOVERNANCE_DB_URL, IPN_GOVERNANCE_DB_USER, IPN_GOVERNANCE_DB_PASSWORD_FILE. Use a separately authenticated named login with exactly one of the maker, checker or emergency roles; no owner or runtime credential. Use approved ticket identifiers in reasons, not customer data. Commands: pause SCOPE REASON; disable-gateway PARTICIPANT REASON; revoke-ingress PARTICIPANT REASON; revoke-response PARTICIPANT REASON; propose-resume UUID SCOPE REASON; review UUID; approve UUID DIGEST. The checker independently reviews the immutable proposal and enters its exact digest. A committed pause must precede revocation and isolation. If the CLI loses its connection after sending an action, verify the durable governance record before retrying. Never resume automatically. The governed database setting governance_approval_seconds controls new proposal expiry (60–900 seconds, default 900); existing expiry does not change. Security monitor, shadow risk and external audit have explicit production roles; use separate logins and private health endpoints. Physical privileged-access management, MFA and independently authorized onboarding remain deployment requirements.
+
+## Participant default and exit (V065)
+PFMI Principle 13. Both steps are maker-checker actions on one participant; the money functions are unchanged.
+
+1. Emergency: `pause PARTICIPANT REASON`. Revoke or disable its credentials as the incident requires.
+2. Maker: `propose-default UUID PARTICIPANT REASON`. The proposal binds to that exact pause; a later pause makes it stale. Checker: `review`, then `approve`.
+3. From approval on, no new transfer may involve the participant and no `FUND` instruction may be applied to it (both refused as `participant_unavailable`, SQLSTATE P3404). Payments already in flight keep their holds.
+4. Wind-down: an ordinary maker-checker resume of the participant's scope lets in-flight payments finish through the normal signed decisions (its own keys, operated for it by an appointed administrator if needed). Nothing is force-settled or force-released.
+5. Return the balance with a settlement-agent-signed `DEFUND` for the full amount.
+6. Maker: `propose-exit UUID PARTICIPANT REASON`; checker approves. Approval is refused (P1406) while any payment to or from it is in flight or any balance or hold remains. Exit suspends the participant permanently; it cannot be resumed, reactivated or funded.
+
+`lifecycle-status` lists defaulted and exited participants with their in-flight count and remaining balance. The record is one way (DEFAULTED to EXITED) and cannot be deleted, even by the owner. The rulebook must still define who may declare a default and how participants and Bank of Ghana are told.

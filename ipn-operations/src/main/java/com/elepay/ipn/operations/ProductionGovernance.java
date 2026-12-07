@@ -13,13 +13,13 @@ public final class ProductionGovernance {
         Settings.requireMode(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
         Settings.validate();
-        if(args.length==0)throw new IllegalArgumentException("Usage: pause|disable-gateway|revoke-ingress|revoke-response SCOPE REASON; propose-resume UUID SCOPE REASON; review UUID; approve UUID DIGEST; recovery-begin REASON; recovery-status; recovery-propose EPOCH DIGEST; recovery-approve EPOCH DIGEST");
+        if(args.length==0)throw new IllegalArgumentException("Usage: pause|disable-gateway|revoke-ingress|revoke-response SCOPE REASON; propose-resume UUID SCOPE REASON; propose-default|propose-exit UUID PARTICIPANT REASON; lifecycle-status; review UUID; approve UUID DIGEST; recovery-begin REASON; recovery-status; recovery-propose EPOCH DIGEST; recovery-approve EPOCH DIGEST");
         String command=args[0];
         int count=switch(command){
             case "pause","disable-gateway","revoke-ingress","revoke-response","approve","recovery-propose","recovery-approve"->3;
-            case "recovery-status"->1;
+            case "recovery-status","lifecycle-status"->1;
             case "recovery-begin"->2;
-            case "propose-resume"->4;
+            case "propose-resume","propose-default","propose-exit"->4;
             case "review"->2;
             default->throw new IllegalArgumentException("unknown governance command");
         };
@@ -39,6 +39,9 @@ public final class ProductionGovernance {
                     case "revoke-ingress"->Governance.revokeParticipantCredentials(c,args[1],args[2]);
                     case "revoke-response"->Governance.revokeResponseKeys(c,args[1],args[2]);
                     case "propose-resume"->Governance.resume(c,UUID.fromString(args[1]),args[2],args[3]);
+                    case "propose-default"->Governance.declareDefault(c,UUID.fromString(args[1]),args[2],args[3]);
+                    case "propose-exit"->Governance.exit(c,UUID.fromString(args[1]),args[2],args[3]);
+                    case "lifecycle-status"->Governance.lifecycle(c);
                     case "review"->Governance.review(c,UUID.fromString(args[1]));
                     case "approve"->{if(!args[2].matches("[0-9a-f]{64}"))throw new IllegalArgumentException("reviewed digest required");
                         Governance.approve(c,UUID.fromString(args[1]),args[2]);yield "approved";}
