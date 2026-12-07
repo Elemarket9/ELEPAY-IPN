@@ -46,6 +46,7 @@ public final class NativeParticipantService {
                     new NativeParticipantApi(db,wakeups,waiting),signer(db,actor),bind,workers,Settings.getInt(Settings.Key.GATEWAY_QUEUE));
                 var health=health(db,actor,workers+1)){
                 System.out.println("Gateway "+actor+" listening on "+bind.getHostString()+":"+gate.port()+" (mutual TLS 1.3)");
+                if(health!=null)System.out.println("Gateway health endpoint active on port "+health.port());
                 stop.await();
             }
         }

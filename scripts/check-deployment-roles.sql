@@ -26,6 +26,12 @@ BEGIN
  OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prosecdef AND pg_has_role(r.oid,p.proowner,'MEMBER'))
  OR has_schema_privilege(r.oid,'public','CREATE'));
  IF unsafe IS NOT NULL THEN RAISE EXCEPTION 'runtime inherits ownership or administrative privileges: %',unsafe; END IF;
+ SELECT string_agg(r.rolname,', ') INTO unsafe FROM pg_roles r WHERE r.rolcanlogin AND
+ (SELECT count(*) FROM pg_roles g WHERE g.rolname IN ('ipn_app','ipn_gateway','ipn_authority','ipn_finality',
+    'ipn_maker','ipn_checker','ipn_emergency','ipn_security_monitor','ipn_security_auditor',
+    'ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness')
+  AND pg_has_role(r.oid,g.oid,'MEMBER'))>1;
+ IF unsafe IS NOT NULL THEN RAISE EXCEPTION 'overlapping service or governance roles: %',unsafe; END IF;
  IF has_function_privilege('ipn_app','public.authority_record(text,uuid,text,jsonb)','EXECUTE')
  OR has_function_privilege('ipn_gateway','public.authority_record(text,uuid,text,jsonb)','EXECUTE')
  OR has_function_privilege('ipn_authority','public.ipn_decide(text,uuid,boolean)','EXECUTE')

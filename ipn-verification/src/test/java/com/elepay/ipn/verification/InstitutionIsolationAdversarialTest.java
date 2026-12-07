@@ -28,6 +28,10 @@ class InstitutionIsolationAdversarialTest extends AdversarialFixture {
                     try(var s=existing.createStatement();var r=s.executeQuery("SELECT gateway_bound_actor()")){
                         assertTrue(r.next());assertNull(r.getString(1));
                     }
+                    try(var statement=existing.prepareStatement("SELECT * FROM gateway_liquidity(?)")){
+                        statement.setString(1,"ADV-I1");
+                        assertEquals("42501",assertThrows(java.sql.SQLException.class,statement::executeQuery).getSQLState());
+                    }
                     assertThrows(IllegalStateException.class,()->GatewayIsolation.check(a,"ADV-I1"));
                     refused(a,"42501","SELECT * FROM gateway_liquidity('ADV-I1')");
                     GatewayIsolation.check(b,"ADV-I2");
