@@ -83,6 +83,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `debit_mandate_window_seconds` | 120 | 10–900 | How long a bank's signed debit instruction stays usable after admission. Older instructions fail as `instruction_expired`. |
 | `dispatch_lease_seconds` | 15 | 1–300 | How long a worker holds a queued message before another worker may retry it (clearing, customer review, CoP). |
 | `authority_batch_size` | 64 | 1–1000 | How many unverified messages the independent authority takes per poll. |
+| `authority_claim_lease_seconds` | 15 | 1–600 | How long an independent authority process holds the messages it took from the queue (V063). A crashed process's messages are taken again after this; a failed verification releases them at once. |
 | `name_enquiry_ttl_seconds` | 300 | 30–3600 | How long a name enquiry stays answerable by the receiving institution (V040). |
 | `name_enquiry_per_minute_default` | 20 | 1–1000 | Name enquiries one institution may send per minute without its own row in `native_request_limits`. |
 | `request_per_second_default` | 200 | 1–10000 | Signed requests one institution may send per second without its own row in `native_request_limits`. |

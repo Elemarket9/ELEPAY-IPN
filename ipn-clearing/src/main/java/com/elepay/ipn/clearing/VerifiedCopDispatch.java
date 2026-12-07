@@ -53,6 +53,7 @@ public final class VerifiedCopDispatch {
                     p.setString(1,actor);p.setObject(2,id);p.setString(3,accepted?"ACCEPTED":"DENIED");p.executeUpdate();
                 }
                 c.commit();
+                if(accepted)com.elepay.ipn.kernel.Database.wakeAfterCommit(c,"SELECT clearing_wake_cop(?,?)",actor,id);
                 com.elepay.ipn.kernel.AuditLog.event("clearing.cop",actor,id,null,accepted?"ACCEPTED":"DENIED",started,"cop");
                 return true;
             }catch(SQLException|RuntimeException|Error e){
