@@ -221,6 +221,11 @@ Throughput work that must not weaken any money invariant.
 - **Isolation.** A bank reads only its own alerts through `gateway_liquidity_alerts`, which asserts the bound gateway actor. The runtime and gateway roles cannot write alert tables; alerts are append-only, even for the owner.
 - **Wire contract.** `ipn.liquidity.alerts` is added to the database allowlist and the production wire contract (read-only, cursor body).
 
+## V067 dispatch queue
+- **Same claim rules.** The three clearing claim functions now read `dispatch_queue` (filled by triggers when a request becomes dispatchable, emptied when its receipt is written) instead of each bank's whole history. Every condition of the old query is still checked at claim time, and the same row lock and `native_dispatch_leases` lease are taken, so V060/V061 crash recovery is unchanged.
+- **Access.** Only the owner's triggers write the queue; the runtime cannot read or change it.
+- **Tested.** `DispatchQueueAdversarialTest` checks that the queue equals the old history definition across the whole test database, and that a claim stays under 250 ms with 100,000 processed requests behind it.
+
 ## V068 scheme fees and statistics
 - **No money path.** Fees are an append-only billing record written by a trigger when a payment settles; positions, the journal and the funds authority are untouched, so the witness and reconciliation still explain every balance. Collection happens outside the switch.
 - **Governed tariff.** The fixed fee, rate and cap are `ipn_settings` rows with bounds and change history; all default to 0. The tariff in force is stored with each accrual.
