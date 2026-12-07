@@ -46,11 +46,20 @@ import javax.sql.DataSource;
  * Differences from production, stated in the report: the 100 banks' clearing workers run in this one process (same
  * code, one shared connection pool) instead of one process per bank; banks reach the database through their gateway
  * logins rather than over HTTPS; liquidity is a development fixture rather than signed funding; everything shares one
- * host. Arguments: banks perBank lanes authorities senders responders maxAmount.
+ * host. Arguments: banks perBank lanes authorities senders responders maxAmount [mix].
+ *
+ * mix=scenario (perBank a multiple of 100) gives every bank, per 100 payments: 75 ordinary payments; 10 large
+ * payments that raise a customer fraud alert, of which the sending bank approves 7 after a customer callback and
+ * declines 3 as fraud; 5 the receiving bank rejects; 5 with a forged signature; 5 above the bank's per-transfer
+ * limit. The report checks that every category ends exactly as it should.
  */
 public final class NetworkStressTest {
-    record Bank(String id, String cert, KeyPair pq, KeyPair ec, ParticipantAuthenticator gate) {}
-    record Pay(UUID id, String msg, String end, String tx, Instant at, Bank sender, Bank receiver, String amount) {}
+    record Bank(String id, String cert, KeyPair pq, KeyPair ec, KeyPair reviewPq, KeyPair reviewEc, ParticipantAuthenticator gate) {}
+    enum Kind { NORMAL, ALERT_APPROVE, ALERT_DENY, RECEIVER_REJECT, FORGED, OVER_LIMIT }
+    record Pay(UUID id, String msg, String end, String tx, Instant at, Bank sender, Bank receiver, String amount, Kind kind) {}
+    private final Set<UUID> reviewed = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger reviews = new AtomicInteger(), forgedRefused = new AtomicInteger(), forgedAdmitted = new AtomicInteger(),
+        refusedAtGateway = new AtomicInteger();
 
     private static final BigDecimal OPENING = new BigDecimal("100000000.00");
     private final DataSource owner = Database.dataSource("IPN_OWNER");
@@ -65,13 +74,17 @@ public final class NetworkStressTest {
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         int banks = arg(args, 0, 100), perBank = arg(args, 1, 1000), lanes = arg(args, 2, 2), authorities = arg(args, 3, 2),
             senders = arg(args, 4, 6), responders = arg(args, 5, 4), maxAmount = arg(args, 6, 50000);
+        boolean scenario = args.length > 7 && "scenario".equals(args[7]);
+        if (scenario && perBank % 100 != 0) throw new IllegalArgumentException("scenario needs transfers_per_bank in multiples of 100");
         if (banks < 2 || banks > 500 || perBank < 1 || lanes < 1 || authorities < 1 || authorities > 4 || senders < 1 || responders < 1 || maxAmount < 1)
             throw new IllegalArgumentException("invalid stress profile");
-        new NetworkStressTest().run(banks, perBank, lanes, authorities, senders, responders, maxAmount);
+        new NetworkStressTest().run(banks, perBank, lanes, authorities, senders, responders, maxAmount, scenario);
         System.exit(0);
     }
 
-    private void run(int bankCount, int perBank, int lanes, int authorityCount, int senderThreads, int responderThreads, int maxAmount) throws Exception {
+    private boolean scenario;
+    private void run(int bankCount, int perBank, int lanes, int authorityCount, int senderThreads, int responderThreads, int maxAmount, boolean scenario) throws Exception {
+        this.scenario = scenario;
         int total = Math.multiplyExact(bankCount, perBank);
         System.out.printf(Locale.ROOT, "STRESS PROFILE: banks=%d transfers_per_bank=%d total=%d clearing_lanes_per_bank=%d authority_processes=%d sender_threads=%d responder_threads=%d max_amount=%d GHS cores=%d%n",
             bankCount, perBank, total, lanes, authorityCount, senderThreads, responderThreads, maxAmount, Runtime.getRuntime().availableProcessors());
@@ -95,16 +108,34 @@ public final class NetworkStressTest {
         // Every bank sends perBank payments to random other banks; all banks start together, interleaved.
         var random = new Random(2026);
         var plan = new ArrayList<Pay>(total);
+        var kinds = new java.util.HashMap<String, List<Kind>>();
+        for (var s : banks) {
+            var mine = new ArrayList<Kind>();
+            for (int i = 0; i < perBank; i++) {
+                int k = i % 100;
+                mine.add(!scenario || k < 75 ? Kind.NORMAL : k < 82 ? Kind.ALERT_APPROVE : k < 85 ? Kind.ALERT_DENY
+                    : k < 90 ? Kind.RECEIVER_REJECT : k < 95 ? Kind.FORGED : Kind.OVER_LIMIT);
+            }
+            java.util.Collections.shuffle(mine, random);      // failures and alerts arrive mixed in with ordinary traffic
+            kinds.put(s.id(), mine);
+        }
         for (int round = 0; round < perBank; round++)
             for (var s : banks) {
                 Bank r; do { r = banks.get(random.nextInt(banks.size())); } while (r == s);
-                long cents = 100 + (long) (random.nextDouble() * (maxAmount * 100L - 100));
-                plan.add(new Pay(UUID.randomUUID(), id(), id(), id(), null, s, r, BigDecimal.valueOf(cents, 2).toPlainString()));
+                Kind kind = kinds.get(s.id()).get(round);
+                long cents = switch (kind) {
+                    case ALERT_APPROVE, ALERT_DENY -> 15_000_000L + (long) (random.nextDouble() * 35_000_000L);   // 150,000-500,000 GHS
+                    case OVER_LIMIT -> 200_000_000L;                                                              // 2,000,000 GHS
+                    default -> 100 + (long) (random.nextDouble() * (maxAmount * 100L - 100));
+                };
+                plan.add(new Pay(UUID.randomUUID(), id(), id(), id(), null, s, r, BigDecimal.valueOf(cents, 2).toPlainString(), kind));
             }
         var runtime = Database.pooled("IPN_DB", "stress-monitor", 4);
         long started = System.nanoTime();
         var responder = Executors.newFixedThreadPool(responderThreads, Thread.ofPlatform().daemon().name("stress-responder-", 0).factory());
-        var watcher = Thread.ofPlatform().daemon().name("stress-watch").start(() -> watchAndAnswer(runtime, responder));
+        // The observer reads as the owner: fraud-review state is deliberately hidden from the clearing runtime role.
+        // (A real bank sees its own alerts and review outcomes through its gateway.)
+        var watcher = Thread.ofPlatform().daemon().name("stress-watch").start(() -> watchAndAnswer(owner, responder));
         ExecutorService send = Executors.newFixedThreadPool(senderThreads, Thread.ofPlatform().daemon().name("stress-sender-", 0).factory());
         for (var p : plan) send.submit(() -> sendPayment(p));
         send.shutdown();
@@ -125,7 +156,7 @@ public final class NetworkStressTest {
                 secs, admitted.get(), total, awaiting, answeredCount.get(), settled, rejected, settled / secs, waits);
             System.out.println(line); series.add(line);
             if (done != lastFinal) { lastFinal = done; lastProgress = System.nanoTime(); }
-            int unresolved = total - admissionFailures.get();
+            int unresolved = total - admissionFailures.get() - forgedRefused.get() - refusedAtGateway.get() - (scenario ? overLimitDone(owner) : 0);
             if (done >= unresolved && send.isTerminated()) break;
             if (System.nanoTime() - lastProgress > TimeUnit.MINUTES.toNanos(3)) { System.out.println("STALLED: no payment became final for 3 minutes"); break; }
         }
@@ -145,7 +176,9 @@ public final class NetworkStressTest {
             s.execute("INSERT INTO positions(participant,opening,available) SELECT id," + OPENING + "," + OPENING + " FROM participants WHERE id LIKE 'STRESS-%'");
             // Each bank's own operating limits, as a large bank would set them (rate, customer alerts).
             s.execute("INSERT INTO native_request_limits(participant,per_second,cop_per_minute) SELECT id,10000,1000 FROM participants WHERE id LIKE 'STRESS-%'");
-            s.execute("INSERT INTO customer_risk_policy(participant,large_amount,new_payee_amount,flood_count,flood_amount) SELECT id,100000000,100000000,1000,1000000000 FROM participants WHERE id LIKE 'STRESS-%'");
+            // Alerts: payments of 100,000 GHS or more need the sending bank's customer confirmation (scenario mode).
+            String large = scenario ? "100000" : "100000000";
+            s.execute("INSERT INTO customer_risk_policy(participant,large_amount,new_payee_amount,flood_count,flood_amount) SELECT id," + large + "," + large + ",1000,1000000000 FROM participants WHERE id LIKE 'STRESS-%'");
             for (String id : ids) s.execute("SELECT ipn_set_position_stripes('" + id + "',8)");
         }
         var banks = new ArrayList<Bank>();
@@ -155,18 +188,22 @@ public final class NetworkStressTest {
         for (String id : ids) {
             byte[] fp = new byte[32]; new java.security.SecureRandom().nextBytes(fp);
             String cert = HexFormat.of().formatHex(fp);
-            KeyPair pq = pqGen.generateKeyPair(), e = ec.generateKeyPair();
+            KeyPair pq = pqGen.generateKeyPair(), e = ec.generateKeyPair(), rpq = pqGen.generateKeyPair(), rec = ec.generateKeyPair();
             try (var c = owner.getConnection()) {
                 try (var p = c.prepareStatement("INSERT INTO participant_certificates(fingerprint,participant,valid_from,valid_until) VALUES(?,?,now()-interval '1 hour',now()+interval '2 days')")) {
                     p.setString(1, cert); p.setString(2, id); p.executeUpdate(); }
                 try (var p = c.prepareStatement("INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until) VALUES(?,'iso-test',?,?,now()-interval '1 hour',now()+interval '2 days')")) {
                     p.setString(1, id); p.setBytes(2, pq.getPublic().getEncoded()); p.setBytes(3, e.getPublic().getEncoded()); p.executeUpdate(); }
+                // A separate key that may only sign customer-review decisions (V032/V033).
+                try (var p = c.prepareStatement("INSERT INTO participant_signing_keys(participant,key_id,ml_dsa,ecdsa,valid_from,valid_until) VALUES(?,'review-test',?,?,now()-interval '1 hour',now()+interval '2 days')")) {
+                    p.setString(1, id); p.setBytes(2, rpq.getPublic().getEncoded()); p.setBytes(3, rec.getPublic().getEncoded()); p.executeUpdate(); }
+                try (var p = c.prepareStatement("INSERT INTO customer_review_authorities VALUES(?,'review-test')")) { p.setString(1, id); p.executeUpdate(); }
             }
             var config = new com.zaxxer.hikari.HikariConfig();
             config.setDataSource(mandates.gatewayLogin(id)); config.setPoolName("gw-" + id);
             config.setMaximumPoolSize(3); config.setMinimumIdle(0); config.setRegisterMbeans(false);
             var gate = mandates.gateway(new com.zaxxer.hikari.HikariDataSource(config), DebitMandates.iso20022(profile));
-            banks.add(new Bank(id, cert, pq, e, gate));
+            banks.add(new Bank(id, cert, pq, e, rpq, rec, gate));
         }
         return banks;
     }
@@ -191,16 +228,17 @@ public final class NetworkStressTest {
     // ---------------------------------------------------------------- traffic
 
     private void sendPayment(Pay planned) {
-        var p = new Pay(planned.id(), planned.msg(), planned.end(), planned.tx(), Instant.now(), planned.sender(), planned.receiver(), planned.amount());
+        var p = new Pay(planned.id(), planned.msg(), planned.end(), planned.tx(), Instant.now(), planned.sender(), planned.receiver(), planned.amount(), planned.kind());
         payments.put(p.id(), p);
         // A distinct creditor account per payment: this is load, not a flood on one customer.
         String xml = credit(p).replace("<Id>TEST2</Id>", "<Id>P" + p.id().toString().replace("-", "").substring(0, 24) + "</Id>");
         for (int attempt = 0; attempt < 5; attempt++) {
             try {
                 long at = System.currentTimeMillis();
-                if (admit(p.sender(), "pacs.008", p.receiver().id(), p.msg(), p.at(), xml)) {
-                    admittedAtMillis.put(p.id(), at); admitted.incrementAndGet(); return;
-                }
+                boolean ok = admit(p.sender(), "pacs.008", p.receiver().id(), p.msg(), p.at(), xml, p.kind() == Kind.FORGED);
+                if (p.kind() == Kind.FORGED) { (ok ? forgedAdmitted : forgedRefused).incrementAndGet(); return; }
+                if (ok) { admittedAtMillis.put(p.id(), at); admitted.incrementAndGet(); return; }
+                if (p.kind() == Kind.OVER_LIMIT) { refusedAtGateway.incrementAndGet(); return; }
                 fail("pacs.008 refused at admission"); admissionFailures.incrementAndGet(); return;
             } catch (SQLException e) {
                 fail("pacs.008 " + e.getSQLState());
@@ -214,11 +252,21 @@ public final class NetworkStressTest {
     private void watchAndAnswer(DataSource runtime, ExecutorService responder) {
         while (!Thread.currentThread().isInterrupted()) {
             try (var c = runtime.getConnection(); var s = c.prepareStatement(
-                    "SELECT id FROM transfers WHERE state IN ('AWAITING','PENDING_INQUIRY') AND receiver LIKE 'STRESS-%'"); var r = s.executeQuery()) {
+                    "SELECT t.id,t.payload_hash,EXISTS(SELECT 1 FROM customer_review_decisions d WHERE d.transfer=t.id) FROM transfers t "
+                    + "WHERE t.state IN ('AWAITING','PENDING_INQUIRY') AND t.receiver LIKE 'STRESS-%'"); var r = s.executeQuery()) {
                 while (r.next()) {
                     UUID id = r.getObject(1, UUID.class);
                     var p = payments.get(id);
-                    if (p != null && answered.add(id)) responder.submit(() -> answer(p));
+                    if (p == null) continue;
+                    boolean alert = p.kind() == Kind.ALERT_APPROVE || p.kind() == Kind.ALERT_DENY;
+                    // A fraud alert holds the payment: the sending bank calls its customer and signs a decision first;
+                    // the receiving bank answers once that decision is on record.
+                    if (alert && !r.getBoolean(3)) {
+                        String hash = r.getString(2);
+                        if (reviewed.add(id)) responder.submit(() -> review(p, hash));
+                        continue;
+                    }
+                    if (answered.add(id)) responder.submit(() -> answer(p));
                 }
             } catch (SQLException e) { fail("watch " + e.getSQLState()); }
             sleep(50);
@@ -228,7 +276,8 @@ public final class NetworkStressTest {
     private void answer(Pay p) {
         // The receiving bank answers now, stamped now: under a backlog the original payment time may be minutes old.
         Instant now = Instant.now();
-        String msgId = id(), xml = status(p, msgId, now);
+        boolean reject = p.kind() == Kind.RECEIVER_REJECT || p.kind() == Kind.ALERT_DENY;
+        String msgId = id(), xml = status(p, msgId, now, reject ? "RJCT" : "ACSP", reject ? "AC01" : null);
         for (int attempt = 0; attempt < 5; attempt++) {
             try {
                 if (admit(p.receiver(), "pacs.002", "IPN", msgId, now, xml)) { answeredCount.incrementAndGet(); return; }
@@ -242,9 +291,39 @@ public final class NetworkStressTest {
     }
 
     private boolean admit(Bank b, String op, String target, String msgId, Instant created, String xml) throws Exception {
+        return admit(b, op, target, msgId, created, xml, false);
+    }
+    private boolean admit(Bank b, String op, String target, String msgId, Instant created, String xml, boolean forge) throws Exception {
         byte[] header = IsoEnvelope.header(b.id(), target, IsoProfile.versionFor(op), msgId, created);
         var m = new HybridVerifier.Message(b.id(), "iso-test", op, UUID.randomUUID(), Instant.now(), IsoEnvelope.pack(header, xml.getBytes(StandardCharsets.UTF_8)));
-        return b.gate().authenticateTrustedFingerprint(b.id(), b.cert(), m, sign("ML-DSA-65", b.pq(), m), sign("SHA256withECDSA", b.ec(), m));
+        byte[] pq = sign("ML-DSA-65", b.pq(), m);
+        if (forge) pq[pq.length / 2] ^= 0x01;     // an attacker's altered post-quantum signature
+        return b.gate().authenticateTrustedFingerprint(b.id(), b.cert(), m, pq, sign("SHA256withECDSA", b.ec(), m));
+    }
+
+    /** The sending bank's customer-review decision, signed with its separate review key. */
+    private void review(Pay p, String payloadHash) {
+        String body = p.kind() == Kind.ALERT_APPROVE
+            ? p.id() + "|APPROVE|" + UUID.randomUUID() + "|REGISTERED_CONTACT_CALLBACK|" + Instant.now() + "|" + payloadHash
+            : p.id() + "|DENY|" + UUID.randomUUID();
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                var m = new HybridVerifier.Message(p.sender().id(), "review-test", "ipn.customer.review", UUID.randomUUID(), Instant.now(), body.getBytes(StandardCharsets.UTF_8));
+                if (p.sender().gate().authenticateTrustedFingerprint(p.sender().id(), p.sender().cert(), m, sign("ML-DSA-65", p.sender().reviewPq(), m), sign("SHA256withECDSA", p.sender().reviewEc(), m))) {
+                    reviews.incrementAndGet(); return;
+                }
+                fail("review refused at admission"); return;
+            } catch (SQLException e) { fail("review " + e.getSQLState()); sleep(200L * (attempt + 1)); }
+            catch (Exception e) { fail("review " + e.getClass().getSimpleName()); return; }
+        }
+        reviewed.remove(p.id());
+    }
+
+    /** Over-limit instructions refused by clearing. Refusals carry no UETR, so count them by bank and error code. */
+    private int overLimitDone(DataSource runtime) throws SQLException {
+        try (var c = runtime.getConnection(); var p = c.prepareStatement(
+                "SELECT count(*) FROM iso_processing_results WHERE participant LIKE 'STRESS-%' AND error_code='transfer_limit'");
+             var r = p.executeQuery()) { r.next(); return r.getInt(1); }
     }
 
     // ---------------------------------------------------------------- report
@@ -283,8 +362,45 @@ public final class NetworkStressTest {
         System.out.println("STRESS DEADLINE: receiving banks have payee_response_deadline_seconds="
             + count(owner, "SELECT value FROM ipn_settings WHERE key='payee_response_deadline_seconds'")
             + " s; overdue sweeps that moved payments to PENDING_INQUIRY are counted in clearing-audit.jsonl (clearing.sweep)");
+        if (scenario) scenarioReport(owner);
         System.out.println("STRESS CLIENT ERRORS: " + failureKinds);
         System.out.println("STRESS ARTIFACTS: " + work);
+    }
+
+    private void scenarioReport(DataSource runtime) throws SQLException {
+        System.out.println("STRESS SCENARIO (expected outcome per category):");
+        boolean allOk = true;
+        for (Kind k : Kind.values()) {
+            var ids = payments.values().stream().filter(p -> p.kind() == k).map(Pay::id).toList();
+            if (ids.isEmpty()) continue;
+            int settledN, rejectedN, transfersN, journalN, holds;
+            try (var c = runtime.getConnection(); var p = c.prepareStatement("""
+                    SELECT count(*) FILTER (WHERE t.state='SETTLED_FINAL'), count(*) FILTER (WHERE t.state='REJECTED'), count(t.id),
+                           (SELECT count(*) FROM journal j WHERE j.transfer = ANY(?)),
+                           (SELECT count(*) FROM customer_review_requirements q WHERE q.transfer = ANY(?))
+                    FROM unnest(?::uuid[]) u(id) LEFT JOIN transfers t ON t.id=u.id""")) {
+                var arr = c.createArrayOf("uuid", ids.toArray());
+                p.setArray(1, arr); p.setArray(2, arr); p.setArray(3, arr);
+                try (var r = p.executeQuery()) { r.next(); settledN = r.getInt(1); rejectedN = r.getInt(2); transfersN = r.getInt(3); journalN = r.getInt(4); holds = r.getInt(5); }
+            }
+            int n = ids.size();
+            String verdict; boolean ok;
+            switch (k) {
+                case NORMAL -> { ok = settledN == n && journalN == n && holds == 0; verdict = "all settled, one posting each, no fraud hold"; }
+                case ALERT_APPROVE -> { ok = settledN == n && journalN == n && holds == n; verdict = "fraud hold raised, customer approved, settled"; }
+                case ALERT_DENY -> { ok = rejectedN == n && journalN == 0 && holds == n; verdict = "fraud hold raised, declined as fraud, rejected, nothing posted"; }
+                case RECEIVER_REJECT -> { ok = rejectedN == n && journalN == 0; verdict = "rejected by receiving bank, funds released"; }
+                case FORGED -> { ok = transfersN == 0 && forgedAdmitted.get() == 0 && forgedRefused.get() == n; verdict = "refused at the gateway, never admitted"; }
+                case OVER_LIMIT -> { ok = transfersN == 0; verdict = "refused, nothing reserved"; }
+                default -> throw new IllegalStateException();
+            }
+            allOk &= ok;
+            System.out.printf(Locale.ROOT, "  %-16s n=%5d settled=%5d rejected=%5d no_transfer=%5d postings=%5d fraud_holds=%5d -> %s: %s%n",
+                k, n, settledN, rejectedN, n - transfersN, journalN, holds, ok ? "OK" : "WRONG", verdict);
+        }
+        System.out.printf(Locale.ROOT, "  reviews_signed=%d forged_refused=%d forged_admitted=%d over_limit_refused_at_gateway=%d over_limit_refused_by_clearing=%d%n",
+            reviews.get(), forgedRefused.get(), forgedAdmitted.get(), refusedAtGateway.get(), overLimitDone(runtime));
+        System.out.println("STRESS SCENARIO VERDICT: " + (allOk ? "every category ended exactly as expected" : "SOME CATEGORY ENDED WRONGLY"));
     }
 
     // ---------------------------------------------------------------- ISO 20022 fixtures (as in IsoChecks)
@@ -299,11 +415,12 @@ public final class NetworkStressTest {
         String context = "<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\"><Channel>DIGITAL</Channel><PayeeAddedAt>UNKNOWN</PayeeAddedAt></CustomerSecurity></Envlp></SplmtryData>";
         return doc(IsoProfile.CREDIT, "FIToFICstmrCdtTrf", g + t + context);
     }
-    private static String status(Pay p, String msgId, Instant created) {
+    private static String status(Pay p, String msgId, Instant created, String code, String reason) {
         String original = "<OrgnlGrpInf><OrgnlMsgId>" + p.msg() + "</OrgnlMsgId><OrgnlMsgNmId>" + IsoProfile.CREDIT + "</OrgnlMsgNmId></OrgnlGrpInf><OrgnlEndToEndId>" + p.end()
             + "</OrgnlEndToEndId><OrgnlTxId>" + p.tx() + "</OrgnlTxId><OrgnlUETR>" + p.id() + "</OrgnlUETR>";
         return doc(IsoProfile.STATUS, "FIToFIPmtStsRpt", "<GrpHdr><MsgId>" + msgId + "</MsgId><CreDtTm>" + created + "</CreDtTm>" + agent("InstgAgt", p.receiver().id()) + agent("InstdAgt", "IPN")
-            + "</GrpHdr><TxInfAndSts>" + original + "<TxSts>ACSP</TxSts></TxInfAndSts>");
+            + "</GrpHdr><TxInfAndSts>" + original + "<TxSts>" + code + "</TxSts>"
+            + (reason == null ? "" : "<StsRsnInf><Rsn><Cd>" + reason + "</Cd></Rsn></StsRsnInf>") + "</TxInfAndSts>");
     }
     private static String agent(String role, String actor) { return "<" + role + "><FinInstnId><ClrSysMmbId><MmbId>" + actor + "</MmbId></ClrSysMmbId></FinInstnId></" + role + ">"; }
     private static String doc(String version, String root, String payload) { return "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:" + version + "\"><" + root + ">" + payload + "</" + root + "></Document>"; }
