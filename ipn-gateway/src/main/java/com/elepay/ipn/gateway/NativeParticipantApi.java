@@ -63,6 +63,7 @@ public final class NativeParticipantApi {
             case "/v1/cop/answer" -> "ipn.cop.answer".equals(op);
             case "/v1/cop/status" -> "ipn.cop.status".equals(op);
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
+            case "/v1/liquidity/alerts" -> "ipn.liquidity.alerts".equals(op);
             case "/v1/finality" -> "ipn.finality".equals(op);
             case "/v1/settlement-proof" -> "ipn.settlement.proof".equals(op);
             case "/v1/risk/customer-alerts" -> "ipn.customer.alerts".equals(op);
@@ -90,6 +91,7 @@ public final class NativeParticipantApi {
                 yield waitFor(parts.length==2?Integer.parseInt(parts[1]):0,()->copStatus(actor,request),r->r.status()!=202);
             }
             case "ipn.liquidity" -> liquidity(actor);
+            case "ipn.liquidity.alerts" -> liquidityAlerts(actor,Long.parseLong(value));
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
             case "ipn.settlement.proof" -> settlementProof(actor,UUID.fromString(value));
             case "ipn.customer.alerts" -> customerAlerts(actor,Long.parseLong(value));
@@ -207,6 +209,23 @@ public final class NativeParticipantApi {
                 return new Reply("QUEUED".equals(state)?202:200,"{\"processing\":"+quote(state)+"}");
             }
         }
+    }
+    /** Low-liquidity alerts for the caller's own position (V066), oldest first from the cursor. */
+    private Reply liquidityAlerts(String actor,long cursor)throws SQLException{
+        var out=new StringBuilder("{\"alerts\":[");long next=cursor;boolean first=true;
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_liquidity_alerts(?,?)")){
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setLong(2,cursor);
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    if(!first)out.append(',');first=false;next=r.getLong("sequence");
+                    out.append("{\"sequence\":").append(next).append(",\"kind\":").append(quote(r.getString("kind")))
+                        .append(",\"available\":").append(quote(r.getBigDecimal("available").toPlainString()))
+                        .append(",\"floor\":").append(quote(r.getBigDecimal("floor").toPlainString()))
+                        .append(",\"currency\":\"GHS\",\"raisedAt\":").append(quote(r.getObject("raised_at",java.time.OffsetDateTime.class).toInstant().toString())).append("}");
+                }
+            }
+        }
+        return new Reply(200,out.append("],\"nextCursor\":").append(next).append('}').toString());
     }
     private Reply customerAlerts(String actor,long cursor)throws SQLException{
         var out=new StringBuilder("{\"alerts\":[");long next=cursor;boolean first=true;

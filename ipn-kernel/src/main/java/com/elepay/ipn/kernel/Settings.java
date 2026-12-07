@@ -57,6 +57,7 @@ public final class Settings {
         CLEARING_METRICS_WINDOW_SECONDS(300, 10, 3600, "Recent durable receipt telemetry window, in seconds."),
         CLEARING_POLL_MS(2000, 10, 60000, "Fallback only: longest a clearing worker waits when no wake-up arrives. Payments, reviews, status inquiries and name enquiries wake it at once (V042, V062, V063), so a short poll mostly costs idle queries: about 2,000/s with 100 banks at 250 ms."),
         CLEARING_SWEEP_MS(250, 50, 60000, "How often each clearing worker moves payments past their receiver deadline to PENDING_INQUIRY. Independent of the fallback poll."),
+        LIQUIDITY_ALERT_CHECK_MS(1000, 100, 60000, "How often each clearing worker checks its own bank's available balance against its low-liquidity floor and records a LOW or RECOVERED alert for the bank (V066). The floor itself is the database setting liquidity_alert_utilisation_percent."),
         CLEARING_PAYMENT_BATCH(32, 1, 1000, "Payment messages a clearing worker processes per pass."),
         CLEARING_REVIEW_BATCH(16, 1, 1000, "Customer review messages a clearing worker processes per pass."),
         CLEARING_COP_BATCH(16, 1, 1000, "Confirmation-of-payee messages a clearing worker processes per pass."),

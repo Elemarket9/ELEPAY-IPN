@@ -66,6 +66,15 @@ public final class NativeClearingService {
                     com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,"PENDING_INQUIRY",started,null);}
                 catch(SQLException|RuntimeException failure){com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);}
             },0,Settings.get(Settings.Key.CLEARING_SWEEP_MS),TimeUnit.MILLISECONDS);
+            // V066: the bank's own low-liquidity alert, read by the bank with ipn.liquidity.alerts. Reads balances only.
+            deadlines.scheduleWithFixedDelay(()->{
+                long started=System.nanoTime();
+                try(var c=db.getConnection();var p=c.prepareStatement("SELECT liquidity_alert_check(?)")){
+                    p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);
+                    try(var r=p.executeQuery()){if(r.next()&&r.getString(1)!=null)
+                        com.elepay.ipn.kernel.AuditLog.event("clearing.liquidity",actor,null,null,r.getString(1),started,null);}
+                }catch(SQLException|RuntimeException failure){com.elepay.ipn.kernel.AuditLog.event("clearing.liquidity",actor,null,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);}
+            },0,Settings.get(Settings.Key.LIQUIDITY_ALERT_CHECK_MS),TimeUnit.MILLISECONDS);
             var running=new java.util.concurrent.atomic.AtomicBoolean(true);
             var loops=new java.util.ArrayList<Thread>();
             loops.add(startLane("control",actor,pass,running,alive,wakeups,stop));
