@@ -27,8 +27,10 @@ public final class NativeClearingService {
         }
     }
 
-    /** Shared worker loop; callers must validate the runtime mode and database isolation first. */
-    static void runWorker(String actor,DataSource db,int workers)throws Exception{
+    /** One participant's clearing worker loop: lanes, wake-ups and deadline sweeps; blocks until shutdown. Callers must
+     *  validate the runtime mode and database isolation first. Public so the multi-bank stress harness can run many
+     *  banks' workers in one process with the same code. */
+    public static void runWorker(String actor,DataSource db,int workers)throws Exception{
         var alive=new java.util.concurrent.atomic.AtomicInteger();
         var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("clearing",java.util.Map.of(
             "workers",()->{if(alive.get()!=workers+1)throw new IllegalStateException("clearing worker unavailable");},

@@ -285,6 +285,13 @@ public final class IsoChecks {
         int portA=freePort(),portB=freePort();
         Process sender=worker(A,"production",portA),receiver=worker(B,"production",portB),authority=authorityWorker(authorityDir);
         var times=new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+        var normalTimes=new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+        var overdueTimes=new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+        var reserveTimes=new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+        var decideTimes=new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+        var maxLockAgeMicros=new java.util.concurrent.atomic.AtomicLong();
+        var lockAgeSamples=new java.util.concurrent.atomic.AtomicLong();
+        var lockAgeMicros=new java.util.concurrent.atomic.AtomicLong();
         var sweepCount=new java.util.concurrent.atomic.AtomicInteger();
         var lockSamples=new java.util.concurrent.atomic.AtomicLong();
         var sampled=new java.util.concurrent.atomic.AtomicInteger();
@@ -299,8 +306,9 @@ public final class IsoChecks {
             Thread sampler=Thread.ofPlatform().daemon().start(()->{
                 try(var db=admin.getConnection();var q=db.createStatement()){
                     while(measuring.get()){
-                        try(var r=q.executeQuery("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename IN ('ipn_app','test_independent_authority') AND wait_event_type='Lock'")){
-                            r.next();lockSamples.addAndGet(r.getLong(1));sampled.incrementAndGet();
+                        try(var r=q.executeQuery("SELECT count(*),coalesce(sum(greatest(0,extract(epoch FROM (clock_timestamp()-l.waitstart))*1000000)),0)::bigint,coalesce(max(greatest(0,extract(epoch FROM (clock_timestamp()-l.waitstart))*1000000)),0)::bigint FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datname=current_database() AND a.usename IN ('ipn_app','test_independent_authority') AND NOT l.granted AND l.waitstart IS NOT NULL")){
+                            r.next();lockSamples.addAndGet(r.getLong(1));lockAgeSamples.addAndGet(r.getLong(1));
+                            lockAgeMicros.addAndGet(r.getLong(2));maxLockAgeMicros.accumulateAndGet(r.getLong(3),Math::max);sampled.incrementAndGet();
                         }
                         for(int port:new int[]{portA,portB}){
                             String m=metrics(port);int active=metricInt(m,"ipn_pool_active"),capacity=metricInt(m,"ipn_pool_capacity"),pending=metricInt(m,"ipn_pool_pending");
@@ -321,14 +329,19 @@ public final class IsoChecks {
                             var p=payment();String suffix=p.id().toString().replace("-","").substring(0,20);
                             UUID req=admit(a,"pacs.008",p.at(),credit(p,"0.01").replace("TEST1","P"+suffix).replace("TEST2","Q"+suffix));
                             await(()->count("SELECT count(*) FROM iso_processing_results WHERE request_id=? AND status='PDNG'",req)==1,sender,"load reservation");
+                            reserveTimes.add(System.nanoTime()-began);
                             if(lane==0){
                                 await(()->count("SELECT count(*) FROM transfers WHERE id=? AND state='PENDING_INQUIRY'",p.id())==1,sender,"real overdue sweep");
                                 sweepCount.incrementAndGet();
                             }
+                            long decisionStarted=System.nanoTime();
                             UUID decision=admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null));
                             await(()->count("SELECT count(*) FROM iso_processing_results WHERE request_id=? AND status='ACSC'",decision)==1,receiver,"load settlement");
                             check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"single posting under load");
-                            times.add(System.nanoTime()-began);
+                            long completed=System.nanoTime();
+                            decideTimes.add(completed-decisionStarted);
+                            times.add(completed-began);
+                            (lane==0?overdueTimes:normalTimes).add(completed-began);
                         }
                         return null;
                     }));
@@ -337,12 +350,23 @@ public final class IsoChecks {
             }finally{measuring.set(false);sampler.interrupt();sampler.join();}
             double elapsed=(System.nanoTime()-start)/1e9;
             var sorted=times.stream().sorted().toList();
-            check(!sorted.isEmpty()&&sweepCount.get()>0&&sampled.get()>0&&poolSamples.get()>0,"capacity evidence incomplete");
+            check(!normalTimes.isEmpty()&&!overdueTimes.isEmpty()&&times.size()==normalTimes.size()+overdueTimes.size()
+                &&reserveTimes.size()==times.size()&&decideTimes.size()==times.size()&&sweepCount.get()==overdueTimes.size()
+                &&sampled.get()>0&&poolSamples.get()>0,"capacity evidence incomplete");
             check(ledger.reconcile(),"production workload reconciles");
             System.out.printf(java.util.Locale.ROOT,"PRODUCTION WORKER CAPACITY: clients=%d duration_s=%.2f settled=%d tps=%.2f p99_ms=%.2f overdue_swept=%d avg_lock_waiting_backends=%.3f pool_full_samples=%d/%d max_pool_waiters=%d failures=0 reconcile=OK%n",
                 concurrency,elapsed,sorted.size(),sorted.size()/elapsed,sorted.get((int)Math.ceil(sorted.size()*0.99)-1)/1e6,sweepCount.get(),
                 lockSamples.get()/(double)sampled.get(),poolFull.get(),poolSamples.get(),maxPending.get());
+            System.out.printf(java.util.Locale.ROOT,"PRODUCTION WORKER LATENCY: normal_count=%d normal_p99_ms=%.2f overdue_count=%d overdue_p99_ms=%.2f admission_to_hold_p99_ms=%.2f decision_to_settlement_p99_ms=%.2f%n",
+                normalTimes.size(),p99Millis(normalTimes),overdueTimes.size(),p99Millis(overdueTimes),p99Millis(reserveTimes),p99Millis(decideTimes));
+            System.out.printf(java.util.Locale.ROOT,"PRODUCTION WORKER LOCKS: samples=%d observed_waits=%d mean_observed_wait_age_ms=%.3f max_observed_wait_age_ms=%.3f%n",
+                sampled.get(),lockAgeSamples.get(),lockAgeSamples.get()==0?0:lockAgeMicros.get()/(1000.0*lockAgeSamples.get()),maxLockAgeMicros.get()/1000.0);
         }finally{measuring.set(false);kill(sender);kill(receiver);kill(authority);}
+    }
+    private static double p99Millis(java.util.Collection<Long> times){
+        var sorted=times.stream().sorted().toList();
+        if(sorted.isEmpty())throw new IllegalArgumentException("empty latency cohort");
+        return sorted.get((int)Math.ceil(sorted.size()*0.99)-1)/1e6;
     }
     private static int metricInt(String text,String name){
         for(String line:text.split("\\n"))if(line.startsWith(name+" "))return Integer.parseInt(line.substring(name.length()+1));

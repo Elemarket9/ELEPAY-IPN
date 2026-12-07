@@ -226,6 +226,11 @@ Throughput work that must not weaken any money invariant.
 - **Access.** Only the owner's triggers write the queue; the runtime cannot read or change it.
 - **Tested.** `DispatchQueueAdversarialTest` checks that the queue equals the old history definition across the whole test database, and that a claim stays under 250 ms with 100,000 processed requests behind it.
 
+## V068 scheme fees and statistics
+- **No money path.** Fees are an append-only billing record written by a trigger when a payment settles; positions, the journal and the funds authority are untouched, so the witness and reconciliation still explain every balance. Collection happens outside the switch.
+- **Governed tariff.** The fixed fee, rate and cap are `ipn_settings` rows with bounds and change history; all default to 0. The tariff in force is stored with each accrual.
+- **Access.** Only named operator roles read statements and statistics; the runtime and gateways cannot read or write accruals. Statistics carry no participant names or customer data.
+
 ## V069 settlement account reconciliation and indirect participants
 - **Trust path.** The witness verifies each settlement-account statement against the pinned scheme authority (the settlement agent's attested keys), exactly as for funding, and compares it with its own sum of verified signed funding, never with IPN's totals. A shortfall raises `SETTLEMENT_ACCOUNT_MISMATCH`; an unverifiable statement raises `INVALID_STATEMENT`. Both alert only; neither pauses anyone.
 - **Storage.** Statements are append-only and recorded by the owner (`ipn_record_settlement_statement`), like funding; the runtime and gateways cannot read or write them.
