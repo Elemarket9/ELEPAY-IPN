@@ -76,6 +76,7 @@ final class ClaimFxAdversarialTest extends AdversarialFixture{
         assertEquals(0,total(BANK).compareTo(new BigDecimal("2000")));
         assertTrue(store.reconcile());
         verifyExecution(claim,quote,signer,anchor,schemePq,schemeEc,authDb);
+        verifyPlatformRequests(authDb,anchor,signer);
     }
     private void verifyExecution(ClaimIntent claim,ClaimFxQuote.Quote quote,TestMandates.Signer partner,TrustAnchor anchor,
             KeyPair schemePq,KeyPair schemeEc,PGSimpleDataSource authDb)throws Exception{
@@ -121,6 +122,47 @@ final class ClaimFxAdversarialTest extends AdversarialFixture{
             p.setString(1,BANK);try(var row=p.executeQuery()){assertTrue(row.next());assertEquals("RESERVATION_RECORDED",row.getString(1));assertFalse(row.next());}
         }
         refused(runtime,"42501","SELECT * FROM claim_fx_execution_receipts");
+    }
+    private void verifyPlatformRequests(PGSimpleDataSource authDb,TrustAnchor anchor,TestMandates.Signer partner)throws Exception{
+        String cert="a".repeat(64),otherCert="b".repeat(64);
+        var db=platformLogin("test_fx_platform","disposable-fx-platform-password","PLATFORM-API-FX",cert);
+        var otherDb=platformLogin("test_fx_platform_other","disposable-fx-platform-other-password","PLATFORM-API-OTHER",otherCert);
+        var identity=new ClaimIdentity(1,new javax.crypto.spec.SecretKeySpec(new byte[32],"HmacSHA256"),null,domain);
+        var api=new PlatformClaims(db,domain,identity);var other=new PlatformClaims(otherDb,domain,identity);
+        UUID qid=UUID.randomUUID(),cid=UUID.randomUUID(),ref=UUID.randomUUID();
+        BigDecimal source=new BigDecimal("20");
+        assertThrows(GeneralSecurityException.class,()->api.requestFx(otherCert,qid,cid,ref,"USD",source));
+        var pending=api.requestFx(cert,qid,cid,ref,"USD",source);
+        assertEquals("PENDING_QUOTE",pending.state());assertNull(pending.net());
+        assertEquals(pending,api.requestFx(cert,qid,cid,ref,"USD",source));
+        assertTrue(other.fxStatus(otherCert,qid).isEmpty());
+        assertEquals("23505",assertThrows(SQLException.class,()->api.requestFx(cert,qid,cid,ref,"USD",new BigDecimal("21"))).getSQLState());
+        assertEquals("23505",assertThrows(SQLException.class,()->other.requestFx(otherCert,qid,cid,ref,"USD",source)).getSQLState());
+        var intent=new ClaimIntent(cid,"PLATFORM-API-FX",ref,BANK,identity.tag("GHA-123456789-0"),
+            new BigDecimal("238.8"),ClaimIntent.Purpose.CREATOR_EARNINGS,Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.MICROS));
+        assertEquals("P3501",assertThrows(SQLException.class,()->new ClaimIntake(db,domain).submit(intent)).getSQLState());
+        var worker=new PlatformFxWorker(authDb,domain,anchor);var calls=new AtomicInteger();
+        ClaimFxQuote.Partner adapter=r->{calls.incrementAndGet();return offer(r,partner,Instant.now().truncatedTo(ChronoUnit.MICROS));};
+        var pass=worker.runOnce(PARTNER,adapter,10);
+        assertEquals(1,pass.recorded());assertEquals(1,calls.get());
+        var priced=api.fxStatus(cert,qid).orElseThrow();
+        assertEquals("QUOTED",priced.state());assertEquals(new BigDecimal("238.80"),priced.net());
+        assertEquals(0,worker.runOnce(PARTNER,adapter,10).examined());assertEquals(1,calls.get());
+        assertEquals(priced,api.requestFx(cert,qid,cid,ref,"USD",source));
+        var receipt=api.submit(cert,new PlatformClaims.Instruction(cid,ref,"GHA-123456789-0",priced.net(),intent.purpose(),intent.expiresAt(),qid));
+        assertEquals("AWAITING_FX_EXECUTION",receipt.state());
+        assertEquals("BOUND",api.fxStatus(cert,qid).orElseThrow().state());
+        refused(db,"42501","SELECT * FROM claim_platform_fx_requests");
+        refused(db,"42501","SELECT * FROM claim_platform_fx_pending('"+PARTNER+"',10)");
+        assertEquals(0,total(BANK).compareTo(new BigDecimal("2000")));
+        assertTrue(store.reconcile());
+    }
+    private PGSimpleDataSource platformLogin(String user,String password,String actor,String cert)throws Exception{
+        exec(owner,"CREATE ROLE "+user+" LOGIN NOSUPERUSER CONNECTION LIMIT 4 IN ROLE ipn_claim_intake PASSWORD '"+password+"'");
+        try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO claim_platform_principals(login,platform,sponsor,certificate,allow_domestic,allow_foreign,valid_from,valid_until) VALUES(?::name,?,?,?,?,?,now()-interval '1 hour',now()+interval '1 hour')")){
+            p.setString(1,user);p.setString(2,actor);p.setString(3,BANK);p.setString(4,cert);p.setBoolean(5,true);p.setBoolean(6,true);p.executeUpdate();
+        }
+        return login(user,password);
     }
     private ClaimFundingAuthorization.Request funding(ClaimIntent claim,TestMandates.Signer sponsor)throws Exception{
         UUID id=UUID.randomUUID();Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);String digest=claim.digest(domain);
