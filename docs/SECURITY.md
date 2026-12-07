@@ -210,6 +210,11 @@ Throughput work that must not weaken any money invariant.
 - **Fallback poll.** `IPN_CLEARING_POLL_MS` now defaults to 2,000 ms: wake-ups (V062, V063) start real work at once, and at 250 ms 100 idle banks issued about 2,000 queue checks per second. The overdue sweep runs on its own `IPN_CLEARING_SWEEP_MS` (250 ms), so receiver deadlines are enforced as before. A lost wake-up delays a message by at most the fallback interval and changes nothing else.
 
 
+## V065 participant default and exit
+- **Who.** Declaring a default and removing a participant are maker-checker proposals (`DEFAULT`, `EXIT`) through the existing `gov_propose`/`gov_approve`; the default must follow an emergency suspension and binds to its revision.
+- **Enforcement.** Triggers on `transfers` and `funding_instructions` refuse new payments and new liquidity for a participant in `participant_lifecycle`, for every role including the owner. An exited participant's status cannot leave `SUSPENDED`; the lifecycle row is one way and cannot be deleted.
+- **Money.** No new money path. In-flight payments resolve only through the signed decision path; the balance leaves only through a settlement-agent-signed `DEFUND` (V044), so the witness still explains every balance. Exit is refused until in-flight count, holds and balance are all zero.
+- **Tested.** `ParticipantLifecycleAdversarialTest` runs the full drill with payments in flight both ways, stale and same-person approvals, reopening attempts and conservation across the three banks.
 ## V066 low-liquidity alerts
 - **No money path.** `liquidity_alert_check` reads balances and writes only the alert tables; it is not on the reserve or settle path and takes no position lock.
 - **Isolation.** A bank reads only its own alerts through `gateway_liquidity_alerts`, which asserts the bound gateway actor. The runtime and gateway roles cannot write alert tables; alerts are append-only, even for the owner.
