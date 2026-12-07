@@ -74,6 +74,25 @@ public final class IsoChecks {
             }
             c.rollback();
         }
+        // Direct database-role attacks in the provisioned production network, not the development fixture.
+        com.elepay.ipn.ledger.RuntimeIsolation.check(runtime);
+        var gateway=mandates.gatewayLogin(A);
+        for(String sql:java.util.List.of(
+            "UPDATE position_stripes SET available=available+1 WHERE participant='BANK-A'",
+            "UPDATE position_accounts SET opening=opening+1 WHERE participant='BANK-A'",
+            "UPDATE transfers SET receiver='BANK-C'",
+            "UPDATE journal_heads SET seq=seq+1",
+            "UPDATE ipn_network_identity SET network_id='other-network'",
+            "INSERT INTO funding_instructions(instruction_id,participant,direction,amount,encoded) VALUES(gen_random_uuid(),'BANK-A','FUND',1,'forged')"))
+            refusedProduction(runtime,"42501",sql);
+        refusedProduction(runtime,"P3501","SELECT * FROM ipn_reserve('BANK-A','BANK-C',gen_random_uuid(),1,repeat('a',64),gen_random_uuid())");
+        for(String sql:java.util.List.of(
+            "SELECT * FROM gateway_liquidity('BANK-B')",
+            "SELECT gateway_certificate_active('BANK-B',repeat('e',64))",
+            "SELECT * FROM ipn_reserve('BANK-B','BANK-A',gen_random_uuid(),1,repeat('a',64),gen_random_uuid())"))
+            refusedProduction(gateway,"42501",sql);
+        check(ledger.reconcile(),"production adversarial denials preserve ledger");
+        System.out.println("PASS: production runtime cannot mint or redirect; gateway cannot cross institution boundary");
         useAuthorityProcess=true;
         var authorityDir=java.nio.file.Files.createTempDirectory("ipn-ci-authority-");
         try{
@@ -207,6 +226,12 @@ public final class IsoChecks {
         check(count("SELECT count(*) FROM core_finality_proofs WHERE transfer=?",transfer)==1,"one complete proof");
         check(ledger.reconcile(),"finality recovery leaves ledger unchanged");
         System.out.println("PASS: production finality database role rollback and exact-once publication; synthetic test signatures, not token executable");
+    }
+    private static void refusedProduction(javax.sql.DataSource source,String state,String sql)throws Exception{
+        try(var c=source.getConnection();var q=c.createStatement()){
+            try{q.execute(sql);throw new AssertionError("production attack unexpectedly accepted");}
+            catch(SQLException denied){check(state.equals(denied.getSQLState()),"expected "+state+", got "+denied.getSQLState());}
+        }
     }
     private static byte[] signEvidence(String alg,KeyPair key,byte[] body)throws Exception{
         var signer=Signature.getInstance(alg);signer.initSign(key.getPrivate());signer.update(body);return signer.sign();

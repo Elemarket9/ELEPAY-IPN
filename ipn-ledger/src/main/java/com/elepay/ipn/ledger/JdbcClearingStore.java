@@ -297,13 +297,18 @@ public final class JdbcClearingStore {
     }
 
     private <T> T transact(boolean readOnly, Work<T> work) throws SQLException {
-        if(boundConnection!=null)return work.run(boundConnection);
+        if(!readOnly)Settings.requireOperationalMode();
+        if(boundConnection!=null){
+            if(!readOnly)com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(boundConnection);
+            return work.run(boundConnection);
+        }
         try (Connection c = source.getConnection()) {
             c.setReadOnly(readOnly);
             c.setTransactionIsolation(readOnly ? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_READ_COMMITTED);
             c.setAutoCommit(false);
             try {
                 Settings.applyTransactionTimeouts(c);
+                if(!readOnly)com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
                 T answer = work.run(c);
                 c.commit();
                 return answer;
