@@ -1,8 +1,22 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>ELEPAY IPN | Institutional workspace</title><link rel="stylesheet" href="portal.css"><script defer src="portal.js"></script></head>
-<body><header><strong>ELEPAY IPN</strong><span>Institutional workspace · offline preview</span></header>
-<main><aside><h2>Workspace</h2><nav aria-label="Dashboard views"><button data-view="participant">Institution</button><button data-view="operator">Network operator</button><button data-view="oversight">Oversight</button><button data-view="developer">Integration</button></nav><hr><button id="demo">Load synthetic demonstration</button><button id="clear">Clear workspace</button><label for="snapshot">Import local JSON snapshot</label><input id="snapshot" type="file" accept=".json,application/json"><p class="muted">No credentials, customer data or production commands. Imports are unverified and remain in this browser tab.</p></aside>
-<section><div class="notice" id="notice" role="status">No data loaded. Offline viewer only.</div><h1 id="heading">Institution overview</h1><div id="cards" class="cards"></div><div id="content"></div></section></main>
-<footer>Read-only workspace. A gateway receipt is not settlement finality. Never use imported data to authorize a payment.</footer></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ELEPAY IPN | Institutional workspace</title>
+<link rel="stylesheet" href="portal.css">
+<script type="module" src="portal.js"></script>
+</head>
+<body>
+<header class="top"><a class="brand" href="./" aria-label="ELEPAY IPN home"><span class="brandmark">E</span><span>ELEPAY <b>IPN</b><small>Institutional network</small></span></a><div class="session"><span id="environment"></span><span id="identity">Not connected</span><button id="reconnect" class="secondary">Reconnect</button></div></header>
+<main class="layout">
+<aside><div class="side-label">WORKSPACE</div><nav id="navigation" aria-label="Authorized dashboards"></nav><p id="nav-empty" class="muted">Connect to an authorized institutional session.</p><div class="side-bottom"><strong>Secure operations</strong><p>Financial authorization remains with the existing IPN and the participating institution.</p></div></aside>
+<section class="workspace" aria-labelledby="heading">
+<div class="page-head"><div><div id="eyebrow" class="side-label">INSTITUTIONAL WORKSPACE</div><h1 id="heading">Connect to IPN</h1><p id="description" class="muted">Your authorized dashboards will appear after connection.</p></div><button id="refresh" class="secondary" hidden>Refresh data</button></div>
+<div id="notice" class="notice" role="status" aria-live="polite">Connecting to your institutional session…</div>
+<div id="cards" class="cards"></div><div id="content"></div>
+</section></main>
+<footer>ELEPAY IPN · Acknowledged requests are not proof of settlement. Data access is subject to institutional authorization.</footer>
+</body></html>

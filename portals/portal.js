@@ -1,43 +1,83 @@
-"use strict";
-(() => {
- const $=id=>document.getElementById(id);
- let view="participant",snapshot=null,source="No data loaded";
- const titles={participant:"Institution overview",operator:"Network operations",oversight:"Oversight and reconciliation",developer:"Developer integration"};
- const endpoints=[
- ["POST /v1/messages","pacs.008 / pacs.002 / pacs.028 / pacs.004","Submit native ISO envelope; 202 is admission"],
- ["POST /v1/requests/status","ipn.status","Resolve original request UUID"],
- ["POST /v1/events","ipn.events","Participant-scoped durable cursor"],
- ["POST /v1/delivery","ipn.delivery","Receiver pulls original envelope"],
- ["POST /v1/liquidity","ipn.liquidity","Participant liquidity"],
- ["POST /v1/risk/customer-alerts","ipn.customer.alerts","Review queue"],
- ["POST /v1/risk/customer-review","ipn.customer.review","Dedicated sending-bank authorization"],
- ["POST /v1/finality","ipn.finality","Core finality evidence"],
- ["POST /v1/settlement-proof","ipn.settlement.proof","Independent bank verification"],
- ["POST /v1/cop/request","ipn.cop.request","Payee name lookup"]];
- const demo={schema:"ipn-portal-preview-v1",kind:"demo",participant:"SIM-BANK-A",asOf:"2026-12-07T12:00:00Z",
- liquidity:{available:"84750000.0000",reserved:"15250000.0000",openTransfers:3},network:{liquidity:"5000000000.0000",online:4,total:5},
- events:[{sequence:1,transferId:"SIM-001",kind:"RESERVED",amount:"450000.0000"},{sequence:2,transferId:"SIM-002",kind:"SETTLED",amount:"120000.0000"}],
- alerts:[{transferId:"SIM-001",reason:"NEW_PAYEE",amount:"450000.0000",reviewState:"PENDING"}],
- participants:[{id:"SIM-BANK-A",name:"Synthetic Bank A",status:"ACTIVE"},{id:"SIM-FINTECH",name:"Synthetic fintech",status:"ACTIVE"},{id:"SIM-BANK-B",name:"Synthetic Bank B",status:"ISOLATED"}],
- reconciliation:[{check:"Synthetic journal comparison",status:"DEMO ONLY",detail:"No live reconciliation performed"}]};
- function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e;}
- function card(label,value){const d=el("div",undefined,"card");d.append(el("small",label),el("strong",value??"Unavailable"));$("cards").append(d);}
- function panel(title,columns,rows){const p=el("div",undefined,"panel");p.append(el("h2",title));if(!rows?.length){p.append(el("p","No data available."));$("content").append(p);return;}
- const t=el("table"),head=el("thead"),hr=el("tr"),body=el("tbody");columns.forEach(c=>hr.append(el("th",c)));head.append(hr);t.append(head);
- rows.forEach(row=>{const tr=el("tr");row.forEach(v=>tr.append(el("td",v??"—")));body.append(tr);});t.append(body);p.append(t);$("content").append(p);}
- function amount(v){return typeof v==="string"&&/^[0-9]+\.[0-9]{4}$/.test(v)?"GHS "+v:"Unavailable";}
- function str(v){return typeof v==="string"?v.slice(0,256):typeof v==="number"&&Number.isSafeInteger(v)?String(v):"—";}
- function rows(key,fields){return Array.isArray(snapshot?.[key])?snapshot[key].slice(0,500).filter(x=>x&&typeof x==="object").map(x=>fields.map(f=>str(x[f]))):[];}
- function render(){ $("heading").textContent=titles[view];$("notice").textContent=source+(snapshot?" · as of "+str(snapshot.asOf):"")+" · read-only; not authoritative";
- $("cards").replaceChildren();$("content").replaceChildren();document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-current",String(b.dataset.view===view)));
- if(view==="developer"){panel("Native API contract",["Endpoint","Signed operation","Purpose"],endpoints);panel("Integration gates",["Gate","Requirement"],[["Transport","TLS 1.3, mutual certificate, dual signatures"],["Retry","Persist exact envelope; resolve ambiguous admission before a new payment"],["Settlement","Verify independent bank-side proof"],["Certification","External institutional acceptance required"]]);return;}
- if(view==="participant"){card("Participant",snapshot?.participant);card("Available",amount(snapshot?.liquidity?.available));card("Reserved",amount(snapshot?.liquidity?.reserved));card("Open transfers",str(snapshot?.liquidity?.openTransfers));panel("Participant events",["Sequence","Transfer","Kind","Amount GHS"],rows("events",["sequence","transferId","kind","amount"]));panel("Fraud review queue (read-only)",["Transfer","Reason","Amount GHS","Review state"],rows("alerts",["transferId","reason","amount","reviewState"]));}
- if(view==="operator"){card("Network liquidity",amount(snapshot?.network?.liquidity));card("Online participants",str(snapshot?.network?.online));card("Total participants",str(snapshot?.network?.total));panel("Participant health",["ID","Institution","State"],rows("participants",["id","name","status"]));}
- if(view==="oversight"){panel("Reconciliation evidence",["Check","Status","Detail"],rows("reconciliation",["check","status","detail"]));}
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath} from "./portal-model.mjs";
+const $=id=>document.getElementById(id);
+let session=null,view=null,epoch=0,aborter=null;
+const panels=new Map();
+const limit=2*1024*1024;
+class AccessError extends Error{}
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e;}
+function notice(text){$("notice").textContent=text;}
+function reset(){panels.clear();$("cards").replaceChildren();$("content").replaceChildren();}
+function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
+async function readJson(url,signal){
+ if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
+ const r=await fetch(url,{method:"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:{"Accept":"application/json"},signal});
+ if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
+ if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
+ const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw new Error("Response too large");text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
+ finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ return JSON.parse(text);
+}
+function card(label,value){const d=el("div",undefined,"card");d.append(el("small",label),el("strong",value));return d;}
+function buildPanel(key){
+ const spec=SECTIONS[key],p=el("article",undefined,"panel"),head=el("div",undefined,"panel-head"),body=el("div"),stamp=el("small","","muted");
+ head.append(el("h2",spec.title),stamp);p.append(head,body);
+ const state={p,body,stamp,busy:false};panels.set(key,state);$("content").append(p);return state;
+}
+function renderData(key,data,state){
+ const spec=SECTIONS[key];state.body.replaceChildren();state.stamp.textContent="As of "+data.asOf;
+ if(spec.type==="metrics"){
+  const grid=el("div",undefined,"cards");
+  spec.fields.forEach(([field,label,type])=>grid.append(card(label,display(data.metrics[field],type,data.metrics.currency))));
+  state.body.append(grid);return;
  }
- document.querySelectorAll("[data-view]").forEach(b=>b.addEventListener("click",()=>{view=b.dataset.view;render();}));
- $("demo").addEventListener("click",()=>{snapshot=demo;source="SYNTHETIC DEMONSTRATION";render();});
- $("clear").addEventListener("click",()=>{snapshot=null;source="No data loaded";$("snapshot").value="";render();});
- $("snapshot").addEventListener("change",async()=>{snapshot=null;source="No data loaded";render();try{const f=$("snapshot").files[0];if(!f||f.size>1024*1024)throw Error("size");const j=JSON.parse(await f.text());if(!j||j.schema!=="ipn-portal-preview-v1"||Array.isArray(j))throw Error("schema");snapshot=j;source="UNVERIFIED LOCAL IMPORT";}catch{source="Import rejected";}render();});
- render();
-})();
+ if(!data.items.length)state.body.append(el("p","No records returned.","muted"));
+ else{
+  const scroll=el("div",undefined,"table-scroll"),table=el("table"),thead=el("thead"),tr=el("tr"),tbody=el("tbody");
+  spec.fields.forEach(([,label])=>{const th=el("th",label);th.scope="col";tr.append(th);});thead.append(tr);
+  for(const item of data.items){const row=el("tr");spec.fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));tbody.append(row);}
+  table.append(thead,tbody);scroll.append(table);state.body.append(scroll);
+ }
+ if(data.next!==null){const next=el("button","Load next page","secondary");next.addEventListener("click",()=>loadSection(key,state,data.next,epoch,aborter.signal));state.body.append(next);}
+}
+async function loadSection(key,state,cursor,token,signal){
+ if(state.busy||token!==epoch)return;
+ state.busy=true;state.stamp.textContent="";state.body.replaceChildren(el("p","Loading…","muted"));
+ try{
+  const path=session.endpoints[view]?.[key];
+  if(!path){state.body.replaceChildren(el("p","Not available through this session's authorized interface.","muted"));return;}
+  const url=sameOriginPath(path,location.href);if(cursor!=="0")url.searchParams.set("cursor",cursor);
+  const payload=await readJson(url,signal);if(token!==epoch)return;
+  const data=parseSection(key,payload,session.identity.scope,cursor);renderData(key,data,state);
+ }catch(e){if(token!==epoch||signal.aborted)return;if(e instanceof AccessError){invalidate("Session expired or access denied. Reconnect to continue.");return;}
+ state.body.replaceChildren(el("p","Unable to retrieve data. No cached or assumed values are displayed.","muted"));
+ const retry=el("button","Retry","secondary");retry.addEventListener("click",()=>loadSection(key,state,cursor,epoch,aborter.signal));state.body.append(retry);
+ }finally{state.busy=false;}
+}
+async function openView(key){
+ if(!session?.views.includes(key))return;
+ const token=++epoch;aborter?.abort();aborter=new AbortController();const signal=aborter.signal;view=key;reset();
+ const spec=VIEWS[key];$("heading").textContent=spec.title;$("description").textContent=spec.description;$("refresh").hidden=false;
+ for(const b of $("navigation").children)b.setAttribute("aria-current",String(b.dataset.view===key));
+ notice("Loading authorized data…");
+ const work=spec.sections.map(section=>[section,buildPanel(section)]);
+ // Sequential requests bound gateway load and leave each section independently recoverable.
+ for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
+ if(token===epoch)notice("Read-only view · Individual sections show their source timestamp or availability.");
+}
+async function connect(){
+ invalidate("Connecting to your institutional session…");const token=epoch;aborter=new AbortController();
+ try{
+  // Relative bootstrap is the browser contract, not a native IPN financial endpoint.
+  const raw=await readJson(new URL("./session",document.baseURI),aborter.signal);if(token!==epoch)return;
+  session=parseSession(raw,location.href);$("identity").textContent=session.identity.displayName+" · "+session.identity.scope;$("environment").textContent=session.environment;
+  for(const key of session.views){const b=el("button",VIEWS[key].title);b.dataset.view=key;b.addEventListener("click",()=>openView(key));$("navigation").append(b);}
+  $("nav-empty").hidden=session.views.length>0;
+  if(session.views.length)await openView(session.views[0]);else notice("No dashboard access has been granted to this session.");
+ }catch(e){if(token!==epoch)return;invalidate(e instanceof AccessError?"Authentication required or access denied.":"No authorized browser data interface is connected. No financial data is displayed.");}
+}
+$("refresh").addEventListener("click",()=>{if(view)openView(view);});
+$("reconnect").addEventListener("click",connect);
+window.addEventListener("pagehide",()=>invalidate("Disconnected."));
+window.addEventListener("pageshow",e=>{if(e.persisted)connect();});
+connect();

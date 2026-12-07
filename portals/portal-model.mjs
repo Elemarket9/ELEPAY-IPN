@@ -1,0 +1,84 @@
+// UI schema and validation only. No financial data, credentials or deployment URLs.
+export const VIEWS = Object.freeze({
+ participant:{title:"Institution overview",description:"Monitor your institution's authorized transactions, liquidity and risk alerts.",sections:["liquidity","events","risk","liquidityAlerts","directory","statements","certificates"]},
+ operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","participants","settlements","incidents","governance","reconciliation","certificates"]},
+ oversight:{title:"Regulatory oversight",description:"Review authorized financial, governance and reconciliation evidence.",sections:["network","statistics","reconciliation","governance","incidents"]},
+ developer:{title:"Developer integration",description:"Explore approved native interfaces, integration and certification evidence.",sections:["api","certification","certificates"]}
+});
+export const SECTIONS=Object.freeze({
+ liquidity:{title:"Settlement liquidity",type:"metrics",fields:[["available","Available liquidity","money"],["reserved","Reserved liquidity","money"],["openTransfers","Open transfers"],["lowLiquidity","Low liquidity"],["oldestPending","Oldest pending"]]},
+ network:{title:"Network overview",type:"metrics",fields:[["liquidity","Network liquidity","money"],["online","Participants online"],["total","Total participants"],["settledValue","Settled value","money"],["throughput","Transactions / second"],["p99Millis","p99 latency (ms)"]]},
+ events:{title:"Transaction events",array:"events",fields:[["sequence","Sequence"],["transferId","Transfer"],["kind","Event"],["sender","Sender"],["receiver","Receiver"],["amount","Amount","money"]]},
+ risk:{title:"Fraud review queue",array:"alerts",fields:[["transferId","Transfer"],["reason","Risk reason"],["amount","Amount","money"],["reviewState","Review state"]]},
+ liquidityAlerts:{title:"Liquidity alerts",array:"alerts",fields:[["sequence","Sequence"],["kind","Alert"],["available","Available","money"],["floor","Threshold","money"],["raisedAt","Raised"]]},
+ directory:{title:"Routable institutions",array:"participants",fields:[["id","Participant ID"],["name","Institution"],["type","Type"]]},
+ participants:{title:"Participant health",array:"participants",fields:[["id","Participant ID"],["name","Institution"],["type","Type"],["status","State"],["lastSeen","Last seen"]]},
+ settlements:{title:"Settlement records",array:"settlements",fields:[["transferId","Transfer"],["status","State"],["amount","Amount","money"],["settledAt","Recorded at"],["proofStatus","Evidence state"]]},
+ incidents:{title:"Security incidents",array:"incidents",fields:[["id","Incident"],["participant","Scope"],["severity","Severity"],["status","State"],["raisedAt","Raised"]]},
+ governance:{title:"Governance evidence",array:"proposals",fields:[["id","Reference"],["scope","Scope"],["action","Action"],["status","State"],["createdAt","Created"]]},
+ reconciliation:{title:"Reconciliation evidence",array:"checks",fields:[["check","Check"],["status","Result"],["asOf","As of"],["detail","Detail"]]},
+ statistics:{title:"Reporting statistics",array:"statistics",fields:[["date","Date"],["currency","Currency"],["count","Transactions"],["amount","Amount","money"],["status","State"]]},
+ statements:{title:"Statements",array:"statements",fields:[["id","Statement"],["from","From"],["to","To"],["status","State"]]},
+ certificates:{title:"Credential metadata",array:"certificates",fields:[["keyId","Key ID"],["purpose","Purpose"],["validUntil","Expiry"],["status","State"]]},
+ api:{title:"Native API reference",array:"endpoints",fields:[["method","Method"],["path","Path"],["operation","Signed operation"],["description","Purpose"]]},
+ certification:{title:"Integration certification",array:"checks",fields:[["check","Check"],["status","Result"],["detail","Evidence"]]}
+});
+export function object(value){return value!==null&&typeof value==="object"&&!Array.isArray(value);}
+const has=(obj,key)=>Object.hasOwn(obj,key);
+const validText=(v)=>typeof v==="string"&&v.length>0&&v.length<=256;
+export function sameOriginPath(value,base){
+ if(typeof value!=="string"||!value.startsWith("/")||value.startsWith("//")||/[\\\s#?%]/u.test(value))throw new Error("Invalid endpoint path");
+ const url=new URL(value,base);
+ if(url.origin!==new URL(base).origin||url.pathname!==value||url.username||url.password)throw new Error("Invalid endpoint origin");
+ return url;
+}
+export function parseSession(value,base){
+ if(!object(value)||value.schema!=="ipn-portal-session-v1"||!object(value.identity)||
+ !validText(value.identity.displayName)||!validText(value.identity.scope)||!validText(value.environment)||
+ !Array.isArray(value.views)||!object(value.endpoints))throw new Error("Invalid session contract");
+ if(value.views.length>Object.keys(VIEWS).length||new Set(value.views).size!==value.views.length||
+ value.views.some(v=>typeof v!=="string"||!has(VIEWS,v)))throw new Error("Unknown view");
+ const endpoints=Object.create(null);
+ const allowed=new Set(value.views.flatMap(v=>VIEWS[v].sections));
+ for(const [view,config] of Object.entries(value.endpoints)){
+   if(!value.views.includes(view)||!object(config))throw new Error("Unexpected view endpoint");
+   endpoints[view]=Object.create(null);
+   for(const [key,path] of Object.entries(config)){
+     if(!allowed.has(key)||!VIEWS[view].sections.includes(key))throw new Error("Unexpected section endpoint");
+     endpoints[view][key]=sameOriginPath(path,base).pathname;
+   }
+ }
+ return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints};
+}
+export function cursor(value){
+ if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=String(value);
+ if(typeof value!=="string"||!/^(0|[1-9][0-9]{0,18})$/.test(value)||BigInt(value)>9223372036854775807n)throw new Error("Invalid cursor");
+ return value;
+}
+export function display(value,type,currency){
+ if(value===null||value===undefined)return "Unavailable";
+ if(type==="money"){
+   if(typeof value!=="string"||!/^\d{1,16}\.\d{4}$/.test(value)||typeof currency!=="string"||!/^[A-Z]{3}$/.test(currency))return "Unavailable";
+   const [whole,fraction]=value.split(".");
+   return currency+" "+whole.replace(/\B(?=(\d{3})+(?!\d))/g,",")+"."+fraction;
+ }
+ if(typeof value==="boolean")return value?"Yes":"No";
+ if(typeof value==="number"&&Number.isFinite(value)&&Math.abs(value)<=Number.MAX_SAFE_INTEGER)return String(value);
+ if(typeof value==="string"&&value.length<=2048)return value;
+ return "Unavailable";
+}
+export function parseSection(key,payload,scope,previousCursor="0"){
+ if(!has(SECTIONS,key)||!object(payload)||payload.schema!=="ipn-portal-data-v1"||payload.scope!==scope||
+ !validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||!object(payload.data))throw new Error("Invalid or out-of-scope data");
+ const spec=SECTIONS[key],data=payload.data;
+ if(spec.type==="metrics")return {asOf:payload.asOf,metrics:data};
+ if(!Array.isArray(data[spec.array])||data[spec.array].length>500||data[spec.array].some(x=>!object(x)))throw new Error("Invalid table data");
+ const items=data[spec.array];
+ let next=null;
+ if(has(data,"nextCursor")){
+   const previous=cursor(previousCursor);const candidate=cursor(data.nextCursor);
+   if(BigInt(candidate)<BigInt(previous)|| (items.length>0&&candidate===previous))throw new Error("Non-advancing cursor");
+   if(items.length>0)next=candidate;
+ }
+ return {asOf:payload.asOf,items,currency:data.currency,next};
+}
