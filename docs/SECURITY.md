@@ -215,3 +215,8 @@ Throughput work that must not weaken any money invariant.
 - **Enforcement.** Triggers on `transfers` and `funding_instructions` refuse new payments and new liquidity for a participant in `participant_lifecycle`, for every role including the owner. An exited participant's status cannot leave `SUSPENDED`; the lifecycle row is one way and cannot be deleted.
 - **Money.** No new money path. In-flight payments resolve only through the signed decision path; the balance leaves only through a settlement-agent-signed `DEFUND` (V044), so the witness still explains every balance. Exit is refused until in-flight count, holds and balance are all zero.
 - **Tested.** `ParticipantLifecycleAdversarialTest` runs the full drill with payments in flight both ways, stale and same-person approvals, reopening attempts and conservation across the three banks.
+
+## V066 low-liquidity alerts
+- **No money path.** `liquidity_alert_check` reads balances and writes only the alert tables; it is not on the reserve or settle path and takes no position lock.
+- **Isolation.** A bank reads only its own alerts through `gateway_liquidity_alerts`, which asserts the bound gateway actor. The runtime and gateway roles cannot write alert tables; alerts are append-only, even for the owner.
+- **Wire contract.** `ipn.liquidity.alerts` is added to the database allowlist and the production wire contract (read-only, cursor body).
