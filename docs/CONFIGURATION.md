@@ -172,4 +172,10 @@ Production CI capacity evidence separates deliberately overdue payments from nor
 
 `claim_redemption_max_age_seconds` (default 300, range 10–900 seconds): maximum age of both independently signed identity and ownership proofs; capped by claim and key expiry. Used only for claim redemption authorization.
 
+`claim_institution_identity_verification` (default 1, range 0–1): 1 accepts a claim identity check signed by a bank or EMI under its own NIA identity-verification credential (`claim_ivsp_keys.operated_by`), for lookups and redemptions into that same institution only; 0 accepts only independent identity providers. Takes effect on the next lookup or redemption.
+
+`claim_gateway_lease_seconds` (default 30, range 5–600 seconds): how long a claim gateway authority process holds partner submissions it took from the queue before another process may take them.
+
+`claim-gateway-production` PRIVATE_CONFIG: `anchor.key.id`, `anchor.pq.file`, `anchor.ec.file`, `page.size` (1–100), `poll.millis` (100–60000). Uses only `IPN_AUTHORITY_DB` credentials.
+
 `claim_fx_markup_bps`: default 50 basis points, range 0–10000; deducted from gross GHS. `claim_fx_quote_lifetime_seconds`: default 120 seconds, range 10–900, capped by signed partner expiry and key validity. Approved FX routes and source currency scale are provisioned independently; no default provider or currency rates.
