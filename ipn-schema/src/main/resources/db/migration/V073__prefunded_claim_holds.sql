@@ -107,6 +107,8 @@ BEGIN
  THEN RAISE EXCEPTION 'expired funding authorization' USING ERRCODE='P3503'; END IF;
  INSERT INTO public.id_claim_holds(claim_id,sponsor,amount,stripe,reserved_at) VALUES(cid,i.sponsor,i.amount,slot,stamp);
  PERFORM public.charge_admission_quota(i.sponsor,(stamp AT TIME ZONE 'Africa/Accra')::date,slot,i.amount);
+ IF clock_timestamp()>=i.expires_at OR clock_timestamp()>a.signed_at+interval '30 seconds' THEN
+  RAISE EXCEPTION 'expired funding authorization' USING ERRCODE='P3503'; END IF;
  RETURN 'RESERVED';
 END $$;
 REVOKE ALL ON FUNCTION ipn_claim_reserve(uuid) FROM PUBLIC;
