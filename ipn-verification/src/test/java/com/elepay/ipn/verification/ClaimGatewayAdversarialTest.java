@@ -150,6 +150,45 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         refused(authorityDb,"42501","SELECT ipn_claim_reserve('"+second.id()+"')");
         refused(owner,"P0001","UPDATE claim_gateway_results SET outcome='REJECTED'");
         assertEquals(0,worker.backlog());
+        // Lookup results commit with the proof consumption: exactly one outcome per lookup, never a consumed proof without one.
+        assertEquals(0,scalar(owner,"SELECT count(*) FROM id_claim_discovery_audit d WHERE d.institution IN ('"+MOMO+"','"+OTHER+"') AND NOT EXISTS("
+            +"SELECT 1 FROM claim_gateway_results r JOIN ingress_inbox i USING(participant,request_id) WHERE r.operation='ipn.claim.lookup' AND r.outcome='COMPLETED' "
+            +"AND position(d.request_id::text IN convert_from(i.body,'UTF8'))=1)").intValueExact());
+
+        // Failures that are not the partner's fault are retried, never turned into a permanent rejection.
+        for(String state:new String[]{"P3001","P1401","42501","40001","40P01","57014","55P03","08006",null})
+            assertNull(ClaimGatewayWorker.refusal(state),String.valueOf(state));
+        assertEquals("conflict",ClaimGatewayWorker.refusal("23505"));assertEquals("evidence_expired",ClaimGatewayWorker.refusal("P3503"));
+        assertEquals("claim_busy",ClaimGatewayWorker.refusal("P3407"));assertEquals("unavailable",ClaimGatewayWorker.refusal("P3501"));
+
+        retention(momo,lookup);
+    }
+    /** Lookup and redemption bodies carry the protected identity tag: erased after retention once processed (V043 rule). */
+    private void retention(TestMandates.Signer momo,UUID recent)throws Exception{
+        UUID old=UUID.randomUUID(),waiting=UUID.randomUUID(),oldCredit=UUID.randomUUID();
+        String row="WITH t AS (SELECT date_trunc('second',clock_timestamp())-interval '3 days' AS at) "
+            +"INSERT INTO authenticated_requests(participant,request_id,key_id,cert_fingerprint,operation,message_digest,signed_at,signed_at_exact,verified_at,accepted_at) "
+            +"SELECT '"+MOMO+"','%s','"+momo.keyId()+"','"+momo.cert()+"','%s',decode(repeat('00',32),'hex'),t.at,to_char(t.at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),t.at,t.at FROM t";
+        String body="INSERT INTO ingress_inbox VALUES('"+MOMO+"','%s',convert_to('%s','UTF8'),decode(repeat('00',3309),'hex'),decode(repeat('00',8),'hex'))";
+        for(var r:new String[][]{{old.toString(),"ipn.claim.lookup"},{waiting.toString(),"ipn.claim.redeem"},{oldCredit.toString(),"ipn.claim.credit.submit"}}){
+            exec(owner,String.format(row,r[0],r[1]));exec(owner,String.format(body,r[0],"x|"+"b".repeat(64)+"|y"));
+        }
+        // old and oldCredit were processed; waiting is still queued for the claim gateway authority.
+        exec(owner,"DELETE FROM claim_gateway_queue WHERE request_id IN ('"+old+"','"+oldCredit+"')");
+        refused(owner,"55000","UPDATE ingress_inbox SET body=convert_to('ERASED','UTF8') WHERE request_id='"+recent+"'");
+        exec(owner,"UPDATE ipn_settings SET value=86400 WHERE key='claim_submission_retention_seconds'");
+        try{
+            try(var c=runtime.getConnection();var p=c.prepareStatement("SELECT ipn_erase_expired_personal_data()");var r=p.executeQuery()){r.next();assertTrue(r.getInt(1)>=1);}
+            assertEquals(1,scalar(owner,"SELECT count(*) FROM ingress_inbox WHERE request_id='"+old+"' AND body=convert_to('ERASED','UTF8')").intValueExact(),"expired processed lookup erased");
+            assertEquals(0,scalar(owner,"SELECT count(*) FROM ingress_inbox WHERE request_id='"+waiting+"' AND body=convert_to('ERASED','UTF8')").intValueExact(),"queued submission kept until processed");
+            assertEquals(0,scalar(owner,"SELECT count(*) FROM ingress_inbox WHERE request_id='"+recent+"' AND body=convert_to('ERASED','UTF8')").intValueExact(),"recent lookup kept");
+            assertEquals(0,scalar(owner,"SELECT count(*) FROM ingress_inbox WHERE request_id='"+oldCredit+"' AND body=convert_to('ERASED','UTF8')").intValueExact(),"credit receipts carry no identity tag and are kept");
+            assertEquals(1,scalar(owner,"SELECT count(*) FROM authenticated_requests WHERE request_id='"+old+"'").intValueExact(),"request trail kept");
+            refused(owner,"55000","UPDATE ingress_inbox SET body=convert_to('ERASED','UTF8') WHERE request_id='"+waiting+"'");
+        }finally{
+            exec(owner,"UPDATE ipn_settings SET value=2592000 WHERE key='claim_submission_retention_seconds'");
+            exec(owner,"DELETE FROM claim_gateway_queue WHERE request_id='"+waiting+"'");
+        }
     }
 
     private String lookupBody(TestMandates.Signer bank,TestMandates.Signer identity,ClaimIdentity.Tag tag,UUID only)throws Exception{

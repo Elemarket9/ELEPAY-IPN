@@ -7,7 +7,9 @@ INSERT INTO ipn_settings(key,value,unit,min_value,max_value,description) VALUES
  ('claim_institution_identity_verification',1,'count',0,1,
   'Set to 1 to accept claim identity checks signed by a bank or EMI under its own NIA identity-verification credential, for that institution''s own customers only. 0 accepts only independent identity providers.'),
  ('claim_gateway_lease_seconds',30,'seconds',5,600,
-  'How long a claim gateway authority process holds the partner submissions it took from the queue. A crashed process''s work is taken again after this.');
+  'How long a claim gateway authority process holds partner submissions it took from the queue. A crashed process''s work, or work that hit a temporary failure, is retried after this.'),
+ ('claim_submission_retention_seconds',2592000,'seconds',86400,315360000,
+  'How long signed claim lookup and redemption bodies (which carry the protected Ghana Card identity tag) are kept after receipt. After this the erase job clears them; outcomes and the request trail stay for audit.');
 
 -- An identity-verification credential may be operated by a participant that is itself onboarded to NIA's
 -- verification platform (for example a bank or mobile money issuer). It stays a separate IVSP-… credential
@@ -214,14 +216,17 @@ BEGIN
  IF lim IS NULL OR lim NOT BETWEEN 1 AND 100 THEN RAISE EXCEPTION 'claim gateway page' USING ERRCODE='22023'; END IF;
  RETURN QUERY
  WITH candidates AS (
-   SELECT q.participant,q.request_id,q.operation,q.accepted_at FROM public.claim_gateway_queue q
-   JOIN public.participants p ON p.id=q.participant AND p.status='ACTIVE'
-   WHERE q.claimed_until IS NULL OR q.claimed_until<clock_timestamp()
-   ORDER BY q.accepted_at,q.participant,q.request_id LIMIT lim
-   FOR UPDATE OF q SKIP LOCKED),
+   -- Fair: each participant's oldest first, participants interleaved, so one busy institution cannot starve others.
+   SELECT r.participant,r.request_id,r.operation,r.accepted_at FROM (
+     SELECT q.participant,q.request_id,q.operation,q.accepted_at,
+            row_number() OVER (PARTITION BY q.participant ORDER BY q.accepted_at,q.request_id) AS priority
+     FROM public.claim_gateway_queue q JOIN public.participants p ON p.id=q.participant AND p.status='ACTIVE'
+     WHERE q.claimed_until IS NULL OR q.claimed_until<clock_timestamp()) r
+   ORDER BY r.priority,r.accepted_at,r.participant,r.request_id LIMIT lim),
  claimed AS (
    UPDATE public.claim_gateway_queue q SET claimed_until=clock_timestamp()+lease
    FROM candidates c WHERE q.participant=c.participant AND q.request_id=c.request_id
+     AND (q.claimed_until IS NULL OR q.claimed_until<clock_timestamp())
    RETURNING q.participant,q.request_id,q.operation,q.accepted_at)
  SELECT k.participant,k.request_id,k.operation FROM claimed k ORDER BY k.accepted_at,k.participant,k.request_id;
 END $$;
@@ -308,3 +313,99 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION gateway_claim_status(text,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION gateway_claim_status(text,uuid) TO ipn_gateway;
+
+-- Personal data (V043 rule): processed claim lookup and redemption bodies are erased after retention.
+CREATE OR REPLACE FUNCTION personal_data_erase_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF coalesce(current_setting('ipn.personal_data_erase',true),'')<>'on' THEN
+   RAISE EXCEPTION 'append-only table' USING ERRCODE='55000';
+ END IF;
+ IF TG_TABLE_NAME='native_cop_queries' THEN
+   IF OLD.erased_at IS NOT NULL OR NEW.erased_at IS NULL OR NEW.account IS NOT NULL
+      OR (NEW.lookup_id,NEW.requester,NEW.recipient,NEW.request_id,NEW.created_at,NEW.expires_at)
+         IS DISTINCT FROM (OLD.lookup_id,OLD.requester,OLD.recipient,OLD.request_id,OLD.created_at,OLD.expires_at)
+   THEN RAISE EXCEPTION 'erase may only clear the account number' USING ERRCODE='55000'; END IF;
+ ELSIF TG_TABLE_NAME='native_cop_answers' THEN
+   IF OLD.erased_at IS NOT NULL OR NEW.erased_at IS NULL OR NEW.name IS NOT NULL
+      OR (NEW.lookup_id,NEW.responder,NEW.request_id,NEW.outcome,NEW.answered_at)
+         IS DISTINCT FROM (OLD.lookup_id,OLD.responder,OLD.request_id,OLD.outcome,OLD.answered_at)
+   THEN RAISE EXCEPTION 'erase may only clear the account name' USING ERRCODE='55000'; END IF;
+ ELSIF TG_TABLE_NAME='customer_payment_observations' THEN
+   IF OLD.identity_subject IS NULL OR NEW.identity_subject IS NOT NULL OR NEW.identity_provider IS NOT NULL
+      OR (NEW.transfer,NEW.sender,NEW.receiver,NEW.payer_token,NEW.payee_token,NEW.amount,NEW.observed_at,NEW.channel,NEW.payee_added_at,NEW.verification_ref,NEW.verified_at,NEW.source_request)
+         IS DISTINCT FROM (OLD.transfer,OLD.sender,OLD.receiver,OLD.payer_token,OLD.payee_token,OLD.amount,OLD.observed_at,OLD.channel,OLD.payee_added_at,OLD.verification_ref,OLD.verified_at,OLD.source_request)
+   THEN RAISE EXCEPTION 'erase may only clear the branch identity pseudonym' USING ERRCODE='55000'; END IF;
+ ELSIF TG_TABLE_NAME='ingress_inbox' THEN
+   IF NEW.body IS DISTINCT FROM convert_to('ERASED','UTF8')
+      OR (NEW.participant,NEW.request_id,NEW.pq_signature,NEW.ec_signature)
+         IS DISTINCT FROM (OLD.participant,OLD.request_id,OLD.pq_signature,OLD.ec_signature)
+      OR NOT EXISTS(SELECT 1 FROM public.authenticated_requests a WHERE a.participant=OLD.participant
+                    AND a.request_id=OLD.request_id AND a.operation IN ('ipn.cop.request','ipn.cop.answer','ipn.claim.lookup','ipn.claim.redeem'))
+      -- A claim submission is erased only after the claim gateway authority has recorded its outcome.
+      OR EXISTS(SELECT 1 FROM public.claim_gateway_queue q WHERE q.participant=OLD.participant AND q.request_id=OLD.request_id)
+   THEN RAISE EXCEPTION 'erase may only clear a name enquiry or processed claim submission body' USING ERRCODE='55000'; END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+
+
+CREATE OR REPLACE FUNCTION ipn_erase_expired_personal_data() RETURNS integer
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE cutoff timestamptz:=clock_timestamp()-public.ipn_setting('name_enquiry_retention_seconds')*interval '1 second';
+ ids uuid[]; n integer; orphans integer;
+BEGIN
+ PERFORM set_config('ipn.personal_data_erase','on',true);
+ SELECT array_agg(lookup_id) INTO ids FROM (
+   SELECT q.lookup_id FROM public.native_cop_queries q
+   WHERE q.erased_at IS NULL AND q.created_at<cutoff
+   ORDER BY q.created_at LIMIT public.ipn_setting('personal_data_erase_batch')::integer FOR UPDATE SKIP LOCKED) d;
+ n:=coalesce(cardinality(ids),0);
+ IF n>0 THEN
+   UPDATE public.ingress_inbox i SET body=convert_to('ERASED','UTF8')
+    FROM public.native_cop_queries q WHERE q.lookup_id=ANY(ids) AND i.participant=q.requester AND i.request_id=q.request_id;
+   UPDATE public.ingress_inbox i SET body=convert_to('ERASED','UTF8')
+    FROM public.native_cop_answers a WHERE a.lookup_id=ANY(ids) AND i.participant=a.responder AND i.request_id=a.request_id
+    AND i.body IS DISTINCT FROM convert_to('ERASED','UTF8');
+   UPDATE public.native_cop_answers SET name=NULL,erased_at=clock_timestamp() WHERE lookup_id=ANY(ids);
+   UPDATE public.native_cop_queries SET account=NULL,erased_at=clock_timestamp() WHERE lookup_id=ANY(ids);
+   INSERT INTO public.personal_data_erasures(cutoff,lookups) VALUES(cutoff,n);
+ END IF;
+ -- Name enquiry bodies with no lookup behind them (denied requests, refused or conflicting answers) go too.
+ WITH due AS (
+   SELECT i.participant,i.request_id FROM public.authenticated_requests a JOIN public.ingress_inbox i USING(participant,request_id)
+   WHERE a.operation IN ('ipn.cop.request','ipn.cop.answer') AND a.accepted_at<cutoff
+     AND i.body IS DISTINCT FROM convert_to('ERASED','UTF8')
+   LIMIT public.ipn_setting('personal_data_erase_batch')::integer)
+ UPDATE public.ingress_inbox i SET body=convert_to('ERASED','UTF8') FROM due
+  WHERE i.participant=due.participant AND i.request_id=due.request_id;
+ GET DIAGNOSTICS orphans=ROW_COUNT;
+ IF orphans>0 THEN INSERT INTO public.personal_data_erasures(cutoff,lookups) VALUES(cutoff,0); END IF;
+ n:=n+orphans;
+ -- Branch identity pseudonyms on payment observations go after branch_identity_retention_seconds.
+ WITH due AS (
+   SELECT o.transfer FROM public.customer_payment_observations o
+   WHERE o.identity_subject IS NOT NULL
+     AND o.observed_at<clock_timestamp()-public.ipn_setting('branch_identity_retention_seconds')*interval '1 second'
+   ORDER BY o.observed_at LIMIT public.ipn_setting('personal_data_erase_batch')::integer FOR UPDATE SKIP LOCKED)
+ UPDATE public.customer_payment_observations o SET identity_subject=NULL,identity_provider=NULL FROM due WHERE o.transfer=due.transfer;
+ GET DIAGNOSTICS orphans=ROW_COUNT;
+ n:=n+orphans;
+ -- Claim lookup and redemption submissions carry the protected Ghana Card identity tag (and the account digest):
+ -- erase the signed body once processed and older than claim_submission_retention_seconds. The outcome and
+ -- who submitted what, when, stay for audit.
+ WITH due AS (
+   SELECT i.participant,i.request_id FROM public.authenticated_requests a JOIN public.ingress_inbox i USING(participant,request_id)
+   WHERE a.operation IN ('ipn.claim.lookup','ipn.claim.redeem')
+     AND a.accepted_at<clock_timestamp()-public.ipn_setting('claim_submission_retention_seconds')*interval '1 second'
+     AND i.body IS DISTINCT FROM convert_to('ERASED','UTF8')
+     AND NOT EXISTS(SELECT 1 FROM public.claim_gateway_queue q WHERE q.participant=i.participant AND q.request_id=i.request_id)
+   LIMIT public.ipn_setting('personal_data_erase_batch')::integer)
+ UPDATE public.ingress_inbox i SET body=convert_to('ERASED','UTF8') FROM due
+  WHERE i.participant=due.participant AND i.request_id=due.request_id;
+ GET DIAGNOSTICS orphans=ROW_COUNT;
+ n:=n+orphans;
+ PERFORM set_config('ipn.personal_data_erase','off',true);
+ RETURN n;
+END $$;
+
