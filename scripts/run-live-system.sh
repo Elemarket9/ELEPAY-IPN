@@ -42,6 +42,10 @@ done
 # Identity verification provider (an NIA-licensed IVSP, outside IPN and outside the banks): attested signing keys.
 java -jar $JAR identity-provider keygen $d/ivsp 2>&1 | grep -v "Picked up"
 java -jar $JAR scheme-authority attest $d/sa scheme-testnet IVSP-DEMO ivsp-1 $d/ivsp/ivsp-pq.spki $d/ivsp/ivsp-ec.spki 30 2>/dev/null | grep -v "Picked up" > $d/ivsp/attestation
+# The check sends five payments to E2E-B ACCT002 within a minute, which the default incoming-flood rule (5 in 60 s)
+# rightly flags for customer review. E2E-B sets its own policy, as a receiving bank may, so the scripted flow is not
+# held for a review nobody answers. The flood rule itself is exercised by IsoChecks.
+psql -qX -v ON_ERROR_STOP=1 -d elepay_ipn_e2e -c "INSERT INTO customer_risk_policy(participant,flood_count) VALUES('E2E-B',50)" >/dev/null || exit 1
 echo "--- settlement agent funded E2E-A and E2E-B with 1000.00 GHS each (signed instructions; the only source of liquidity)"
 start(){ local name=$1; shift; ( env "$@" ) > $ws/$name.log 2>&1 & pids+=($!); }
 start authority  IPN_AUTHORITY_DB_URL=$URL IPN_AUTHORITY_DB_USER=e2e_authority IPN_AUTHORITY_DB_PASSWORD=x \

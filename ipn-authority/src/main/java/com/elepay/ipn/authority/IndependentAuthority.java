@@ -128,7 +128,8 @@ public final class IndependentAuthority {
         return b.append('"').toString();
     }
     public static void main(String[] args)throws Exception{
-        if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
         var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));
         // Optional: without the scheme authority's public keys, branch (Ghana Card) payments cannot be verified and are refused.
         String anchorId=System.getenv("IPN_AUTHORITY_ANCHOR_KEY_ID");

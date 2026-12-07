@@ -51,6 +51,23 @@ public final class ParticipantAuthenticator {
         }
     }
 
+    /**
+     * Pre-check run right after the TLS handshake, before any header or body is read (V049): the peer
+     * certificate's SHA-256 fingerprint must be a registered, unrevoked, currently valid certificate of this
+     * participant, and the participant must be active. Lock-free; authentication re-checks under row locks.
+     */
+    public boolean certificateRegistered(String verifiedParticipant,X509Certificate verifiedPeer) throws SQLException {
+        if (verifiedPeer==null) return false;
+        String fingerprint;
+        try { fingerprint=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(verifiedPeer.getEncoded())); }
+        catch (GeneralSecurityException e) { return false; }
+        try (var c=source.getConnection(); var p=c.prepareStatement("SELECT gateway_certificate_active(?,?)")) {
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());
+            p.setString(1,verifiedParticipant); p.setString(2,fingerprint);
+            try (var r=p.executeQuery()) { return r.next() && r.getBoolean(1); }
+        }
+    }
+
     // Package-private transport seam for integration tests with synthetic fingerprints.
     public boolean authenticateTrustedFingerprint(String actor,String cert,HybridVerifier.Message message,
                                            byte[] pq,byte[] classical) throws SQLException {

@@ -49,7 +49,7 @@ public final class Database {
         for (String host : db.getServerNames()) {
             String h = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
             boolean loopback = h.equals("localhost") || h.equals("::1") || h.matches("127(\\.\\d{1,3}){3}");
-            if (!loopback && !"verify-full".equals(db.getSslMode()))
+            if ((!loopback || RuntimeMode.isProduction()) && !"verify-full".equals(db.getSslMode()))
                 throw new IllegalStateException(prefix + "_URL points at " + host + ": add sslmode=verify-full (and sslrootcert) for database traffic off this host");
         }
     }

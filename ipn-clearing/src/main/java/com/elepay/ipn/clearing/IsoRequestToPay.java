@@ -17,7 +17,7 @@ public final class IsoRequestToPay {
                           String state,String reason){}
     public IsoRequestToPay(DataSource source){this.source=Objects.requireNonNull(source);}
     public Request find(String actor,UUID uetr)throws SQLException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(actor==null||!actor.matches("[A-Z0-9][A-Z0-9-]{0,31}")||uetr==null)throw new ClearingException("invalid_request");
         try(var c=source.getConnection();var p=c.prepareStatement("""
             SELECT r.uetr,r.payer,r.creditor,r.message_id,r.payment_info_id,r.end_to_end_id,r.amount,r.execution_at,r.expires_at,

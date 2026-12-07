@@ -56,8 +56,8 @@ public final class SecurityAuditExport {
     }
     /** Stdout is a page of JSONL; the external collector must durably store before advancing its cursor. */
     public static void main(String[] args)throws Exception{
-        if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=3)
-            throw new IllegalStateException("development only: PARTICIPANT AFTER_SEQUENCE PREVIOUS_HASH");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        if(args.length!=3)throw new IllegalArgumentException("Usage: PARTICIPANT AFTER_SEQUENCE PREVIOUS_HASH");
         var page=read(Database.dataSource("IPN_SECURITY_AUDIT_DB"),args[0],Long.parseLong(args[1]),args[2]);
         for(var e:page.events())System.out.printf(java.util.Locale.ROOT,
             "{\"participant\":\"%s\",\"sequence\":%d,\"requestId\":\"%s\",\"signal\":\"%s\",\"observedAt\":\"%s\",\"previousHash\":\"%s\",\"eventHash\":\"%s\"}%n",

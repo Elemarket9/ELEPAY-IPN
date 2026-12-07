@@ -1,0 +1,80 @@
+package com.elepay.ipn.kernel;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * The one place that reads IPN_ENV. Every role states which modes it may run in; anything else refuses to start.
+ * <ul>
+ *   <li>{@code DEVELOPMENT}: the current system (loopback listeners, software key files, local databases).</li>
+ *   <li>{@code PRODUCTION}: only roles that declare it may start, and only after {@link #requireProductionReady}
+ *       finds no development-only component in the environment.</li>
+ * </ul>
+ * A missing or unknown IPN_ENV is not treated as either: it fails closed.
+ */
+public enum RuntimeMode {
+    DEVELOPMENT, PRODUCTION;
+
+    /** Parses an IPN_ENV value strictly (exact lower-case name). */
+    public static RuntimeMode parse(String value) {
+        if (value != null) for (var mode : values()) if (mode.name().toLowerCase(Locale.ROOT).equals(value)) return mode;
+        throw new IllegalStateException("IPN_ENV must be \"development\" or \"production\"; refusing to start");
+    }
+
+    /** The mode of this process. Throws if IPN_ENV is missing or unknown. */
+    public static RuntimeMode current() { return parse(System.getenv("IPN_ENV")); }
+
+    /** True only when IPN_ENV is exactly "production". Never throws (for defence-in-depth checks). */
+    public static boolean isProduction() { return "production".equals(System.getenv("IPN_ENV")); }
+
+    /** Refuses to continue unless this process runs in one of {@code allowed}. Returns the current mode. */
+    public static RuntimeMode require(RuntimeMode... allowed) {
+        var mode = current();
+        if (!Arrays.asList(allowed).contains(mode)) {
+            String caller = StackWalker.getInstance().walk(s -> s.skip(2).findFirst()
+                .map(f -> f.getClassName().substring(f.getClassName().lastIndexOf('.') + 1)).orElse("this role"));
+            throw new IllegalStateException(caller + " runs only with IPN_ENV=" + names(allowed)
+                + "; it is a development-only component and production refuses it");
+        }
+        return mode;
+    }
+
+    /**
+     * Development-only components found in {@code env}. Empty means the environment may start in production.
+     * Checks: no software key files, the response signer is a hardware token, every database URL verifies the
+     * server certificate (loopback included), and the gateway binds a real interface.
+     */
+    public static List<String> productionProblems(Map<String, String> env) {
+        var problems = new ArrayList<String>();
+        for (var e : new TreeMap<>(env).entrySet()) {
+            String key = e.getKey(), value = e.getValue() == null ? "" : e.getValue();
+            if (!key.startsWith("IPN_")) continue;
+            if (key.endsWith("_PKCS8") && !value.isBlank())
+                problems.add(key + " names a software private key file; production keys live in a hardware token");
+            if (key.endsWith("_URL") && value.startsWith("jdbc:postgresql:") && !value.matches(".*[?&]sslmode=verify-full(&.*)?$"))
+                problems.add(key + " must use sslmode=verify-full in production, including on loopback");
+        }
+        String backend = env.get("IPN_RESPONSE_BACKEND");
+        if (backend != null && !"pkcs11".equals(backend))
+            problems.add("IPN_RESPONSE_BACKEND=" + backend + " is a development backend; production signs with pkcs11");
+        return problems;
+    }
+
+    /** Refuses to start unless the process is in production mode and {@link #productionProblems} finds nothing. */
+    public static void requireProductionReady(Map<String, String> env) {
+        if (!"production".equals(env.get("IPN_ENV"))) throw new IllegalStateException("production entry point requires IPN_ENV=production");
+        var problems = productionProblems(env);
+        if (!problems.isEmpty())
+            throw new IllegalStateException("production refuses development-only components:\n  - " + String.join("\n  - ", problems));
+    }
+
+    private static String names(RuntimeMode... modes) {
+        var out = new ArrayList<String>();
+        for (var m : modes) out.add(m.name().toLowerCase(Locale.ROOT));
+        return String.join(" or ", out);
+    }
+}

@@ -15,7 +15,8 @@ import javax.sql.DataSource;
 public final class FinancialRiskService {
     private FinancialRiskService(){}
     public static void main(String[] args)throws Exception{
-        if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
         var db=Database.pooled("IPN_RISK_DB","risk",Settings.getInt(Settings.Key.POOL_RISK));
         checkReady(db);
         var stop=new CountDownLatch(1);

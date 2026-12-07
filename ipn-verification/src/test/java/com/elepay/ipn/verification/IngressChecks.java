@@ -156,7 +156,8 @@ public final class IngressChecks {
         generate(dir,"a","SAN=URI:urn:elepay:participant:BANK-A","EKU=clientAuth");
         generate(dir,"b","SAN=URI:urn:elepay:participant:BANK-B","EKU=clientAuth");
         generate(dir,"foreign","SAN=URI:urn:elepay:participant:BANK-A","EKU=clientAuth");
-        trust(dir,"server-trust","a","b");
+        generate(dir,"unregistered","SAN=URI:urn:elepay:participant:BANK-A","EKU=clientAuth");   // trusted by TLS, not registered
+        trust(dir,"server-trust","a","b","unregistered");
         trust(dir,"client-trust","server");
         Signing a=signing(),b=signing();
         register("BANK-A",certificate(dir,"a"),a);
@@ -167,7 +168,7 @@ public final class IngressChecks {
         var dbA=gatewayLogin("test_gateway_a","BANK-A");
         var dbB=gatewayLogin("test_gateway_b","BANK-B");
         isolationChecks(dbA,dbB);
-        nativeHttps(server,clientA,clientB,a,b,dbA,dbB);
+        nativeHttps(server,clientA,clientB,a,b,dbA,dbB,context(dir,"unregistered","client-trust"),certificate(dir,"unregistered"));
         try(var gateA=new ParticipantIngress(server,"BANK-A",new ParticipantAuthenticator(dbA),0,1,1,100);
             var gateB=new ParticipantIngress(server,"BANK-B",new ParticipantAuthenticator(dbB),0,1,1,100)){
             Signed first=signed("BANK-A",a);
@@ -277,7 +278,8 @@ public final class IngressChecks {
         }finally{for(var connection:occupied)connection.close();}
         System.out.println("PASS: separate participant SQL identities, cross-bank denial, no ledger access, independent login connection budgets");
     }
-    private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b,PGSimpleDataSource dbA,PGSimpleDataSource dbB)throws Exception{
+    private void nativeHttps(SSLContext server,SSLContext clientA,SSLContext clientB,Signing a,Signing b,PGSimpleDataSource dbA,PGSimpleDataSource dbB,
+                             SSLContext unregisteredContext,X509Certificate unregisteredCert)throws Exception{
         Signing outbound=signing(),outboundB=signing();
         registerResponse("BANK-A","test_gateway_a","switch-test",outbound);
         registerResponse("BANK-B","test_gateway_b","switch-test",outboundB);
@@ -323,6 +325,29 @@ public final class IngressChecks {
             check(client.send(http(gateway.port(),"/v1/messages",submit),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS replay denied");
             Signed foreign=signed("BANK-B",b);
             check(wrong.send(http(gateway.port(),"/v1/messages",foreign),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"HTTPS wrong participant");
+            // V049: a certificate the TLS layer trusts, naming BANK-A, but not registered to BANK-A, is refused right after
+            // the handshake. A request with no IPN headers at all gets 403, not 400: nothing was parsed.
+            try(var unregistered=java.net.http.HttpClient.newBuilder().sslContext(unregisteredContext).version(java.net.http.HttpClient.Version.HTTP_1_1)
+                    .connectTimeout(java.time.Duration.ofSeconds(5)).build()){
+                var bare=java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://localhost:"+gateway.port()+"/v1/messages"))
+                    .timeout(java.time.Duration.ofSeconds(8)).POST(java.net.http.HttpRequest.BodyPublishers.ofString("x")).build();
+                check(unregistered.send(bare,java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"unregistered certificate refused before the request is parsed");
+                check(client.send(bare,java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"registered certificate reaches request parsing");
+                Signed viaUnregistered=signed("BANK-A",a);
+                check(unregistered.send(http(gateway.port(),"/v1/messages",viaUnregistered),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403
+                    &&claimCount(viaUnregistered.m().requestId())==0,"validly signed message over an unregistered certificate is not admitted");
+                String fp=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(unregisteredCert.getEncoded()));
+                try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO participant_certificates(fingerprint,participant,valid_from,valid_until) VALUES(?,'BANK-A',now()-interval '1 hour',now()+interval '1 hour')")){
+                    p.setString(1,fp);p.executeUpdate();}
+                Signed registeredNow=signed("BANK-A",a);
+                check(unregistered.send(http(gateway.port(),"/v1/messages",registeredNow),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==202,"same certificate admitted once registered");
+                try(var c=owner.getConnection();var p=c.prepareStatement("UPDATE participant_certificates SET revoked_at=now() WHERE fingerprint=?")){p.setString(1,fp);p.executeUpdate();}
+                check(unregistered.send(bare,java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==403,"revoked certificate refused before the request is parsed");
+            }
+            try(var c=dbA.getConnection();var st=c.createStatement()){
+                try{st.execute("SELECT gateway_certificate_active('BANK-B',repeat('a',64))");throw new AssertionError("foreign certificate registry");}
+                catch(java.sql.SQLException denied){check("42501".equals(denied.getSQLState()),denied.toString());}
+            }
             var m=new HybridVerifier.Message("BANK-A","tls-test","ipn.directory",UUID.randomUUID(),Instant.now(),"BANK-B".getBytes(StandardCharsets.US_ASCII));
             var read=new Signed(m,sign("ML-DSA-65",a.pq(),m),sign("SHA256withECDSA",a.ec(),m));
             check(client.send(http(gateway.port(),"/v1/messages",read),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()==400,"path operation binding");

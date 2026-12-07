@@ -15,7 +15,8 @@ import javax.sql.DataSource;
 public final class SecurityMonitorService {
     private SecurityMonitorService(){}
     public static void main(String[] args)throws Exception{
-        if(!"development".equals(System.getenv("IPN_ENV"))||args.length!=0)throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
         var db=Database.pooled("IPN_SECURITY_DB","security-monitor",Settings.getInt(Settings.Key.POOL_SECURITY_MONITOR));
         checkReady(db);
         var stop=new CountDownLatch(1);

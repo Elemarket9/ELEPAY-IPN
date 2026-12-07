@@ -95,7 +95,7 @@ public final class CoreFinality {
         }
     }
     public boolean runOnce()throws SQLException,GeneralSecurityException{
-        if(!"development".equals(System.getenv("IPN_ENV")))throw new IllegalStateException("development only");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         try(var c=source.getConnection()){
             c.setAutoCommit(false);
             try{

@@ -44,6 +44,19 @@ if IPN_ENV=production java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.o
   echo 'Unexpected acceptance of production mode' >&2
   exit 1
 fi
+# Runtime mode fails closed: no IPN_ENV, a wrong value, or production for a development-only role all refuse to
+# start; the production gateway refuses development keys, signers and unverified database TLS.
+for envspec in "IPN_ENV=" "IPN_ENV=Production" "IPN_ENV=production"; do
+  if env $envspec java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.clearing.NativeClearingService BANK-A >/dev/null 2>&1; then
+    echo "clearing started with $envspec" >&2; exit 1; fi
+done
+if out=$(env IPN_ENV=production IPN_RESPONSE_BACKEND=development-file IPN_RESPONSE_PQ_PKCS8=/dev/null IPN_GATEWAY_BIND=10.0.0.5:8443 \
+    java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.gateway.ProductionGatewayService BANK-A 2>&1); then
+  echo 'production gateway started with development components' >&2; exit 1; fi
+grep -q "IPN_RESPONSE_PQ_PKCS8" <<<"$out" && grep -q "IPN_DB_URL" <<<"$out"
+if env IPN_ENV=development java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.gateway.ProductionGatewayService BANK-A >/dev/null 2>&1; then
+  echo 'production gateway started in development mode' >&2; exit 1; fi
+echo "PASS: runtime mode fails closed; the production gateway refuses development components"
 # Offline logical restore drill on the disposable local cluster.
 export IPN_RECOVERY_DB_URL="$IPN_OWNER_URL" IPN_RECOVERY_DB_USER=test_recovery_reader
 anchor=$(java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.operations.RecoveryCheckpoint)

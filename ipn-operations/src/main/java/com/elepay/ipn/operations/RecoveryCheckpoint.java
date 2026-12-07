@@ -88,7 +88,8 @@ public final class RecoveryCheckpoint {
         byte[] bytes=v.getBytes(StandardCharsets.UTF_8);d.update(ByteBuffer.allocate(4).putInt(bytes.length).array());d.update(bytes);
     }
     public static void main(String[] args)throws Exception{
-        if(!"development".equals(System.getenv("IPN_ENV"))||args.length>1)throw new IllegalStateException("development only: [expected digest]");
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        if(args.length>1)throw new IllegalArgumentException("Usage: [expected digest]");
         var a=capture(Database.dataSource("IPN_RECOVERY_DB"));
         if(args.length==1&&!a.digest().equals(args[0]))throw new GeneralSecurityException("external checkpoint mismatch");
         System.out.println(a.digest());

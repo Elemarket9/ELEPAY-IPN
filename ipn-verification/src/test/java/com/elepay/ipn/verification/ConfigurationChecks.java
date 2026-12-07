@@ -1,5 +1,6 @@
 package com.elepay.ipn.verification;
 
+import com.elepay.ipn.kernel.RuntimeMode;
 import com.elepay.ipn.kernel.Settings;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,9 +45,43 @@ public final class ConfigurationChecks {
             }
         }
         check(found.isEmpty(),"hard-coded operational values; add them to Settings instead:"+found);
+        StringBuilder modes=new StringBuilder();
+        try(Stream<Path> files=Files.walk(root)){
+            for(Path f:(Iterable<Path>)files.filter(p->p.toString().endsWith(".java")&&p.toString().contains("/src/main/")&&!p.endsWith("RuntimeMode.java"))::iterator){
+                var lines=Files.readAllLines(f);
+                for(int i=0;i<lines.size();i++)if(lines.get(i).contains("\"IPN_ENV\""))modes.append("\n  ").append(root.relativize(f)).append(':').append(i+1);
+            }
+        }
+        check(modes.isEmpty(),"read the runtime mode with Settings.requireMode(RuntimeMode...), not IPN_ENV directly:"+modes);
         System.out.println("PASS: settings documented, validated and overridable; no hard-coded timeouts, pool sizes, sleeps, poll intervals or batch sizes in main sources");
         databaseTls();
         cryptoAllowlist(root);
+        runtimeMode();
+    }
+    /** IPN_ENV is parsed strictly; production refuses development-only components. */
+    private static void runtimeMode(){
+        check(RuntimeMode.parse("development")==RuntimeMode.DEVELOPMENT&&RuntimeMode.parse("production")==RuntimeMode.PRODUCTION,"modes parse");
+        for(String bad:new String[]{null,"","Production","prod","development ","test"}){
+            try{RuntimeMode.parse(bad);throw new AssertionError("accepted IPN_ENV="+bad);}catch(IllegalStateException expected){/* fails closed */}
+        }
+        var dev=Map.of("IPN_ENV","production","IPN_RESPONSE_BACKEND","development-file","IPN_RESPONSE_PQ_PKCS8","/keys/pq.p8",
+            "IPN_GATEWAY_DB_URL","jdbc:postgresql://127.0.0.1/ipn");
+        var problems=RuntimeMode.productionProblems(dev);
+        check(problems.size()==3,"production names each development component: "+problems);
+        try{RuntimeMode.requireProductionReady(dev);throw new AssertionError("development components accepted in production");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("IPN_RESPONSE_PQ_PKCS8"),"refusal names the component");}
+        var ready=Map.of("IPN_ENV","production","IPN_RESPONSE_BACKEND","pkcs11",
+            "IPN_GATEWAY_DB_URL","jdbc:postgresql://db.internal/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem");
+        RuntimeMode.requireProductionReady(ready);
+        try{RuntimeMode.requireProductionReady(Map.of("IPN_ENV","development"));throw new AssertionError("development env passed the production preflight");}
+        catch(IllegalStateException expected){/* refused */}
+        try{com.elepay.ipn.gateway.ProductionGatewayService.bindAddress(Map.of("IPN_GATEWAY_BIND","127.0.0.1:8443"));throw new AssertionError("loopback production bind");}
+        catch(IllegalStateException expected){/* a real interface is required */}
+        try{com.elepay.ipn.gateway.ProductionGatewayService.bindAddress(Map.of());throw new AssertionError("missing production bind");}
+        catch(IllegalStateException expected){/* refused */}
+        var bind=com.elepay.ipn.gateway.ProductionGatewayService.bindAddress(Map.of("IPN_GATEWAY_BIND","10.20.0.7:8443"));
+        check(bind.getPort()==8443&&bind.getHostString().equals("10.20.0.7"),"production bind parsed");
+        System.out.println("PASS: runtime mode is strict; production refuses development keys, signers, unverified database TLS and loopback binds");
     }
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     /** Database traffic off the host must use verified TLS; loopback is exempt. */
