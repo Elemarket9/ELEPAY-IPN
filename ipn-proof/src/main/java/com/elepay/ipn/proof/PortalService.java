@@ -71,6 +71,9 @@ public final class PortalService {
         boolean operator=c.p.containsKey("operator.connector.origin");
         boolean oversight=c.p.containsKey("publication.file");
         boolean registrar=c.p.containsKey("onboarding.challenge.directory");
+        boolean cases=c.p.containsKey("onboarding.cases.directory");
+        if(cases&&!registrar)throw new IllegalArgumentException("separate registrar required for cases");
+        if(cases)OnboardingCases.requireDirectory(c.path("onboarding.cases.directory"));
         if(registrar&&(operator||oversight||c.p.containsKey("connector.origin")||c.p.containsKey("review.connector.origin")))throw new IllegalArgumentException("separate registrar portal required");
         if(registrar&&!Files.isDirectory(c.path("onboarding.challenge.directory"),LinkOption.NOFOLLOW_LINKS))throw new IllegalArgumentException("registrar challenge directory unavailable");
         boolean reconciliation=(operator||oversight)&&c.p.containsKey("reconciliation.file");
@@ -115,13 +118,21 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,registrar?registrarManifest(account,c.get("environment.label")):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,registrar?registrarManifest(account,c.get("environment.label"),cases):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
             }
             if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
                 json(x,200,readObservation(c,kind,account.scope));return;
             }
             if(registrar){
+                if(cases&&"/onboarding/case".equals(path)){
+                    if(!"POST".equals(method)||query!=null)throw new Denied(404);
+                    if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                        !"onboarding-case".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                        !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                    audit(account.user,"onboarding.case");
+                    json(x,200,OnboardingCases.handle(c.path("onboarding.cases.directory"),body(x),account.scope,Instant.now()));return;
+                }
                 if(!"POST".equals(method)||!"/onboarding/verify".equals(path)||query!=null)throw new Denied(404);
                 if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
                     !"onboarding-proof".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
@@ -263,10 +274,11 @@ public final class PortalService {
         if(incidents)routes.add("\"incidents\":\"/read/incidents\"");
         return routes.toString();
     }
-    private static String registrarManifest(Staff a,String environment){
+    private static String registrarManifest(Staff a,String environment,boolean cases){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"registrar\"],\"endpoints\":{},\"actions\":{\"onboarding\":\"/onboarding/verify\"}}";
+            "\",\"views\":[\"registrar\"],\"endpoints\":{},\"actions\":{\"onboarding\":\"/onboarding/verify\""+
+            (cases?",\"onboardingCase\":\"/onboarding/case\"":"")+"}}";
     }
     private static String oversightManifest(Staff a,String environment,boolean reconciliation,boolean incidents){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+

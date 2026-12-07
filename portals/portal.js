@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,7 +12,7 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -212,6 +212,45 @@ function buildInquiries(token,signal){
  }
  $("content").append(p);
 }
+function buildCases(token,signal){
+ if(!session.actions.onboardingCase)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Institutional application intake"),el("p","Record corporate identifiers only. No personal documents, bank account data or signing keys. Intake is not admission.","muted"));
+ const participant=el("input"),category=el("select"),registration=el("input"),lookup=el("input"),submit=el("button","Record application","secondary"),find=el("button","Find recorded case","secondary"),result=el("div");
+ for(const [input,id,label,max] of [[participant,"case-participant","Proposed participant ID",64],[category,"case-category","Institution type",0],[registration,"case-registration","Corporate registration reference",100],[lookup,"case-lookup","Original case UUID",36]]){
+  input.id=id;if(max){input.maxLength=max;input.autocomplete="off";input.spellcheck=false;}
+  const l=el("label",label);l.htmlFor=id;
+  if(input===lookup){p.append(submit,el("h3","Case lookup"),l,input,find);}else p.append(l,input);
+ }
+ for(const [value,label] of [["","Choose institution type"],["BANK","Bank"],["EMI","Electronic money issuer"],["PSP","Payment service provider"],["OTHER","Other institution"]]){const o=el("option",label);o.value=value;category.append(o);}
+ result.setAttribute("role","status");p.append(result);
+ let busy=false,submitted=false;
+ async function sendCase(create){
+  if(busy||token!==epoch||(create&&submitted))return;
+  let id,command;
+  try{
+   id=create?crypto.randomUUID():reference(lookup.value.trim());
+   command=create?caseSubmission(id,participant.value.trim(),category.value,registration.value.trim()):"lookup|"+id;
+  }catch{result.textContent="Complete the corporate identifiers or enter the original canonical case UUID.";return;}
+  busy=true;submit.disabled=true;find.disabled=true;lookup.disabled=true;participant.disabled=true;category.disabled=true;registration.disabled=true;
+  if(create){submitted=true;lookup.value=id;}
+  result.textContent="Case "+id+" — checking durable intake receipt. Keep this reference.";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCase,location.href),signal,command,"onboarding-case");
+   if(token!==epoch)return;
+   const fields=parseCaseResult(raw,session.identity.scope,id,create?command:null);
+   const list=el("dl",undefined,"evidence");for(const [name,value] of fields)list.append(el("dt",name),el("dd",value));
+   result.replaceChildren(list,el("p","Independent compliance review must take place in the authorized case system. This record cannot activate a participant.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Registrar access denied or scope mismatch. Reconcile case "+id+" independently.");return;}
+   result.textContent="Case "+id+" — receipt unavailable. Look up the same reference; do not create a replacement for an uncertain submission.";
+  }finally{
+   if(token===epoch){busy=false;find.disabled=false;lookup.disabled=false;if(!submitted){submit.disabled=false;participant.disabled=false;category.disabled=false;registration.disabled=false;}}
+  }
+ }
+ submit.addEventListener("click",()=>sendCase(true));find.addEventListener("click",()=>sendCase(false));$("content").append(p);
+}
 function buildOnboarding(token,signal){
  if(!session.actions.onboarding)return;
  const panel=el("article",undefined,"panel");
@@ -265,7 +304,7 @@ async function openView(key){
  }
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
- if(key==="registrar")buildOnboarding(token,signal);
+ if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);}
  const work=spec.sections.map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}

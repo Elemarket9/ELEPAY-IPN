@@ -165,3 +165,19 @@ test("registrar proof action is exclusive and its result is correlated to the ex
  assert.throws(()=>parseOnboardingResult({...result,validUntil:result.asOf},"TEST-A",id,digest));
  assert.ok(!JSON.stringify(parseOnboardingResult(result,"TEST-A",id,digest)).includes("never display"));
 });
+
+test("case intake validates corporate identifiers and exact receipt correlation",async()=>{
+ const {caseSubmission,parseCaseResult}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc";
+ const command=caseSubmission(id,"BANK-A","BANK","REG/1");
+ const p={schema:"ipn-portal-case-v1",scope:"TEST-A",reference:id,participant:"BANK-A",category:"BANK",registration:"REG/1",recordedAt:"2026-01-01T00:00:00Z",state:"INTAKE_RECORDED"};
+ assert.equal(parseCaseResult(p,"TEST-A",id,command).length,6);
+ assert.throws(()=>parseCaseResult(p,"TEST-B",id,command),ScopeError);
+ assert.throws(()=>parseCaseResult({...p,registration:"REG/2"},"TEST-A",id,command));
+ assert.throws(()=>parseCaseResult({...p,state:"APPROVED"},"TEST-A",id));
+ assert.throws(()=>caseSubmission(id,"BANK|X","BANK","REG/1"));
+ assert.throws(()=>caseSubmission(id,"BANK-A","BANK","REG\n1"));
+ const f=fixture();f.views=["registrar"];f.endpoints={};f.actions={onboardingCase:"/onboarding/case"};
+ assert.equal(parseSession(f,base).actions.onboardingCase,"/onboarding/case");
+ assert.throws(()=>parseSession({...f,views:["participant"]},base));
+});

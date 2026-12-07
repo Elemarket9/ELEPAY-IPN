@@ -87,7 +87,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="onboarding"&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(["onboarding","onboardingCase"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -320,4 +320,21 @@ export function parseOnboardingResult(payload,scope,id,digest){
  return [["Participant",payload.participant],["Key ID",payload.keyId],["Approved ticket reference",payload.ticket],
  ["Request SHA-256",payload.digest],["Declared TLS certificate fingerprint",payload.certificateFingerprint],
  ["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Verified at",payload.asOf]];
+}
+
+export function caseSubmission(id,participant,category,registration){
+ if(typeof participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(participant)||
+    !["BANK","EMI","PSP","OTHER"].includes(category)||
+    typeof registration!=="string"||!/^[A-Za-z0-9._/-]{1,100}$/.test(registration))throw new Error("Invalid institutional identifiers");
+ return ["submit",reference(id),participant,category,registration].join("|");
+}
+export function parseCaseResult(payload,scope,id,expected=null){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-case-v1"||payload.scope!==scope||
+    payload.reference!==reference(id)||payload.state!=="INTAKE_RECORDED"||
+    typeof payload.recordedAt!=="string"||payload.recordedAt.length>40||!Number.isFinite(Date.parse(payload.recordedAt)))throw new Error("Invalid case receipt");
+ const actual=caseSubmission(payload.reference,payload.participant,payload.category,payload.registration);
+ if(expected!==null&&actual!==expected)throw new Error("Case receipt does not match submission");
+ return [["Case reference",payload.reference],["Proposed participant ID",payload.participant],["Institution type",payload.category],
+ ["Corporate registration reference",payload.registration],["Recorded at",payload.recordedAt],["Status","Intake recorded — no eligibility or approval decision"]];
 }
