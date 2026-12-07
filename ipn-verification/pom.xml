@@ -19,13 +19,23 @@
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-operations</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-schema</artifactId><scope>test</scope></dependency>
     <dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+    <!-- JUnit 5 (Jupiter API + engine + console launcher in one jar). The adversarial tests need a live database,
+         so scripts/run-postgres.sh runs them against its disposable cluster; Surefire does not. -->
+    <dependency><groupId>org.junit.platform</groupId><artifactId>junit-platform-console-standalone</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration><skip>true</skip></configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-dependency-plugin</artifactId>
-        <executions><execution><id>classpath</id><phase>package</phase><goals><goal>build-classpath</goal></goals>
+        <executions><execution><id>junit</id><phase>package</phase><goals><goal>copy-dependencies</goal></goals>
+          <configuration><outputDirectory>${project.build.directory}/junit</outputDirectory><includeArtifactIds>junit-platform-console-standalone</includeArtifactIds><includeScope>test</includeScope></configuration>
+        </execution><execution><id>classpath</id><phase>package</phase><goals><goal>build-classpath</goal></goals>
           <configuration><outputFile>${project.build.directory}/classpath.txt</outputFile><includeScope>test</includeScope></configuration>
         </execution></executions>
       </plugin>

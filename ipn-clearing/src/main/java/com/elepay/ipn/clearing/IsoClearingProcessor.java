@@ -41,7 +41,7 @@ public final class IsoClearingProcessor {
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
+                Settings.applyTransactionTimeouts(c);
                 lock(c,"request:"+actor+":"+requestId);
                 Result existing=one(c,"SELECT uetr,status,error_code FROM iso_processing_results WHERE participant=? AND request_id=?",ClearingSql::result,actor,requestId);
                 if(existing!=null){c.commit();return existing;}

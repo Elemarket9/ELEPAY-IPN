@@ -21,6 +21,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_DB_LOCK_TIMEOUT_MS` | 3000 | 100–60000 | Milliseconds a transaction waits for a row or advisory lock before failing (SET LOCAL lock_timeout). |
 | `IPN_DB_STATEMENT_TIMEOUT_MS` | 5000 | 100–60000 | Milliseconds a single statement may run (SET LOCAL statement_timeout). |
 | `IPN_MONITOR_LOCK_TIMEOUT_MS` | 2000 | 100–60000 | Lock timeout for the security monitor and risk worker, kept shorter so telemetry never queues behind payments. |
+| `IPN_FINALITY_IDLE_IN_TRANSACTION_MS` | 10000 | 1000–600000 | Milliseconds a finality evidence transaction may sit idle before PostgreSQL ends its session, so a stalled signer never holds locks. |
 | `IPN_RECOVERY_STATEMENT_TIMEOUT_MS` | 120000 | 1000–3600000 | Statement timeout for the recovery checkpoint, which reads whole tables. |
 | `IPN_DB_POOL_CONNECTION_TIMEOUT_MS` | 5000 | 250–60000 | Milliseconds a worker waits for a free pooled database connection before failing. |
 | `IPN_DB_POOL_VALIDATION_TIMEOUT_MS` | 2000 | 250–30000 | Milliseconds the pool allows for checking a connection is alive. Must be below DB_POOL_CONNECTION_TIMEOUT_MS. |
@@ -59,7 +60,10 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_WITNESS_POLL_MS` | 1000 | 100–60000 | Milliseconds between witness passes. Each pass re-reads funding, verifies new ledger entries and compares every balance. |
 | `IPN_WITNESS_JOURNAL_BATCH` | 500 | 1–10000 | Ledger entries the witness reads per query while catching up. |
 | `IPN_WITNESS_VERIFY_THREADS` | 4 | 1–64 | Threads the witness uses to check settlement proof signatures in parallel. Results are applied in ledger order. |
-| `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per run of the operator overdue sweep. |
+| `IPN_HEALTH_PORT` | 0 | 0–65535 | Port for the role's GET /health endpoint (loopback, or IPN_HEALTH_BIND). 0 disables it. |
+| `IPN_HEALTH_CACHE_MS` | 1000 | 0–60000 | Milliseconds a health result is reused, so frequent probes cannot load the database. |
+| `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per sending bank per pass of the operator overdue sweep. |
+| `IPN_OVERDUE_SWEEP_PASSES` | 10 | 1–1000 | Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others. |
 
 Pool sizes must not exceed the connection limit of the role's database login. `GatewayIsolation` refuses to start a gateway whose login allows fewer connections than `IPN_GATEWAY_WORKERS`.
 

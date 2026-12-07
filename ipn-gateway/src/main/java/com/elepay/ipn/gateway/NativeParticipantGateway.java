@@ -83,6 +83,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
         System.setProperty("sun.net.httpserver.maxReqHeaders",Long.toString(Settings.get(Settings.Key.GATEWAY_MAX_HEADERS)));
     }
     private void handle(HttpsExchange x)throws IOException{
+        long started=System.nanoTime();
         try(x){
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null){
                 reply(x,405,"{\"error\":\"invalid_method\"}");return;
@@ -109,6 +110,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
                     reply(x,413,"{\"error\":\"invalid_size\"}");return;
                 }
                 ParticipantProtocol.validateBody(op,body);
+                x.setAttribute("ipn.request",id);x.setAttribute("ipn.operation",op);
                 var message=new HybridVerifier.Message(actor,key,op,id,signed,body);
                 if(!auth.authenticate(actor,peer,message,pq,ec)){denied(x);return;}
                 var result=api.respond(message);
@@ -122,6 +124,10 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 else if("P1702".equals(e.getSQLState()))reply(x,400,"{\"error\":\"lookup_unavailable\"}");
                 else{failed();reply(x,503,"{\"error\":\"temporarily_unavailable\"}");}
              }catch(java.security.GeneralSecurityException e){reply(x,503,"{\"error\":\"signature_unavailable\"}");}
+        }finally{
+            Object status=x.getAttribute("ipn.status");
+            com.elepay.ipn.kernel.AuditLog.event("gateway.request",actor,(UUID)x.getAttribute("ipn.request"),null,
+                status==null?"no_response":status.toString(),started,(String)x.getAttribute("ipn.operation"));
         }
     }
     private synchronized boolean allow(){
@@ -157,6 +163,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
         x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
         x.getResponseHeaders().set("Cache-Control","no-store");
         x.getResponseHeaders().set("X-Content-Type-Options","nosniff");
+        x.setAttribute("ipn.status",status);
         x.sendResponseHeaders(status,bytes.length);x.getResponseBody().write(bytes);
     }
     @Override public void close(){server.stop(0);workers.shutdownNow();}

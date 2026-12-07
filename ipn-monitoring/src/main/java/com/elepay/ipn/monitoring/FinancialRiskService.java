@@ -73,7 +73,7 @@ public final class FinancialRiskService {
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.MONITOR_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
+                Settings.applyTransactionTimeouts(c,Settings.Key.MONITOR_LOCK_TIMEOUT_MS,Settings.Key.DB_STATEMENT_TIMEOUT_MS);
                 try(var p=c.prepareStatement("SELECT risk_evaluate(?)")){
                     p.setString(1,actor);try(var r=p.executeQuery()){r.next();int score=r.getInt(1);c.commit();return score;}
                 }

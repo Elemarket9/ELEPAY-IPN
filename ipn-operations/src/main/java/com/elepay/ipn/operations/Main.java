@@ -37,7 +37,9 @@ public final class Main {
             } while (batch > 0);
             System.out.println("Erased expired name enquiry data: " + total + " rows");
         } else {
-            System.out.println("Moved to pending inquiry: "+ledger.markOverdue(Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH)));
+            var result = ledger.sweepOverdueBySender(Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH), Settings.getInt(Settings.Key.OVERDUE_SWEEP_PASSES));
+            System.out.println("Moved to pending inquiry: " + result.moved() + (result.failed().isEmpty() ? "" : "; deferred for " + result.failed()));
+            if (!result.failed().isEmpty()) System.exit(1);
         }
     }
 

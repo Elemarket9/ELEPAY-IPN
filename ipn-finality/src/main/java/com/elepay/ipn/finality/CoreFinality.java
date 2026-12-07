@@ -99,10 +99,8 @@ public final class CoreFinality {
         try(var c=source.getConnection()){
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){
-                    s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");
-                    s.execute("SET LOCAL idle_in_transaction_session_timeout='10s'");
-                }
+                Settings.applyTransactionTimeouts(c);
+                Settings.applyIdleInTransactionTimeout(c,Settings.Key.FINALITY_IDLE_IN_TRANSACTION_MS);
                 PublicKey pq,ec;
                 try(var p=c.prepareStatement("SELECT * FROM finality_bound_key(?)")){
                     p.setString(1,keyId);try(var r=p.executeQuery()){

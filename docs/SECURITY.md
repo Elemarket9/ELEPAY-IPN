@@ -183,3 +183,14 @@ Throughput work that must not weaken any money invariant.
 - **V050 stripe lock fix.** CI found another deadlock in the 64-thread stripe check: V048 ran both quick paths of `position_take` in one subtransaction, so a lock left by the non-waiting free-stripe path was still held while the hashed-stripe path waited. Each path now has its own subtransaction, so no reservation waits for a stripe while holding another.
 - **Not yet production-proven.** The production entry point has run only in tests here. It still needs a run against a real PKCS#11 token, real participant certificates and an external network before any bank connects.
 
+## Operability and adversarial tests
+- **Timeouts.** Every transaction sets its lock, statement and (finality) idle timeouts through `Settings.applyTransactionTimeouts` and related helpers, in one round trip with bound values. ConfigurationChecks rejects raw `SET LOCAL ..._timeout` anywhere else.
+- **Overdue sweep.** The operator sweep runs per sending bank: each pass gives every bank with overdue transfers one batch in its own transaction (`IPN_OVERDUE_SWEEP_BATCH`, `IPN_OVERDUE_SWEEP_PASSES`). One bank's backlog cannot starve the others, and one bank's failure does not stop the rest (the run exits non-zero and names it).
+- **Audit log.** `AuditLog` writes one JSON line per terminal event: `gateway.request` (operation, HTTP status) and `clearing.message` (status or error code, UETR). Lines carry identifiers, codes and latency only; any value that is not a short code is written as `redacted`, so free text cannot leak personal data.
+- **Health.** `GET /health` (when `IPN_HEALTH_PORT` is set) for clearing, both gateways and the authority: database reachable, the login still has none of the privileges it must not have, and (clearing) the journal head is readable. The body is UP/DOWN per check only. Binds loopback, or the literal address in `IPN_HEALTH_BIND`; plain HTTP, so keep it on the host or cluster network.
+- **Adversarial JUnit 5 tests** (run by `run-postgres.sh` against the disposable cluster):
+  - The runtime role cannot mint money (balances, journal, heads, funding, stripe resizing, role switch) or redirect or re-accept a payment.
+  - A clearing process killed right after reserving leaves exactly one hold; a retry does not hold again, and the decision posts once.
+  - A process and its database session killed in the middle of a decision leave nothing half-applied.
+  - A stolen gateway login has no table access and cannot reach another participant or any money function.
+

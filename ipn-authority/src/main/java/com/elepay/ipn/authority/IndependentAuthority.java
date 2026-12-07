@@ -43,7 +43,7 @@ public final class IndependentAuthority {
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
             try{
-                try(var s=c.createStatement()){s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");}
+                Settings.applyTransactionTimeouts(c);
                 var e=VerifiedInbox.read(c,actor,request);
                 if(!e.valid()){
                     try(var p=c.prepareStatement("SELECT authority_ignore(?,?)")){p.setString(1,actor);p.setObject(2,request);p.execute();}
@@ -137,6 +137,8 @@ public final class IndependentAuthority {
             java.nio.file.Path.of(System.getenv("IPN_AUTHORITY_ANCHOR_PQ")),java.nio.file.Path.of(System.getenv("IPN_AUTHORITY_ANCHOR_EC")));
         if(anchor==null)System.err.println("Authority: no IPN_AUTHORITY_ANCHOR_KEY_ID; branch identity verifications cannot be checked and branch payments will be refused");
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
+        com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady));
         while(!Thread.currentThread().isInterrupted()){
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){

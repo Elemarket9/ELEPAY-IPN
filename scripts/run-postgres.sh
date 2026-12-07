@@ -24,11 +24,18 @@ export IPN_DB_URL="$IPN_OWNER_URL" IPN_DB_USER=ipn_app IPN_ENV=development
 unset IPN_OWNER_PASSWORD IPN_DB_PASSWORD
 mkdir -p "$workspace/classes"
 mapfile -t SOURCES < <(find ipn-*/src -name '*.java' | sort)
-javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR" -d "$workspace/classes" "${SOURCES[@]}"
+# JUnit 5 console launcher (Jupiter API + engine), copied by "mvn package"; the adversarial tests compile against it.
+JUNIT_JAR=$(ls ipn-verification/target/junit/junit-platform-console-standalone-*.jar)
+javac --release 25 -Xlint:all -Werror -cp "$PGJDBC_JAR:$JUNIT_JAR" -d "$workspace/classes" "${SOURCES[@]}"
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.verification.ArchitectureChecks .
 java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.verification.ConfigurationChecks .
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.SecurityChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.PostgresChecks
+# Adversarial JUnit 5 tests: minting or redirecting money as the runtime role, a process killed between reserve
+# and decide, and a compromised gateway login reaching another participant.
+export IPN_TEST_CLASSPATH="$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources"
+java -jar "$JUNIT_JAR" execute --class-path "$IPN_TEST_CLASSPATH" --select-package com.elepay.ipn.verification \
+  --include-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.ParticipantAuthChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.IngressChecks
 java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.elepay.ipn.verification.IsoChecks

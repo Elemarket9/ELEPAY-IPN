@@ -35,6 +35,7 @@ public final class ProductionGatewayService {
         if(waiting>=workers)throw new IllegalStateException("IPN_GATEWAY_WAITERS must be below IPN_GATEWAY_WORKERS");
         var db=Database.pooled("IPN_GATEWAY_DB","gateway-"+actor,workers);
         GatewayIsolation.check(db,actor,workers+1);
+        NativeParticipantService.health(db,actor,workers+1);
         var wakeups=new DatabaseWakeups("gateway-"+actor,Database.dataSource("IPN_GATEWAY_DB"),c->{
             try(var p=c.prepareStatement("SELECT gateway_notify_channel(?)")){p.setString(1,actor);
                 try(var r=p.executeQuery()){r.next();return r.getString(1);}}

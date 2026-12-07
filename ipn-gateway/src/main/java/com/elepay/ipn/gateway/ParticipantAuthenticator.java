@@ -79,10 +79,7 @@ public final class ParticipantAuthenticator {
             c.setAutoCommit(false);
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             try {
-                try(var s=c.createStatement()) {
-                    s.execute("SET LOCAL lock_timeout='"+Settings.get(Settings.Key.DB_LOCK_TIMEOUT_MS)+"ms'");
-                    s.execute("SET LOCAL statement_timeout='"+Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS)+"ms'");
-                }
+                Settings.applyTransactionTimeouts(c);
                 if (!verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy) || !mandate(c,actor,message)) {
                     c.rollback();
                     return false;
