@@ -155,21 +155,45 @@ public final class IndependentAuthority {
         if(anchor==null&&com.elepay.ipn.kernel.RuntimeMode.isProduction())
             throw new IllegalStateException("IPN_AUTHORITY_ANCHOR_KEY_ID and pinned scheme authority public keys are required in production");
         if(anchor==null)System.err.println("Authority: no IPN_AUTHORITY_ANCHOR_KEY_ID; branch identity verifications cannot be checked and branch payments will be refused");
+        int threads=Settings.getInt(Settings.Key.AUTHORITY_VERIFY_THREADS);
+        if(threads+1>Settings.getInt(Settings.Key.POOL_AUTHORITY))
+            throw new IllegalStateException("IPN_AUTHORITY_VERIFY_THREADS must be below IPN_POOL_AUTHORITY (one connection fetches work)");
         try(var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY))){
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
+        // One verifier per thread: message parsing state is not shared between threads.
+        var verifiers=ThreadLocal.withInitial(()->{
+            try{return new IndependentAuthority(db,new IsoProfile(),false,anchor);}
+            catch(java.io.IOException|org.xml.sax.SAXException e){throw new IllegalStateException("ISO profile unavailable",e);}
+        });
         try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
             "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady),()->Database.poolMetrics(db))){
         if(health!=null)System.out.println("Authority health endpoint active on port "+health.port());
+        // V062: admitted financial messages notify the authority's private channel, so it starts at once; the
+        // poll interval is only a fallback for a lost notification. Notifications carry no data: work is still
+        // taken from authority_pending() with all its checks.
+        try(var wakeups=new com.elepay.ipn.kernel.DatabaseWakeups("authority",Database.dataSource("IPN_AUTHORITY_DB"),c->{
+                try(var p=c.prepareStatement("SELECT authority_notify_channel()");var r=p.executeQuery()){r.next();return r.getString(1);}});
+            var pool=java.util.concurrent.Executors.newFixedThreadPool(threads,Thread.ofPlatform().name("ipn-authority-verify-",0).factory())){
         while(!Thread.currentThread().isInterrupted()){
+            long seen=wakeups.generation();
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){
                 p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){while(r.next())pending.add(Map.entry(r.getString(1),r.getObject(2,UUID.class)));}
             }
-            boolean progressed=false, failed=false;
-            for(var next:pending)try{service.verify(next.getKey(),next.getValue());progressed=true;}
-                catch(SQLException e){failed=true;System.err.println("Authority deferred: "+e.getSQLState());}
-                catch(RuntimeException e){failed=true;System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
-            if(!progressed||failed)Thread.sleep(Settings.get(Settings.Key.AUTHORITY_POLL_MS));
+            var progressed=new java.util.concurrent.atomic.AtomicBoolean();var failed=new java.util.concurrent.atomic.AtomicBoolean();
+            var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for(var next:pending)jobs.add(pool.submit(()->{
+                long started=System.nanoTime();
+                try{verifiers.get().verify(next.getKey(),next.getValue());progressed.set(true);
+                    com.elepay.ipn.kernel.AuditLog.event("authority.verify",next.getKey(),next.getValue(),null,"VERIFIED",started,null);}
+                catch(SQLException e){failed.set(true);System.err.println("Authority deferred: "+e.getSQLState());}
+                catch(RuntimeException e){failed.set(true);System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
+            }));
+            for(var job:jobs)try{job.get();}catch(java.util.concurrent.ExecutionException e){failed.set(true);}
+            // A full batch may have more behind it: go again at once. Otherwise wait for a wake-up or the fallback poll.
+            if(progressed.get()&&!failed.get())continue;
+            wakeups.awaitAfter(seen,Settings.get(Settings.Key.AUTHORITY_POLL_MS));
+        }
         }
         }
         }

@@ -42,8 +42,21 @@ public final class IsoChecks {
     private final IsoProfile profile;
     private final IsoClearingProcessor processor;
     private DebitMandates.Extractor isoMandates;
-    /** Each participant's own gateway login (V034): only it can record the debit mandate its signed message instructs. */
-    private ParticipantAuthenticator gatewayFor(String actor)throws Exception{return mandates.gateway(actor,isoMandates);}
+    /** Each participant's own gateway login (V034): only it can record the debit mandate its signed message instructs.
+     *  One authenticator per bank over a small connection pool, as the real gateway runs. Building a new login
+     *  lookup and an unpooled TLS connection for every admission was measured inside the capacity drill's latency.
+     *  Safe here: this suite never retires a gateway login. */
+    private final java.util.concurrent.ConcurrentHashMap<String,ParticipantAuthenticator> gateways=new java.util.concurrent.ConcurrentHashMap<>();
+    private ParticipantAuthenticator gatewayFor(String actor)throws Exception{
+        var cached=gateways.get(actor);
+        if(cached!=null)return cached;
+        var config=new com.zaxxer.hikari.HikariConfig();
+        config.setDataSource(mandates.gatewayLogin(actor));config.setPoolName("iso-gateway-"+actor);
+        config.setMaximumPoolSize(4);config.setMinimumIdle(0);config.setRegisterMbeans(false);
+        var built=mandates.gateway(new com.zaxxer.hikari.HikariDataSource(config),isoMandates);
+        var raced=gateways.putIfAbsent(actor,built);
+        return raced!=null?raced:built;
+    }
     private final JdbcClearingStore ledger=new JdbcClearingStore(runtime);
     private record Keys(String actor,String cert,KeyPair pq,KeyPair ec){}
     private record Payment(UUID id,String msg,String end,String tx,Instant at){}
@@ -1213,7 +1226,21 @@ public final class IsoChecks {
     private static byte[] sign(String alg,KeyPair k,HybridVerifier.Message m)throws Exception{
         var s=Signature.getInstance(alg);s.initSign(k.getPrivate());s.update(HybridVerifier.signingInput(m));return s.sign();
     }
-    private long count(String sql,UUID id)throws Exception{try(var db=admin.getConnection();var s=db.prepareStatement(sql)){s.setObject(1,id);try(var r=s.executeQuery()){r.next();return r.getLong(1);}}}
+    /** One reused probe connection per harness thread: a fresh TLS + SCRAM connection per poll was measured
+     *  inside every payment's latency in the capacity drill. Reopened once if it breaks. */
+    private final ThreadLocal<java.sql.Connection> probe=new ThreadLocal<>();
+    private long count(String sql,UUID id)throws Exception{
+        for(int attempt=0;;attempt++){
+            var db=probe.get();
+            if(db==null||db.isClosed()){db=admin.getConnection();probe.set(db);}
+            try(var s=db.prepareStatement(sql)){s.setObject(1,id);try(var r=s.executeQuery()){r.next();return r.getLong(1);}}
+            catch(java.sql.SQLException failure){
+                try{db.close();}catch(java.sql.SQLException ignored){/* replaced below */}
+                probe.remove();
+                if(attempt>0)throw failure;
+            }
+        }
+    }
     private void execute(String sql)throws Exception{try(var db=admin.getConnection();var s=db.createStatement()){s.execute(sql);}}
     private static byte[] bytes(String s){return s.getBytes(StandardCharsets.UTF_8);}
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
