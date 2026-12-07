@@ -97,13 +97,18 @@ public final class LiveSystemCheck {
         System.out.println("=== payment to an account nobody confirmed");
         unconfirmed(dir,clientA);
         for(int i=1;i<=payments;i++){System.out.println("=== payment "+i);one(dir,clientA,clientB);}
+        System.out.println("=== unanswered payment and late acceptance");
+        one(dir,clientA,clientB,false,true);
         System.out.println("=== Ghana Card branch payment");
         unsignedBranch(dir,clientA);
         one(dir,clientA,clientB,true);
-        System.out.println("PASS: live system: "+payments+" payments admitted, independently authorized, reserved and settled across separate processes; a Ghana Card branch payment settled only with the identity provider's signed match");
+        System.out.println("PASS: live system: "+payments+" ordinary payments settled across separate processes; the unanswered payment settled after a late acceptance; a Ghana Card branch payment settled only with the identity provider's signed match");
     }
     static void one(Path dir,HttpClient clientA,HttpClient clientB)throws Exception{one(dir,clientA,clientB,false);}
     static void one(Path dir,HttpClient clientA,HttpClient clientB,boolean branch)throws Exception{
+        one(dir,clientA,clientB,branch,false);
+    }
+    static void one(Path dir,HttpClient clientA,HttpClient clientB,boolean branch,boolean waitForInquiry)throws Exception{
         var owner=Database.dataSource("IPN_OWNER");
         var c0=branch?credit("ACCT002",dir,true):credit("ACCT002");String msg=c0.msg(),end=c0.end(),tx=c0.tx();UUID uetr=c0.uetr();byte[] creditBody=c0.body();
         long t0=System.nanoTime();
@@ -116,6 +121,7 @@ public final class LiveSystemCheck {
         System.out.println("2. independent authority verified it; clearing A reserved the funds: status "+status+"  ("+ms(t0)+" ms)");
         var delivered=send(dir,clientB,portB,"/v1/delivery",B,"b","ipn.delivery",uetr.toString().getBytes(StandardCharsets.US_ASCII));
         System.out.println("3. BANK B <- gateway B  /v1/delivery: HTTP "+delivered.reply().statusCode()+", original signed envelope included: "+delivered.reply().body().contains("envelopeBase64"));
+        if(waitForInquiry) awaitInquiry(owner,uetr);
         Instant n2=Instant.now();String smsg="E2ES"+UUID.randomUUID().toString().replace("-","").substring(0,20);
         String st=doc(IsoProfile.STATUS,"FIToFIPmtStsRpt","<GrpHdr><MsgId>"+smsg+"</MsgId><CreDtTm>"+n2+"</CreDtTm>"+agent("InstgAgt",B)+agent("InstdAgt",IsoProfile.SWITCH)+"</GrpHdr><TxInfAndSts><OrgnlGrpInf><OrgnlMsgId>"+msg+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.CREDIT+"</OrgnlMsgNmId></OrgnlGrpInf><OrgnlEndToEndId>"+end+"</OrgnlEndToEndId><OrgnlTxId>"+tx+"</OrgnlTxId><OrgnlUETR>"+uetr+"</OrgnlUETR><TxSts>ACSP</TxSts></TxInfAndSts>");
         byte[] statusBody=IsoEnvelope.pack(IsoEnvelope.header(B,IsoProfile.SWITCH,IsoProfile.STATUS,smsg,n2),st.getBytes(StandardCharsets.UTF_8));
@@ -143,6 +149,37 @@ public final class LiveSystemCheck {
             r.next();System.out.println("   transfer "+r.getString(1)+"; journal entry "+r.getBoolean(2)+"; gateway mandate "+r.getBoolean(3)+"; authority evidence "+r.getString(4));
         }
     }
+    /** Exercise the actual clearing process without calling the operator sweep or modifying the deadline. */
+    static void awaitInquiry(javax.sql.DataSource owner,UUID uetr)throws Exception{
+        long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
+        try(var c=owner.getConnection();var p=c.prepareStatement("""
+            SELECT t.state,t.amount,s.reserved,clock_timestamp()>=t.deadline,
+              (SELECT count(*) FROM participant_event e WHERE e.transfer=t.id AND e.kind='INQUIRY_REQUIRED'),
+              (SELECT count(*) FROM journal j WHERE j.transfer=t.id)
+            FROM transfers t JOIN position_stripes s ON s.participant=t.sender AND s.stripe=t.stripe
+            WHERE t.id=?
+            """)){
+            p.setObject(1,uetr);
+            while(System.nanoTime()<until){
+                try(var r=p.executeQuery()){
+                    if(!r.next())throw new IllegalStateException("reserved transfer disappeared");
+                    String state=r.getString(1);
+                    if(r.getBigDecimal(3).compareTo(r.getBigDecimal(2))<0||r.getLong(6)!=0)
+                        throw new IllegalStateException("unanswered transfer released its hold or posted a journal entry");
+                    if("PENDING_INQUIRY".equals(state)){
+                        if(!r.getBoolean(4)||r.getLong(5)!=2)
+                            throw new IllegalStateException("pending inquiry was early or not atomic with both events");
+                        System.out.println("PASS: unanswered payment automatically entered inquiry with its hold and both events intact");
+                        return;
+                    }
+                    if(!"AWAITING".equals(state))throw new IllegalStateException("unexpected state: "+state);
+                }
+                Thread.sleep(POLL_MS);
+            }
+        }
+        throw new IllegalStateException("unanswered payment never entered pending inquiry");
+    }
+
     static String branchSecurity(Path dir,boolean signed,UUID uetr,String account,Instant created){
         try{
             UUID ref=UUID.randomUUID();Instant verified=created.minusSeconds(1);

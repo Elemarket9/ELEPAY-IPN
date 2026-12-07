@@ -33,6 +33,7 @@ public final class PostgresChecks {
         run("terminal outcome conflicts and one journal entry",this::finality);
         run("expired deadlines keep funding reserved",this::deadline);
         run("definitive late acceptance posts held funds",this::lateAccept);
+        run("scoped deadline sweep and concurrent late acceptance",this::scopedDeadline);
         run("concurrent duplicate reserves once",this::duplicate);
         run("concurrent prefund cannot overdraw",this::prefund);
         run("concurrent accept/reject commits only one outcome",this::decisions);
@@ -90,6 +91,30 @@ public final class PostgresChecks {
         overdue(id);
         store.markOverdue(100);
         verify(mandates.decide(store,"BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"late acceptance settled");
+    }
+
+    private void scopedDeadline() throws Exception {
+        UUID late=reserve("BANK-A","BANK-B","3.0010");
+        UUID foreign=reserve("BANK-C","BANK-B","4.0010");
+        overdue(late);
+        overdue(foreign);
+        var start=new java.util.concurrent.CountDownLatch(1);
+        try(var pool=Executors.newFixedThreadPool(3)){
+            var first=pool.submit(()->{start.await();return store.markOverdue("BANK-A",10);});
+            var second=pool.submit(()->{start.await();return store.markOverdue("BANK-A",10);});
+            var decision=pool.submit(()->{start.await();return mandates.decide(store,"BANK-B",late,ACCEPT);});
+            start.countDown();
+            int expired=first.get()+second.get();
+            verify(expired<=1,"only one expiry may commit");
+            verify(decision.get().state()==SETTLED_FINAL,"late acceptance is authoritative");
+            verify(queryCount("SELECT count(*) FROM journal WHERE transfer=?",late)==1,"late acceptance posts once");
+            verify(queryCount("SELECT count(*) FROM participant_event WHERE transfer=? AND kind='INQUIRY_REQUIRED'",late)==2L*expired,
+                "expiry emits both events atomically, at most once each");
+        }
+        verify(store.inquiry("BANK-C",foreign).state()==AWAITING,"worker leaves other senders untouched");
+        verify(reserved("BANK-C").equals(new BigDecimal("4.0010")),"other sender's hold is intact");
+        verify(store.markOverdue("BANK-C",10)==1,"other sender's worker can expire its transfer");
+        verify(mandates.decide(store,"BANK-B",foreign,REJECT).state()==REJECTED,"definitive rejection releases its hold");
     }
 
     private void duplicate() throws Exception {
