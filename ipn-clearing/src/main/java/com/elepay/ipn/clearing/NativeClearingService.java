@@ -41,14 +41,14 @@ public final class NativeClearingService {
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         java.util.function.BooleanSupplier pass=()->{
-            boolean progressed=false;
+            boolean progressed=false,failed=false;
             try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_COP_BATCH)&&cop.runOnce(actor);i++){progressed=true;}}
-            catch(Exception failure){System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            catch(Exception failure){failed=true;System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
             try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_REVIEW_BATCH)&&reviews.runOnce(actor);i++){progressed=true;}}
-            catch(Exception failure){System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            catch(Exception failure){failed=true;System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
             try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){progressed=true;}}
-            catch(Exception failure){System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
-            return progressed;
+            catch(Exception failure){failed=true;System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            return progressed&&!failed;
         };
         // Name enquiry traffic for this participant wakes the worker at once (V042); otherwise it passes every CLEARING_POLL_MS.
         try(health;var deadlines=Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("ipn-deadline-"+actor).factory());
