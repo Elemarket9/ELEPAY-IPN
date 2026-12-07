@@ -9,9 +9,16 @@ public final class RuntimeIsolation {
 
     public static void check(DataSource db) throws SQLException {
         try (var c=db.getConnection(); var statement=c.createStatement();
-             var r=statement.executeQuery("""
+             var r=checked(statement).executeQuery("""
                 SELECT current_database() ~ '^elepay_ipn_[a-z0-9_]+$'
-                  AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolbypassrls
+                  AND session_user=current_user
+                  AND pg_has_role(session_user,'ipn_app','MEMBER')
+                  AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolbypassrls AND NOT rolreplication
+                  AND NOT has_schema_privilege(session_user,'public','CREATE')
+                  AND NOT EXISTS(SELECT 1 FROM pg_roles other_role
+                    WHERE other_role.rolname IN ('ipn_finality','ipn_emergency','ipn_maker','ipn_checker',
+                      'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader')
+                      AND pg_has_role(session_user,other_role.oid,'MEMBER'))
                   AND NOT EXISTS(
                     SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
                     WHERE n.nspname='public' AND t.relname IN
@@ -35,5 +42,8 @@ public final class RuntimeIsolation {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");
         }
     }
-
+    private static java.sql.Statement checked(java.sql.Statement statement)throws SQLException{
+        statement.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());
+        return statement;
+    }
 }

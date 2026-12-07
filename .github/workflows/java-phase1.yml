@@ -67,6 +67,11 @@ jobs:
           done
           "${pg[@]}" -f - < scripts/bootstrap-development.sql
           java -cp "$IPN_CP" com.elepay.ipn.verification.PostgresChecks
+          export IPN_TEST_CLASSPATH="$IPN_CP"
+          junit=$(ls ipn-verification/target/junit/junit-platform-console-standalone-*.jar)
+          java -jar "$junit" execute --class-path "$IPN_TEST_CLASSPATH" --select-package com.elepay.ipn.verification \
+            --include-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree
+          bash scripts/check-production-startup.sh
           java -cp "$IPN_CP" com.elepay.ipn.verification.ParticipantAuthChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.IngressChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.IsoChecks

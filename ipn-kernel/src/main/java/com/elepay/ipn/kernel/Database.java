@@ -33,14 +33,52 @@ public final class Database {
 
     public static PGSimpleDataSource dataSource(String prefix) {
         var db = new PGSimpleDataSource();
-        db.setURL(required(prefix+"_URL"));
+        String url=required(prefix+"_URL");
+        if(RuntimeMode.isProduction())requireProductionUrl(prefix,url);
+        db.setURL(url);
         db.setUser(required(prefix+"_USER"));
         var password = System.getenv(prefix+"_PASSWORD");
-        if (password != null) db.setPassword(password);
+        var file = System.getenv(prefix+"_PASSWORD_FILE");
+        if(password!=null&&(file!=null||RuntimeMode.isProduction()))
+            throw new IllegalStateException(prefix+"_PASSWORD is not allowed with a password file or in production");
+        if(file!=null){
+            char[] secret;
+            try{secret=SecretFiles.readChars(java.nio.file.Path.of(file));}
+            catch(java.io.IOException|RuntimeException failure){throw new IllegalStateException(prefix+"_PASSWORD_FILE could not be read securely");}
+            try{db.setPassword(new String(secret));}
+            finally{java.util.Arrays.fill(secret,'\0');}
+        }else if(password!=null)db.setPassword(password);
         requireTlsOffLoopback(prefix, db);
         db.setConnectTimeout(Settings.getInt(Settings.Key.DB_CONNECT_TIMEOUT_SECONDS));
         db.setSocketTimeout(Settings.getInt(Settings.Key.DB_SOCKET_TIMEOUT_SECONDS));
         return db;
+    }
+
+    /**
+     * Production JDBC configuration is an allowlist, not a denylist of currently known TLS bypasses.
+     * In particular, custom SSL factories, hostname verifiers, credential properties, service files,
+     * duplicate options and session options are not accepted from a URL.
+     */
+    public static void requireProductionUrl(String prefix,String url){
+        String message=prefix+" requires an explicit PostgreSQL URL, unique approved properties and sslmode=verify-full";
+        if(url==null||!url.startsWith("jdbc:postgresql://"))throw new IllegalStateException(message);
+        int q=url.indexOf('?'),slash=url.indexOf('/',"jdbc:postgresql://".length());
+        if(q<0||slash<0||slash>=q||slash=="jdbc:postgresql://".length()||
+            url.substring("jdbc:postgresql://".length(),slash).contains("@"))throw new IllegalStateException(message);
+        var allowed=java.util.Set.of("sslmode","sslrootcert","sslcert","sslkey","targetServerType","ApplicationName");
+        var properties=new java.util.HashMap<String,String>();
+        for(String option:url.substring(q+1).split("&",-1)){
+            int equal=option.indexOf('=');
+            if(equal<1)throw new IllegalStateException(message);
+            String key,value;
+            try{
+                key=java.net.URLDecoder.decode(option.substring(0,equal),java.nio.charset.StandardCharsets.UTF_8);
+                value=java.net.URLDecoder.decode(option.substring(equal+1),java.nio.charset.StandardCharsets.UTF_8);
+            }catch(IllegalArgumentException invalid){throw new IllegalStateException(message);}
+            if(!allowed.contains(key)||value.isBlank()||properties.putIfAbsent(key,value)!=null)
+                throw new IllegalStateException(message);
+        }
+        if(!"verify-full".equals(properties.get("sslmode")))throw new IllegalStateException(message);
     }
 
     /** Database traffic that leaves the host must be encrypted and the server authenticated: any non-loopback
@@ -50,7 +88,7 @@ public final class Database {
             String h = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
             boolean loopback = h.equals("localhost") || h.equals("::1") || h.matches("127(\\.\\d{1,3}){3}");
             if ((!loopback || RuntimeMode.isProduction()) && !"verify-full".equals(db.getSslMode()))
-                throw new IllegalStateException(prefix + "_URL points at " + host + ": add sslmode=verify-full (and sslrootcert) for database traffic off this host");
+                throw new IllegalStateException(prefix + "_URL requires sslmode=verify-full (and trusted CA) for this connection");
         }
     }
 

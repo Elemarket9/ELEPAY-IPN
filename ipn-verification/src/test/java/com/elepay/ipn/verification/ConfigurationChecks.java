@@ -119,7 +119,19 @@ public final class ConfigurationChecks {
             try{com.elepay.ipn.kernel.Database.requireTlsOffLoopback("TEST",url(bad));throw new AssertionError("accepted "+bad);}
             catch(IllegalStateException expected){/* refused */}
         }
-        System.out.println("PASS: database connections off this host require sslmode=verify-full");
+        String safe="jdbc:postgresql://db.internal/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem";
+        com.elepay.ipn.kernel.Database.requireProductionUrl("TEST",safe);
+        for(String bad:new String[]{
+            safe+"&sslfactory=org.postgresql.ssl.NonValidatingFactory",
+            safe+"&sslhostnameverifier=custom.Verifier",
+            safe+"&sslmode=disable",safe+"&%73slmode=disable",
+            safe+"&user=other",safe+"&password=secret",safe+"&options=-c%20role%3Dother",
+            safe+"&service=other",safe+"&", "jdbc:postgresql://user:password@db.internal/ipn?sslmode=verify-full"}){
+            try{com.elepay.ipn.kernel.Database.requireProductionUrl("TEST",bad);throw new AssertionError("unsafe JDBC properties accepted");}
+            catch(IllegalStateException expected){check(!expected.getMessage().contains("password@"),"no URL in error");}
+        }
+        check(!RuntimeMode.productionProblems(Map.of("IPN_DB_PASSWORD","secret")).isEmpty(),"raw DB password rejected");
+        System.out.println("PASS: database connections require verified TLS and production JDBC property allowlist");
     }
     private static org.postgresql.ds.PGSimpleDataSource url(String u){var d=new org.postgresql.ds.PGSimpleDataSource();d.setURL(u);return d;}
     /** Every algorithm named in a getInstance call must be one IPN chose on purpose; known-weak names are banned outright. */

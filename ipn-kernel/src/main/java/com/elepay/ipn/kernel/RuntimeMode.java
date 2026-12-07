@@ -64,8 +64,12 @@ public enum RuntimeMode {
             if (key.endsWith("_BACKEND") && "development-file".equals(value)
                     && !List.of("IPN_RESPONSE_BACKEND","IPN_FINALITY_BACKEND").contains(key))
                 problems.add(key + " is a development-file backend");
-            if (key.endsWith("_URL") && value.startsWith("jdbc:postgresql:") && !value.matches(".*[?&]sslmode=verify-full(&.*)?$"))
-                problems.add(key + " must use sslmode=verify-full in production, including on loopback");
+            if (key.endsWith("_PASSWORD"))
+                problems.add(key + " must be supplied through a private password file in production");
+            if (key.endsWith("_URL") && (value.startsWith("jdbc:postgresql:") || key.endsWith("_DB_URL") || key.equals("IPN_OWNER_URL"))) {
+                try { Database.requireProductionUrl(key,value); }
+                catch (IllegalStateException unsafe) { problems.add(unsafe.getMessage()); }
+            }
         }
         for (String name : List.of("IPN_RESPONSE_BACKEND", "IPN_FINALITY_BACKEND")) {
             String backend = env.get(name);
