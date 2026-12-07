@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {sameOriginPath,parseSession,parseSection,cursor,display,filterRows,statesFor} from "./portal-model.mjs";
+import {sameOriginPath,parseSession,parseSection,cursor,display,filterRows,statesFor,reference,parseInquiry} from "./portal-model.mjs";
 const base="https://portal.example.test/workspace/";
 function fixture(){return {schema:"ipn-portal-session-v1",identity:{displayName:"Test only",scope:"TEST-A"},environment:"test",views:["participant"],endpoints:{participant:{liquidity:"/read/liquidity",events:"/read/events"}}};}
 test("endpoints must remain same-origin and canonical",()=>{
@@ -40,4 +40,23 @@ test("filter uses visible fields and states only, without mutating records",()=>
  assert.deepEqual(filterRows("risk",rows,"abc","PENDING"),[rows[0]]);
  assert.deepEqual(filterRows("risk",rows,"hidden",""),[]);
  assert.equal(rows.length,2);
+});
+
+test("inquiry routes are participant scoped and same-origin",()=>{
+ const f=fixture();f.inquiries={request:"/authorized/receipt"};assert.equal(parseSession(f,base).inquiries.request,"/authorized/receipt");
+ f.inquiries={request:"//external.test/receipt"};assert.throws(()=>parseSession(f,base));
+ f.inquiries={money:"/authorized/receipt"};assert.throws(()=>parseSession(f,base));
+ f.views=[];f.endpoints={};f.inquiries={request:"/authorized/receipt"};assert.throws(()=>parseSession(f,base));
+});
+test("inquiries reject cross-scope, cross-operation and wrong reference",()=>{
+ const id="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"request",reference:id,asOf:"2026-01-01T00:00:00Z",outcome:"found",data:{processing:"QUEUED",privateField:"not rendered"}};
+ assert.equal(reference(id),id);assert.throws(()=>reference(id.toUpperCase()));
+ assert.equal(parseInquiry("request",p,"TEST-A",id).fields[0][1],"QUEUED");
+ assert.throws(()=>parseInquiry("request",p,"TEST-B",id));
+ assert.throws(()=>parseInquiry("finality",p,"TEST-A",id));
+ assert.throws(()=>parseInquiry("request",p,"TEST-A","12345678-1234-1234-1234-123456789abd"));
+ assert.deepEqual(parseInquiry("request",{...p,outcome:"absent"},"TEST-A",id).fields,[]);
+ assert.throws(()=>parseInquiry("request",{...p,outcome:"rejected"},"TEST-A",id));
+ assert.equal(parseInquiry("request",p,"TEST-A",id).fields.some(([,value])=>value==="not rendered"),false);
 });

@@ -30,6 +30,12 @@ export const WORKFLOWS=Object.freeze({
  oversight:{reporting:"Open authorized reporting"},
  developer:{certification:"Open integration certification",credentials:"Open credential management"}
 });
+// Read-only inquiries: route selection is session-provided; these are presentation contracts.
+export const INQUIRIES=Object.freeze({
+ request:{title:"Request receipt lookup",parameter:"requestId",description:"Look up the original transport request. A receipt is not settlement finality.",fields:[["processing","Processing"],["transferId","Transfer reference"],["status","Receipt state"],["error","Error code"]]},
+ finality:{title:"Settlement evidence lookup",parameter:"transferId",description:"Check evidence availability. Missing evidence does not mean a transfer was rejected.",fields:[["evidenceState","Evidence availability"],["keyId","Core evidence key"],["verificationState","Institution-reported verification state"]]},
+ review:{title:"Fraud review receipt lookup",parameter:"requestId",description:"Check the sending bank's recorded review request. Acceptance does not mean settlement.",fields:[["processing","Processing"]]}
+});
 export function object(value){return value!==null&&typeof value==="object"&&!Array.isArray(value);}
 const has=(obj,key)=>Object.hasOwn(obj,key);
 const validText=(v)=>typeof v==="string"&&v.length>0&&v.length<=256;
@@ -67,7 +73,15 @@ export function parseSession(value,base){
      }
    }
  }
- return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows};
+ const inquiries=Object.create(null);
+ if(has(value,"inquiries")){
+   if(!object(value.inquiries)||!value.views.includes("participant"))throw new Error("Unexpected inquiry access");
+   for(const [key,path] of Object.entries(value.inquiries)){
+     if(!has(INQUIRIES,key))throw new Error("Unknown inquiry");
+     inquiries[key]=sameOriginPath(path,base).pathname;
+   }
+ }
+ return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries};
 }
 export function cursor(value){
  if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=String(value);
@@ -114,4 +128,19 @@ export function statesFor(key,items){
  if(!has(SECTIONS,key)||!Array.isArray(items))throw new Error("Invalid rows");
  const field=SECTIONS[key].fields.find(([name])=>["status","reviewState","kind","type"].includes(name))?.[0];
  return field?[...new Set(items.map(x=>x[field]).filter(x=>typeof x==="string"&&x.length>0&&x.length<=256))].sort():[];
+}
+
+export function reference(value){
+ if(typeof value!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value))throw new Error("Canonical UUID required");
+ return value;
+}
+export function parseInquiry(kind,payload,scope,id){
+ if(!has(INQUIRIES,kind)||!object(payload)||payload.schema!=="ipn-portal-inquiry-v1"||payload.scope!==scope||
+ payload.kind!==kind||payload.reference!==reference(id)||!validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||
+ !object(payload.data))throw new Error("Invalid inquiry correlation");
+ // The interface reports an absent receipt or proof explicitly. Absence never maps to rejected.
+ if(!["found","absent"].includes(payload.outcome))throw new Error("Invalid inquiry outcome");
+ const fields=INQUIRIES[kind].fields;
+ return {asOf:payload.asOf,outcome:payload.outcome,fields:payload.outcome==="found"?
+ fields.map(([key,label])=>[label,display(payload.data[key])]):[]};
 }

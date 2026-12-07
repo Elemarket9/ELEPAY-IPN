@@ -16,3 +16,13 @@ Run node --test portals/portal-model.test.mjs from repository root. Test-only fi
 
 ## Operations workspace
 Search and state filters apply only to the currently authorized page, never imply a complete database search. Previous/next requests use the returned cursor and refetch instead of retaining financial pages in storage. Requests have a bounded 15-second UI timeout and errors clear displayed results. Optional session field workflows maps granted view IDs to known workflow IDs and same-origin entry paths (see WORKFLOWS in portal-model.mjs). These are navigation links only, supplied by the authorized host; the host must authenticate and authorize every destination, perform step-up approval where applicable, and never execute a state change via GET. No endpoint, approval button, signer, or workflow status is fabricated. Missing workflow routes are not shown. No workflows are provisioned by this commit.
+
+## Read-only transaction inquiries
+The optional session field inquiries maps request, finality and review to same-origin paths. Only a session granted the participant view can supply these. The UI sends a read-only POST with JSON {kind,reference} and header X-IPN-Portal-Intent: read-only-inquiry. The existing institution-side interface must validate origin, session, authorization, exact UUID and intent; these routes must not mutate financial state. The explicit POST prevents references appearing in URLs. These are browser contracts, not existing IPN URLs.
+
+Mapping to the existing native signed API:
+- request -> /v1/requests/status (ipn.status; original request UUID).
+- finality -> /v1/finality (ipn.finality; original transfer UUID). The institution must verify evidence against independently trusted core keys and expected transfer/digest before reporting verification; raw proof bytes are not rendered.
+- review -> /v1/risk/customer-review/status (ipn.customer.review.status; original review request UUID).
+
+Return JSON {schema:"ipn-portal-inquiry-v1",scope,kind,reference,asOf,outcome,data}; outcome is found or absent. Scope and reference must match the original authenticated request. Map a native 404 to absent only after authenticated signature verification; never map it to rejection. A missing route or unverified native response is unavailable, not an invented status. No financial authorization is added. Refresh re-fetches the session and returning to a hidden tab clears old data and reconnects. Browser-level and real institutional integration remain outstanding.
