@@ -61,7 +61,7 @@ final class Reconciliation {
                              GROUP BY sender),
                    streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient),
                    admissions AS (SELECT sender AS participant,admission_day AS business_day,stripe,sum(amount) AS admitted FROM transfers GROUP BY sender,admission_day,stripe)
-                SELECT NOT financial_debit_evidence_consistent() OR EXISTS (
+                SELECT NOT financial_debit_evidence_consistent() OR NOT customer_observation_evidence_consistent() OR EXISTS (
                    SELECT 1 FROM positions p LEFT JOIN booked b USING(participant)
                    LEFT JOIN holds h ON h.sender=p.participant
                    WHERE p.available+p.reserved<>p.opening+coalesce(b.delta,0) OR p.reserved<>coalesce(h.amount,0)

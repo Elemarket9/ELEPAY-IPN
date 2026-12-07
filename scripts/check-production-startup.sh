@@ -58,6 +58,13 @@ for role in clearing-production authority-production finality-production gateway
   fi
   grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "$out" >&2; exit 1; }
 done
+# Production branch verification must have an explicit trusted scheme anchor before database access.
+if out=$(env -u IPN_AUTHORITY_ANCHOR_KEY_ID -u IPN_AUTHORITY_ANCHOR_PQ -u IPN_AUTHORITY_ANCHOR_EC \
+    IPN_ENV=production IPN_DB_URL="$IPN_DB_URL?sslmode=verify-full" IPN_OWNER_URL="$IPN_OWNER_URL?sslmode=verify-full" \
+    java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn authority-production 2>&1); then
+  echo 'production authority accepted missing identity trust anchor' >&2; exit 1
+fi
+grep -q 'IPN_AUTHORITY_ANCHOR_KEY_ID' <<<"$out" || { echo "$out" >&2; exit 1; }
 IPN_ENV=production java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionSigningChecks
 echo "PASS: production money roles refuse development components; clearing validates participant before database access"
 

@@ -216,6 +216,38 @@ public final class IsoChecks {
             error(processor.process(A,admit(a,"pacs.008",forged.at(),branch(forged,forgedRef,forged.at(),rogue.sign(forged,forgedRef,forged.at(),"GHA-0001")))),
                 "branch_identity_verification_required");
             for(var none:java.util.List.of(stale,moved,forged))check(count("SELECT count(*) FROM transfers WHERE id=?",none.id())==0,"stale, moved and forged verifications reserve nothing");
+            // A later invalid debit with the same UETR must neither shadow nor lend identity evidence.
+            var exact=payment();UUID exactRef=UUID.randomUUID();
+            UUID exactReq=admit(a,"pacs.008",exact.at(),branch(exact,exactRef,exact.at(),ivsp.sign(exact,exactRef,exact.at(),"GHA-0001")));
+            admit(a,"pacs.008",exact.at(),branch(exact,exactRef,exact.at(),rogue.sign(exact,exactRef,exact.at(),"GHA-0001")));
+            expect(processor.process(A,exactReq),"PDNG");
+            check(count("SELECT count(*) FROM customer_payment_observations WHERE source_request=? AND identity_subject IS NOT NULL",exactReq)==1,"exact signed debit supplies identity");
+            expect(processor.process(B,admit(b,"pacs.002",exact.at(),status(exact,B,"RJCT","AC01"))),"RJCT");
+            var invalidExact=payment();UUID invalidRef=UUID.randomUUID();
+            UUID invalidReq=admit(a,"pacs.008",invalidExact.at(),branch(invalidExact,invalidRef,invalidExact.at(),null));
+            admit(a,"pacs.008",invalidExact.at(),branch(invalidExact,invalidRef,invalidExact.at(),ivsp.sign(invalidExact,invalidRef,invalidExact.at(),"GHA-0001")));
+            error(processor.process(A,invalidReq),"branch_identity_verification_required");
+            check(count("SELECT count(*) FROM transfers WHERE id=?",invalidExact.id())==0,"another debit cannot lend identity evidence");
+
+            String payer="HOLDER-RACE";
+            var race1=payment();var race2=payment();UUID ref1=UUID.randomUUID(),ref2=UUID.randomUUID();
+            UUID req1=admit(a,"pacs.008",race1.at(),branch(race1,ref1,race1.at(),ivsp.sign(race1,ref1,race1.at(),"GHA-0001",payer)).replace("TEST1",payer));
+            UUID req2=admit(a,"pacs.008",race2.at(),branch(race2,ref2,race2.at(),ivsp.sign(race2,ref2,race2.at(),"GHA-9999",payer)).replace("TEST1",payer));
+            try(var workers=java.util.concurrent.Executors.newFixedThreadPool(2)){
+                var start=new java.util.concurrent.CountDownLatch(1);
+                var r1=workers.submit(()->{start.await();return processor.process(A,req1);});
+                var r2=workers.submit(()->{start.await();return processor.process(A,req2);});start.countDown();
+                expect(r1.get(30,java.util.concurrent.TimeUnit.SECONDS),"PDNG");
+                expect(r2.get(30,java.util.concurrent.TimeUnit.SECONDS),"PDNG");
+            }
+            long alerts1=count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND reason='BRANCH_IDENTITY_HOLDER_CHANGE'",race1.id());
+            long alerts2=count("SELECT count(*) FROM customer_review_alerts WHERE transfer=? AND reason='BRANCH_IDENTITY_HOLDER_CHANGE'",race2.id());
+            check(alerts1+alerts2==1,"concurrent conflicting first-holder claim triggers mandatory sender review");
+            var held=alerts1==1?race1:race2;
+            UUID heldAccept=admit(b,"pacs.002",held.at(),status(held,B,"ACSP",null));
+            try{processor.process(B,heldAccept);throw new AssertionError("conflicting holder settled without sender review");}
+            catch(SQLException denied){check("P3102".equals(denied.getSQLState()),denied.toString());}
+            for(var r:java.util.List.of(race1,race2))expect(processor.process(B,admit(b,"pacs.002",r.at(),status(r,B,"RJCT","AC01"))),"RJCT");
             var branch=payment();UUID proof=UUID.randomUUID();
             expect(processor.process(A,admit(a,"pacs.008",branch.at(),branch(branch,proof,branch.at(),ivsp.sign(branch,proof,branch.at(),"GHA-0001")))),"PDNG");
             check(count("SELECT count(*) FROM customer_payment_observations WHERE transfer=? AND channel='BRANCH' AND identity_provider='IVSP-TESTPROV' AND identity_subject IS NOT NULL",branch.id())==1,"provider-verified holder bound");
@@ -805,8 +837,9 @@ public final class IsoChecks {
                 Instant.now().plusSeconds(86400),"scheme-2026",authority[0].getPrivate(),authority[1].getPrivate()).encode();
             new java.security.SecureRandom().nextBytes(secret);
         }
-        String sign(Payment p,UUID ref,Instant at,String card)throws Exception{
-            String challenge=com.elepay.ipn.proof.IdentityVerification.challenge(A,p.id(),new java.math.BigDecimal("1.00"),B,"LOCAL:TEST1","LOCAL:"+payee(p));
+        String sign(Payment p,UUID ref,Instant at,String card)throws Exception{return sign(p,ref,at,card,"TEST1");}
+        String sign(Payment p,UUID ref,Instant at,String card,String payer)throws Exception{
+            String challenge=com.elepay.ipn.proof.IdentityVerification.challenge(A,p.id(),new java.math.BigDecimal("1.00"),B,"LOCAL:"+payer,"LOCAL:"+payee(p));
             return com.elepay.ipn.proof.IdentityVerification.issue(ref,id,A,"GHANA_CARD",at,challenge,
                 com.elepay.ipn.proof.IdentityProviderTool.subject(secret,A,card),"ivsp-1",pq.getPublic(),ec.getPublic(),attestation,pq.getPrivate(),ec.getPrivate()).encode();
         }

@@ -140,12 +140,14 @@ public final class IndependentAuthority {
     private static void run(String[] args)throws Exception{
         Settings.requireOperationalMode();
         if(args.length!=0)throw new IllegalArgumentException("takes no arguments");
-        var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));
-        // Optional: without the scheme authority's public keys, branch (Ghana Card) payments cannot be verified and are refused.
+        // Production is not ready unless the independent authority can verify branch identity evidence.
         String anchorId=System.getenv("IPN_AUTHORITY_ANCHOR_KEY_ID");
         var anchor=anchorId==null||anchorId.isBlank()?null:com.elepay.ipn.proof.TrustAnchor.load(anchorId,
             java.nio.file.Path.of(System.getenv("IPN_AUTHORITY_ANCHOR_PQ")),java.nio.file.Path.of(System.getenv("IPN_AUTHORITY_ANCHOR_EC")));
+        if(anchor==null&&com.elepay.ipn.kernel.RuntimeMode.isProduction())
+            throw new IllegalStateException("IPN_AUTHORITY_ANCHOR_KEY_ID and pinned scheme authority public keys are required in production");
         if(anchor==null)System.err.println("Authority: no IPN_AUTHORITY_ANCHOR_KEY_ID; branch identity verifications cannot be checked and branch payments will be refused");
+        var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
         com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
             "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady));
