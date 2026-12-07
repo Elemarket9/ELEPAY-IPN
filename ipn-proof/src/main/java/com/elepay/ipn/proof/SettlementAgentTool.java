@@ -39,8 +39,17 @@ public final class SettlementAgentTool {
                 ResponseSigningBackend.developmentFile(dir.resolve("agent-pq.pk8"),"ML-DSA-65"),
                 ResponseSigningBackend.developmentFile(dir.resolve("agent-ec.pk8"),"EC"));
             System.out.println(instruction.encode());
+        }else if(args.length==7&&args[0].equals("statement")){
+            // V069: the settlement account's balance at the RTGS at one moment (ISO 8601 instant), for the witness.
+            Path dir=Path.of(args[1]);
+            var statement=SettlementStatement.issue(UUID.randomUUID(),args[4],new BigDecimal(args[5]),java.time.Instant.parse(args[6]),args[2],
+                SchemeAuthorityTool.publicKey(dir.resolve("agent-pq.spki"),"ML-DSA-65"),SchemeAuthorityTool.publicKey(dir.resolve("agent-ec.spki"),"EC"),
+                Files.readString(Path.of(args[3])).strip(),
+                ResponseSigningBackend.developmentFile(dir.resolve("agent-pq.pk8"),"ML-DSA-65"),
+                ResponseSigningBackend.developmentFile(dir.resolve("agent-ec.pk8"),"EC"));
+            System.out.println(statement.encode());
         }else{
-            System.err.println("Usage: keygen DIR | fund DIR KEY_ID ATTESTATION_FILE PARTICIPANT FUND|DEFUND AMOUNT");
+            System.err.println("Usage: keygen DIR | fund DIR KEY_ID ATTESTATION_FILE PARTICIPANT FUND|DEFUND AMOUNT | statement DIR KEY_ID ATTESTATION_FILE ACCOUNT BALANCE AS_OF");
             System.exit(2);
         }
     }

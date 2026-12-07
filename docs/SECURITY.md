@@ -230,3 +230,8 @@ Throughput work that must not weaken any money invariant.
 - **No money path.** Fees are an append-only billing record written by a trigger when a payment settles; positions, the journal and the funds authority are untouched, so the witness and reconciliation still explain every balance. Collection happens outside the switch.
 - **Governed tariff.** The fixed fee, rate and cap are `ipn_settings` rows with bounds and change history; all default to 0. The tariff in force is stored with each accrual.
 - **Access.** Only named operator roles read statements and statistics; the runtime and gateways cannot read or write accruals. Statistics carry no participant names or customer data.
+
+## V069 settlement account reconciliation and indirect participants
+- **Trust path.** The witness verifies each settlement-account statement against the pinned scheme authority (the settlement agent's attested keys), exactly as for funding, and compares it with its own sum of verified signed funding, never with IPN's totals. A shortfall raises `SETTLEMENT_ACCOUNT_MISMATCH`; an unverifiable statement raises `INVALID_STATEMENT`. Both alert only; neither pauses anyone.
+- **Storage.** Statements are append-only and recorded by the owner (`ipn_record_settlement_statement`), like funding; the runtime and gateways cannot read or write them.
+- **Indirect register.** Owner-only and identifiers only. A direct participant cannot also be indirect, and a defaulted or exited participant cannot take on new indirect participants.
