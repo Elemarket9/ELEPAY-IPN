@@ -59,6 +59,8 @@ BEGIN
  IF NOT public.authority_role_ok() THEN RAISE EXCEPTION 'independent authority required' USING ERRCODE='42501'; END IF;
  PERFORM public.gov_read_committed();
  PERFORM public.gov_assert_open(actor,actor);
+ -- Freeze the two page/freshness settings through the authority transaction.
+ PERFORM 1 FROM public.ipn_settings WHERE key IN ('claim_discovery_max_age_seconds','claim_discovery_page_size') ORDER BY key FOR SHARE;
  stamp:=clock_timestamp();
  RETURN QUERY SELECT k.ml_dsa,k.ecdsa,k.valid_from,k.valid_until,a.attestation,
  v.ml_dsa,v.ecdsa,v.valid_from,v.valid_until,v.attestation,stamp,public.ipn_setting('claim_discovery_max_age_seconds')::integer,public.ipn_setting('claim_discovery_page_size')::integer

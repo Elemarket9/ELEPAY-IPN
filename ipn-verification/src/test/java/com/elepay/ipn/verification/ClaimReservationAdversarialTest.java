@@ -171,6 +171,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
                 p.setString(1,sponsor.participant());p.setString(2,sponsor.keyId());p.executeUpdate();
             }
         }
+        verifyDiscovery(local,authorityDb,anchor,sponsor,iv,true);
         var a=RedemptionEvidence.Attempt.forClaim(UUID.randomUUID(),local,sponsor.participant(),
             ClaimAccount.digest(domain,sponsor.participant(),"LOCAL:"+ClaimAccount.newToken()),domain);
         var req=new ClaimRedemptionAuthority.Request(a,iv.participant(),iv.keyId(),sponsor.keyId(),
@@ -212,7 +213,53 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,scalar(owner,"SELECT count(*) FROM transfers WHERE id='"+a.id()+"'").signum());
         assertEquals(0,scalar(owner,"SELECT count(*) FROM journal WHERE transfer='"+a.id()+"'").signum());
         assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_local_releases WHERE claim_id='"+local.id()+"'").intValueExact());
+        verifyDiscovery(local,authorityDb,anchor,sponsor,iv,false);
         assertTrue(store.reconcile());
+    }
+    private void verifyDiscovery(ClaimIntent local,PGSimpleDataSource authorityDb,TrustAnchor anchor,
+            TestMandates.Signer bank,TestMandates.Signer iv,boolean available)throws Exception{
+        var discovery=new ClaimDiscovery(authorityDb,domain,anchor);
+        Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var r=new ClaimDiscoveryProof(UUID.randomUUID(),bank.participant(),bank.keyId(),iv.participant(),iv.keyId(),
+            local.subject(),null,now,now,UUID.randomUUID(),UUID.randomUUID());
+        var ip=discoverySign(r,iv,ClaimDiscoveryProof.Role.IDENTITY_PROVIDER);
+        var bp=discoverySign(r,bank,ClaimDiscoveryProof.Role.REQUESTING_INSTITUTION);
+        assertThrows(GeneralSecurityException.class,()->discovery.discover("HOLD-RECEIVER",r,ip.pq(),ip.ec(),bp.pq(),bp.ec()));
+        if(available){
+            // Ordinary participant and payout permissions alone cannot discover claims.
+            assertThrows(GeneralSecurityException.class,()->discovery.discover(bank.participant(),r,ip.pq(),ip.ec(),bp.pq(),bp.ec()));
+            try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO claim_discovery_keys(participant,key_id) VALUES(?,?)")){
+                p.setString(1,bank.participant());p.setString(2,bank.keyId());p.executeUpdate();
+            }
+        }
+        var changed=new ClaimDiscoveryProof(r.request(),r.institution(),r.institutionKey(),r.provider(),r.providerKey(),
+            new ClaimIdentity.Tag(1,"f".repeat(64)),r.afterClaim(),r.biometricAt(),r.issued(),r.identityReference(),r.bankReference());
+        assertThrows(GeneralSecurityException.class,()->discovery.discover(bank.participant(),changed,ip.pq(),ip.ec(),bp.pq(),bp.ec()));
+        var page=discovery.discover(bank.participant(),r,ip.pq(),ip.ec(),bp.pq(),bp.ec());
+        assertEquals(available?1:0,page.claims().size());
+        if(available){
+            assertEquals(local.id(),page.claims().getFirst().claim());
+            assertEquals(0,local.amount().compareTo(page.claims().getFirst().amount()));
+        }
+        assertNull(page.nextAfter());
+        assertEquals("23505",assertThrows(SQLException.class,()->discovery.discover(bank.participant(),r,ip.pq(),ip.ec(),bp.pq(),bp.ec())).getSQLState());
+        var absent=new ClaimDiscoveryProof(UUID.randomUUID(),bank.participant(),bank.keyId(),iv.participant(),iv.keyId(),
+            new ClaimIdentity.Tag(1,"f".repeat(64)),null,now,now,UUID.randomUUID(),UUID.randomUUID());
+        var absentI=discoverySign(absent,iv,ClaimDiscoveryProof.Role.IDENTITY_PROVIDER);
+        var absentB=discoverySign(absent,bank,ClaimDiscoveryProof.Role.REQUESTING_INSTITUTION);
+        assertTrue(discovery.discover(bank.participant(),absent,absentI.pq(),absentI.ec(),absentB.pq(),absentB.ec()).claims().isEmpty());
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_discovery_audit WHERE request_id='"+absent.request()+"'").intValueExact());
+        var stale=new ClaimDiscoveryProof(UUID.randomUUID(),bank.participant(),bank.keyId(),iv.participant(),iv.keyId(),
+            local.subject(),null,now.minusSeconds(301),now,UUID.randomUUID(),UUID.randomUUID());
+        var staleI=discoverySign(stale,iv,ClaimDiscoveryProof.Role.IDENTITY_PROVIDER);
+        var staleB=discoverySign(stale,bank,ClaimDiscoveryProof.Role.REQUESTING_INSTITUTION);
+        assertThrows(GeneralSecurityException.class,()->discovery.discover(bank.participant(),stale,staleI.pq(),staleI.ec(),staleB.pq(),staleB.ec()));
+        refused(runtime,"42501","SELECT * FROM id_claim_discovery_audit");
+        refused(runtime,"42501","SELECT * FROM claim_discovery_context('"+bank.participant()+"','"+bank.keyId()+"','"+iv.participant()+"','"+iv.keyId()+"')");
+    }
+    private TestMandates.Signed discoverySign(ClaimDiscoveryProof r,TestMandates.Signer signer,ClaimDiscoveryProof.Role role)throws Exception{
+        var message=r.message(role,domain);
+        return TestMandates.sign(signer,message.operation(),message.requestId(),message.timestamp(),message.body());
     }
     private void verifyCredit(ClaimIntent claim,RedemptionEvidence.Attempt a,TestMandates.Signer bank,PGSimpleDataSource authorityDb,TrustAnchor anchor)throws Exception{
         String paymentHash,journalHash;Instant credited;
