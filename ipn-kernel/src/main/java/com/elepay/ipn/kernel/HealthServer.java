@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
 public final class HealthServer implements AutoCloseable {
     /** One check: returns normally when healthy, throws when not. */
     @FunctionalInterface public interface Check { void run() throws Exception; }
+    @FunctionalInterface public interface Metrics { String export() throws Exception; }
     private static final Pattern ADDRESS = Pattern.compile("^(\\[[0-9a-fA-F:.]+\\]|[0-9.]+)$");
     private final HttpServer server;
     private final ThreadPoolExecutor executor;
@@ -32,6 +33,9 @@ public final class HealthServer implements AutoCloseable {
     private String cachedBody;
 
     public HealthServer(String role, InetSocketAddress bind, Map<String, Check> checks) throws IOException {
+        this(role,bind,checks,()->"");
+    }
+    public HealthServer(String role,InetSocketAddress bind,Map<String,Check> checks,Metrics metrics)throws IOException {
         if (!role.matches("[a-z][a-z0-9-]{0,31}")) throw new IllegalArgumentException("role");
         if (RuntimeMode.isProduction() && !isPrivateBind(bind.getAddress()))
             throw new IllegalStateException("production health and metrics require a private or loopback bind");
@@ -57,7 +61,9 @@ public final class HealthServer implements AutoCloseable {
         server.createContext("/metrics", x -> {
             try (x) {
                 if (!"GET".equals(x.getRequestMethod()) || !"/metrics".equals(x.getRequestURI().getPath())) { x.sendResponseHeaders(405, -1); return; }
-                byte[] bytes=OperationalMetrics.prometheus().getBytes(StandardCharsets.UTF_8);
+                byte[] bytes;
+                try{bytes=(OperationalMetrics.prometheus()+metrics.export()).getBytes(StandardCharsets.UTF_8);}
+                catch(Exception failure){x.sendResponseHeaders(503,-1);return;}
                 x.getResponseHeaders().set("Content-Type","text/plain; version=0.0.4; charset=utf-8");
                 x.getResponseHeaders().set("Cache-Control","no-store");
                 x.sendResponseHeaders(200,bytes.length);x.getResponseBody().write(bytes);
@@ -92,9 +98,12 @@ public final class HealthServer implements AutoCloseable {
 
     /** Starts the endpoint when IPN_HEALTH_PORT is set (non-zero); returns null otherwise. */
     public static HealthServer startIfConfigured(String role, Map<String, Check> checks) throws IOException {
+        return startIfConfigured(role,checks,()->"");
+    }
+    public static HealthServer startIfConfigured(String role,Map<String,Check> checks,Metrics metrics)throws IOException{
         int port = Settings.getInt(Settings.Key.HEALTH_PORT);
         if (port == 0) return null;
-        return new HealthServer(role, new InetSocketAddress(bindAddress(System.getenv("IPN_HEALTH_BIND")), port), checks);
+        return new HealthServer(role, new InetSocketAddress(bindAddress(System.getenv("IPN_HEALTH_BIND")), port), checks,metrics);
     }
 
     /** IPN_HEALTH_BIND: a literal address (no host names); loopback when unset. */

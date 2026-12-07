@@ -29,6 +29,7 @@ public final class IndependentAuthority {
         this.db=db;this.envelope=new IsoEnvelope(profile);this.fixtureOperations=fixtureOperations;this.identityAnchor=identityAnchor;
     }
     public void checkReady()throws SQLException{
+        com.elepay.ipn.kernel.WorkerRecovery.check(db);
         try(var c=db.getConnection();var s=c.createStatement();var r=s.executeQuery("""
             SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
             AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
@@ -41,14 +42,19 @@ public final class IndependentAuthority {
     }
     public void verify(String actor,UUID request)throws SQLException{
         if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&fixtureOperations)throw new IllegalStateException("fixture authority forbidden in production");
+        long started=System.nanoTime();
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
             try{
                 Settings.applyTransactionTimeouts(c);
+                try(var p=c.prepareStatement("SELECT authority_committed(?,?)")){
+                    p.setString(1,actor);p.setObject(2,request);
+                    try(var r=p.executeQuery()){if(r.next()&&r.getBoolean(1)){c.commit();com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,"replay",started,null);return;}}
+                }
                 var e=VerifiedInbox.read(c,actor,request);
                 if(!e.valid()){
                     try(var p=c.prepareStatement("SELECT authority_ignore(?,?)")){p.setString(1,actor);p.setObject(2,request);p.execute();}
-                    c.commit();return;
+                    c.commit();com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,"IGNORED",started,null);return;
                 }
                 var m=e.message();Map<String,String> f=new LinkedHashMap<>();f.put("operation",m.operation());
                 String kind="IGNORED";
@@ -89,8 +95,10 @@ public final class IndependentAuthority {
                 try(var p=c.prepareStatement("SELECT authority_record(?,?,?,?::jsonb)")){
                     p.setString(1,actor);p.setObject(2,request);p.setString(3,kind);p.setString(4,json(f));p.execute();
                 }
-                c.commit();
+                c.commit();com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,kind,started,m.operation());
             }catch(SQLException|RuntimeException|Error bad){try{c.rollback();}catch(SQLException rollback){bad.addSuppressed(rollback);}throw bad;}
+        }catch(SQLException|RuntimeException|Error failure){
+            com.elepay.ipn.kernel.AuditLog.event("authority.attempt",actor,request,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);throw failure;
         }
     }
     /**
@@ -150,7 +158,7 @@ public final class IndependentAuthority {
         try(var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY))){
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
         try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
-            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady))){
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady),()->Database.poolMetrics(db))){
         if(health!=null)System.out.println("Authority health endpoint active on port "+health.port());
         while(!Thread.currentThread().isInterrupted()){
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();

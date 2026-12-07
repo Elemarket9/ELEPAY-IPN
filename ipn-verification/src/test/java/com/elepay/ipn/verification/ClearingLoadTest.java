@@ -58,6 +58,10 @@ public final class ClearingLoadTest {
         AtomicInteger failures=new AtomicInteger();var failureKinds=new ConcurrentLinkedQueue<String>();
         long clearingNanos=0,prepNanos=0;int settled=0;
         var fixtures=new ArrayList<TestMandates>();for(int i=0;i<preparers;i++)fixtures.add(new TestMandates(owner));
+        // Provision once, before concurrent preparation. Each fixture has separate keys but shares the
+        // single active gateway identity. Do not race CREATE ROLE / gateway_principals.
+        for(String id:ids)fixtures.getFirst().gatewayLogin(id);
+        for(var fixture:fixtures)for(String id:ids)fixture.signer(id);
         for(int round=1;round<=rounds;round++){
             // Prepare (untimed for the clearing figure): signed debit + signed receiver acceptance, both verified.
             var batch=new ConcurrentLinkedQueue<Payment>();
@@ -102,7 +106,8 @@ public final class ClearingLoadTest {
                     long t0=System.nanoTime();
                     try{
                         ledger.reserve(p.sender(),p.receiver(),p.id(),p.amount());
-                        ledger.decide(p.receiver(),p.id(),JdbcClearingStore.Decision.ACCEPT);
+                        if(ledger.decide(p.receiver(),p.id(),JdbcClearingStore.Decision.ACCEPT).state()!=JdbcClearingStore.State.SETTLED_FINAL)
+                            throw new IllegalStateException("not settled");
                         latencies.add(System.nanoTime()-t0);done.incrementAndGet();
                     }catch(Exception e){failures.incrementAndGet();failureKinds.add("clear:"+e.getClass().getSimpleName()+":"+e.getMessage());}
                 }

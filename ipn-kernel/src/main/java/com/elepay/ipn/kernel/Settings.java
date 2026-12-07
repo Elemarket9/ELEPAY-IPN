@@ -52,6 +52,8 @@ public final class Settings {
         INGRESS_READ_TIMEOUT_MS(3000, 100, 60000, "Milliseconds the development ingress listener waits for each read."),
         INGRESS_CONNECTION_DEADLINE_MS(5000, 500, 60000, "Milliseconds the development ingress listener allows for a whole connection."),
         AUTHORITY_POLL_MS(250, 10, 60000, "Milliseconds the independent authority sleeps between polls when idle."),
+        CLEARING_PRODUCTION_WORKERS(4, 1, 61, "Parallel production payment dispatch workers per institution; reserve pool connections for control, deadline and health work."),
+        CLEARING_METRICS_WINDOW_SECONDS(300, 10, 3600, "Recent durable receipt telemetry window, in seconds."),
         CLEARING_POLL_MS(250, 10, 60000, "Longest a clearing worker waits between passes over a participant's queues; name enquiry traffic wakes it at once."),
         CLEARING_PAYMENT_BATCH(32, 1, 1000, "Payment messages a clearing worker processes per pass."),
         CLEARING_REVIEW_BATCH(16, 1, 1000, "Customer review messages a clearing worker processes per pass."),
@@ -100,7 +102,8 @@ public final class Settings {
     }
     /** Lock and statement timeouts for the current transaction, from settings, in one round trip. */
     public static void applyTransactionTimeouts(Connection c, Key lock, Key statement) throws SQLException {
-        try (var p = c.prepareStatement("SELECT set_config('lock_timeout',?,true),set_config('statement_timeout',?,true)")) {
+        try (var p = c.prepareStatement("SELECT set_config('lock_timeout',?,true),set_config('statement_timeout',?,true)"
+                +(RuntimeMode.isProduction()?",set_config('synchronous_commit',CASE WHEN current_setting('synchronous_commit')='remote_apply' THEN 'remote_apply' ELSE 'on' END,true)":""))) {
             p.setString(1, get(lock) + "ms"); p.setString(2, get(statement) + "ms"); p.execute();
         }
     }

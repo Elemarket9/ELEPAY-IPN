@@ -28,6 +28,9 @@ public final class Database {
         config.setIdleTimeout(idle);
         config.setMaxLifetime(lifetime);
         config.setRegisterMbeans(false);
+        // A reconnect must not quietly select a database with the wrong trust domain.
+        String network=SigningDomain.current().networkId();
+        config.setConnectionInitSql("SELECT public.ipn_assert_connection_network("+(network==null?"NULL":"\'"+network+"\'")+")");
         var pool=new HikariDataSource(config);
         try(var c=pool.getConnection()){
             SigningDomain.current().requireDatabase(c);
@@ -36,6 +39,17 @@ public final class Database {
             pool.close();
             throw new IllegalStateException("database network identity check failed",failure);
         }
+    }
+
+    /** Fixed-cardinality live pool gauges for the independent health endpoint. */
+    public static String poolMetrics(javax.sql.DataSource source){
+        if(!(source instanceof HikariDataSource pool))return "";
+        var stats=pool.getHikariPoolMXBean();
+        if(stats==null)return "";
+        return "ipn_pool_active "+stats.getActiveConnections()+"\n"
+            +"ipn_pool_idle "+stats.getIdleConnections()+"\n"
+            +"ipn_pool_pending "+stats.getThreadsAwaitingConnection()+"\n"
+            +"ipn_pool_capacity "+pool.getMaximumPoolSize()+"\n";
     }
 
     public static PGSimpleDataSource dataSource(String prefix) {

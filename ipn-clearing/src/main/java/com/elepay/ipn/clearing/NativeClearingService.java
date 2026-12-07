@@ -23,17 +23,19 @@ public final class NativeClearingService {
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         try(var db=Database.pooled("IPN_DB","clearing",Settings.getInt(Settings.Key.POOL_CLEARING))){
             RuntimeIsolation.check(db);
-            runWorker(actor,db);
+            runWorker(actor,db,0);
         }
     }
 
     /** Shared worker loop; callers must validate the runtime mode and database isolation first. */
-    static void runWorker(String actor,DataSource db)throws Exception{
+    static void runWorker(String actor,DataSource db,int workers)throws Exception{
+        var alive=new java.util.concurrent.atomic.AtomicInteger();
         var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("clearing",java.util.Map.of(
+            "workers",()->{if(alive.get()!=workers+1)throw new IllegalStateException("clearing worker unavailable");},
             "database",com.elepay.ipn.kernel.HealthServer.database(db),
             "privileges",()->RuntimeIsolation.check(db),
             "journal",()->{try(var c=db.getConnection();var p=c.prepareStatement("SELECT seq FROM chain_head WHERE singleton")){
-                p.setQueryTimeout(Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){if(!r.next())throw new IllegalStateException("journal head");}}}));
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){if(!r.next())throw new IllegalStateException("journal head");}}}),()->Database.poolMetrics(db)+ClearingReceiptMetrics.export(db,actor));
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
         var ledger=new JdbcClearingStore(db);
@@ -46,7 +48,7 @@ public final class NativeClearingService {
             catch(Exception failure){failed=true;System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
             try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_REVIEW_BATCH)&&reviews.runOnce(actor);i++){progressed=true;}}
             catch(Exception failure){failed=true;System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
-            try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){progressed=true;}}
+            try{if(workers==0)for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){progressed=true;}}
             catch(Exception failure){failed=true;System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
             return progressed&&!failed;
         };
@@ -59,19 +61,41 @@ public final class NativeClearingService {
             // This pass is separate from queue dispatch, so a busy message queue does not postpone
             // deadlines. The database clock decides eligibility and row locks serialize late replies.
             deadlines.scheduleWithFixedDelay(()->{
-                try{ledger.markOverdue(actor,Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH));}
-                catch(SQLException failure){System.err.println("Deadline sweep deferred for "+actor+": "+failure.getSQLState());}
+                long started=System.nanoTime();
+                try{if(ledger.markOverdue(actor,Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH))>0)
+                    com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,"PENDING_INQUIRY",started,null);}
+                catch(SQLException|RuntimeException failure){com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);}
             },0,Settings.get(Settings.Key.CLEARING_POLL_MS),TimeUnit.MILLISECONDS);
             var running=new java.util.concurrent.atomic.AtomicBoolean(true);
-            var loop=Thread.ofPlatform().name("ipn-clearing-"+actor).start(()->{
+            var loops=new java.util.ArrayList<Thread>();
+            loops.add(startLane("control",actor,pass,running,alive,wakeups,stop));
+            for(int i=0;i<workers;i++){
+                var paymentDispatch=new NativeDispatch(db,new IsoProfile());
+                loops.add(startLane("payment-"+i,actor,()->{
+                    try{return paymentDispatch.runOnce(actor);}
+                    catch(Exception failure){System.err.println("Payment dispatch deferred: "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));return false;}
+                },running,alive,wakeups,stop));
+            }
+            try{stop.await();}finally{
+                deadlines.shutdownNow();running.set(false);
+                loops.forEach(Thread::interrupt);
+                for(var loop:loops)loop.join();
+            }
+        }
+    }
+    private static Thread startLane(String lane,String actor,java.util.function.BooleanSupplier pass,
+            java.util.concurrent.atomic.AtomicBoolean running,java.util.concurrent.atomic.AtomicInteger alive,
+            DatabaseWakeups wakeups,CountDownLatch stop){
+        return Thread.ofPlatform().name("ipn-clearing-"+actor+"-"+lane).start(()->{
+            alive.incrementAndGet();
+            try{
                 while(running.get()){
                     long seen=wakeups.generation();
-                    if(pass.getAsBoolean())continue; // drain backlog without an artificial poll delay
-                    try{wakeups.awaitAfter(seen,Settings.get(Settings.Key.CLEARING_POLL_MS));}
-                    catch(InterruptedException e){return;}
+                    if(pass.getAsBoolean())continue;
+                    wakeups.awaitAfter(seen,Settings.get(Settings.Key.CLEARING_POLL_MS));
                 }
-            });
-            try{stop.await();}finally{deadlines.shutdownNow();running.set(false);loop.interrupt();loop.join();}
-        }
+            }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+            finally{alive.decrementAndGet();stop.countDown();}
+        });
     }
 }

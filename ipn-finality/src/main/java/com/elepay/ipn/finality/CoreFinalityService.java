@@ -8,7 +8,6 @@ import com.elepay.ipn.kernel.SecretFiles;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 /** Dedicated signer process. Never run with gateway or clearing credentials. */
 public final class CoreFinalityService {
@@ -27,7 +26,7 @@ public final class CoreFinalityService {
         if(mode==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&!"pkcs11".equals(required("IPN_FINALITY_BACKEND")))
             throw new IllegalStateException("production finality requires pkcs11");
         if(args.length!=0)throw new IllegalArgumentException("no arguments");
-        var db=Database.pooled("IPN_FINALITY_DB","finality",Settings.getInt(Settings.Key.POOL_FINALITY));
+        try(var db=Database.pooled("IPN_FINALITY_DB","finality",Settings.getInt(Settings.Key.POOL_FINALITY))){
         String kid=required("IPN_FINALITY_KEY_ID");
         var backend=switch(required("IPN_FINALITY_BACKEND")){
             case "development-file" -> ResponseSigningBackend.software(
@@ -39,16 +38,26 @@ public final class CoreFinalityService {
         };
         var signer=new CoreFinality(db,kid,backend);
         signer.checkReady();
-        com.elepay.ipn.kernel.HealthServer.startIfConfigured("finality",java.util.Map.of(
-            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges-and-key",signer::checkReady));
+        try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("finality",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges-and-key",signer::checkReady),()->Database.poolMetrics(db))){
+        if(health!=null)System.out.println("Finality health endpoint active on port "+health.port());
         var stop=new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
-        try(var worker=Executors.newSingleThreadScheduledExecutor()){
-            worker.scheduleWithFixedDelay(()->{
-                try{for(int i=0;i<Settings.get(Settings.Key.FINALITY_BATCH)&&signer.runOnce();i++){/* bounded batch */}}
-                catch(Exception failure){System.err.println("Finality attestation deferred: "+failure.getClass().getSimpleName());}
-            },0,Settings.get(Settings.Key.FINALITY_POLL_MS),TimeUnit.MILLISECONDS);
+        try(var worker=Executors.newSingleThreadExecutor()){
+            worker.submit(()->{
+                try{
+                    while(!Thread.currentThread().isInterrupted()){
+                        boolean progressed=false;
+                        try{for(int i=0;i<Settings.get(Settings.Key.FINALITY_BATCH)&&signer.runOnce();i++)progressed=true;}
+                        catch(Exception failure){progressed=false;System.err.println("Finality attestation deferred: "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
+                        if(!progressed)Thread.sleep(Settings.get(Settings.Key.FINALITY_POLL_MS));
+                    }
+                }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                finally{stop.countDown();}
+            });
             try{stop.await();}finally{worker.shutdownNow();}
+        }
+        }
         }
     }
     private static String required(String name){

@@ -21,7 +21,12 @@ public final class RuntimeIsolation {
                   AND NOT EXISTS(
                     SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
                     WHERE n.nspname='public' AND t.relname IN
-                      ('positions','position_stripes','position_accounts','transfers','journal','journal_heads','participant_event')
+                      ('positions','position_stripes','position_accounts','transfers','journal','journal_heads','participant_event',
+                       'debit_mandates','financial_authorizations','ipn_network_identity','ipn_settings',
+                       'core_finality_keys','core_finality_proofs','gateway_principals','gateway_response_keys',
+                       'participant_signing_keys','participant_certificates','recovery_state','governance_controls',
+                       'governance_proposals','governance_audit','customer_payment_observations',
+                       'customer_review_requirements','customer_review_decisions')
                     AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
                       OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
@@ -39,7 +44,7 @@ public final class RuntimeIsolation {
                 FROM pg_roles WHERE rolname=current_user
                 """)) {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");
-            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+            com.elepay.ipn.kernel.WorkerRecovery.check(c);
         }
     }
     private static java.sql.Statement checked(java.sql.Statement statement)throws SQLException{

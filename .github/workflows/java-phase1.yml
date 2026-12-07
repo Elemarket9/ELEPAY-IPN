@@ -66,6 +66,9 @@ jobs:
             "${pg[@]}" --single-transaction -f - < "$migration"
           done
           "${pg[@]}" -f - < scripts/check-network-provisioning.sql
+          export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
+          bash scripts/check-production-worker-crash.sh | tee production-worker-ci.txt
+          grep "^PRODUCTION WORKER CAPACITY:" production-worker-ci.txt >> "$GITHUB_STEP_SUMMARY"
           "${pg[@]}" -f - < scripts/bootstrap-development.sql
           java -cp "$IPN_CP" com.elepay.ipn.verification.PostgresChecks
           export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
@@ -83,6 +86,14 @@ jobs:
           java -cp "$IPN_CP" com.elepay.ipn.verification.RecoveryChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.FundsAuthorityChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.PaymentBindingChecks
+          # Small clearing-core capacity sample; does not establish national or full-path throughput.
+          java -cp "$IPN_CP" com.elepay.ipn.verification.ClearingLoadTest 4 2 32 8 4 80 4 | tee clearing-capacity-ci.txt
+          {
+            echo '### Disposable clearing-only capacity sample'
+            echo '~~~text'
+            grep -E '^profile:|^round |^clearing throughput:|^clearing latency|^preparation |^lock waits:|^failures:|^conservation:' clearing-capacity-ci.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
           java -jar ipn-app/target/ipn-app.jar operator audit
           if IPN_ENV=production java -jar ipn-app/target/ipn-app.jar operator audit; then
             echo 'Unexpected acceptance of production mode' >&2
