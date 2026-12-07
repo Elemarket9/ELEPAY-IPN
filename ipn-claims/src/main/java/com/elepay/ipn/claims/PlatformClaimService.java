@@ -68,20 +68,26 @@ public final class PlatformClaimService{
                     respond(e,405,"{\"error\":\"method_not_allowed\"}");return;
                 }
                 String path=e.getRequestURI().getRawPath();
-                if(!path.equals("/v1/payouts")&&!path.equals("/v1/payouts/status")){
+                if(!Set.of("/v1/payouts","/v1/payouts/status","/v1/payouts/batches","/v1/payouts/batches/status").contains(path)){
                     respond(e,404,"{\"error\":\"not_found\"}");return;
                 }
                 var types=e.getRequestHeaders().get("Content-Type");
                 if(types==null||types.size()!=1||!types.getFirst().equalsIgnoreCase("text/plain; charset=us-ascii")){
                     respond(e,415,"{\"error\":\"unsupported_media_type\"}");return;
                 }
-                byte[] bytes=e.getRequestBody().readNBytes(2049);
+                int bound=path.equals("/v1/payouts/batches")?65536:2048;
+                byte[] bytes=e.getRequestBody().readNBytes(bound+1);
                 try{
-                    if(bytes.length>2048)throw new IllegalArgumentException("body size");
+                    if(bytes.length>bound)throw new IllegalArgumentException("body size");
                     for(byte b:bytes)if(b!=10&&(b<32||b>126))throw new IllegalArgumentException("body encoding");
                     String body=new String(bytes,StandardCharsets.US_ASCII);
                     if(path.equals("/v1/payouts")){
                         var result=service.submit(fingerprint,parse(body));respond(e,202,json(result));
+                    }else if(path.equals("/v1/payouts/batches")){
+                        var batch=parseBatch(body);respond(e,202,json(service.submitBatch(fingerprint,batch.id(),batch.items())));
+                    }else if(path.equals("/v1/payouts/batches/status")){
+                        var result=service.batchStatus(fingerprint,uuid(body));
+                        if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
                     }else{
                         var result=service.status(fingerprint,uuid(body));
                         if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
@@ -103,6 +109,26 @@ public final class PlatformClaimService{
         if(!expiry.toString().equals(v[5])||expiry.getNano()%1000!=0)throw new IllegalArgumentException("expiry format");
         return new PlatformClaims.Instruction(uuid(v[0]),uuid(v[1]),v[2],new BigDecimal(v[3]),ClaimIntent.Purpose.valueOf(v[4]),expiry,
             v[6].equals("-")?null:uuid(v[6]));
+    }
+    public record BatchRequest(UUID id,List<PlatformClaims.Instruction> items){
+        public BatchRequest{items=List.copyOf(items);}
+    }
+    public static BatchRequest parseBatch(String body){
+        if(body==null||body.length()>65536)throw new IllegalArgumentException("batch format");
+        String[] lines=body.split("\n",-1);
+        if(lines.length<2||lines.length>PlatformClaims.MAX_BATCH_ITEMS+1)throw new IllegalArgumentException("batch size");
+        var items=new ArrayList<PlatformClaims.Instruction>();
+        for(int i=1;i<lines.length;i++){
+            String[] fields=lines[i].split("\\|",-1);
+            if(fields.length!=7)throw new IllegalArgumentException("batch item format");
+            items.add(parse(String.join("\n",fields)));
+        }
+        return new BatchRequest(uuid(lines[0]),items);
+    }
+    private static String json(PlatformClaims.Batch b){
+        var items=new StringJoiner(",","[","]");
+        for(var item:b.items())items.add("{\"ordinal\":"+item.ordinal()+",\"reference\":\""+item.reference()+"\",\"payout\":"+json(item.status())+"}");
+        return "{\"batchId\":\""+b.batch()+"\",\"items\":"+items+"}";
     }
     private static UUID uuid(String value){UUID id=UUID.fromString(value);if(!id.toString().equals(value))throw new IllegalArgumentException("UUID format");return id;}
     private static String json(PlatformClaims.Status s){
