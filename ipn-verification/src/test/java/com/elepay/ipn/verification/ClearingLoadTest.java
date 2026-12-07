@@ -32,8 +32,12 @@ public final class ClearingLoadTest {
 
     public static void main(String[] args)throws Exception{
         int banks=arg(args,0,8),rounds=arg(args,1,5),perRound=arg(args,2,600),workers=arg(args,3,16),preparers=arg(args,4,8);
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        if(banks<2||banks>26||rounds<1||perRound<1||workers<1||preparers<1)throw new IllegalArgumentException("invalid load profile");
+        int expected=Math.multiplyExact(rounds,perRound);
         // Hot-participant profile: this percentage of payments involve LOAD-A or LOAD-B (as sender or receiver).
         int hotPercent=arg(args,5,0);
+        if(hotPercent<0||hotPercent>100)throw new IllegalArgumentException("hot percent must be 0..100");
         System.out.println("profile: "+banks+" banks, "+workers+" workers, hot share "+hotPercent+"%, stripes "+arg(args,6,1));
         var owner=Database.dataSource("IPN_OWNER");
         javax.sql.DataSource runtime=System.getenv("IPN_LOAD_UNPOOLED")!=null?Database.dataSource("IPN_DB"):Database.pooled("IPN_DB","load",workers+2);
@@ -74,11 +78,12 @@ public final class ClearingLoadTest {
                 }
                 return null;
             });}
-            prep.shutdown();prep.awaitTermination(10,TimeUnit.MINUTES);
+            prep.shutdown();if(!prep.awaitTermination(10,TimeUnit.MINUTES)){prep.shutdownNow();throw new IllegalStateException("preparation timed out");}
             long prepRound=System.nanoTime()-p0;prepNanos+=prepRound;
             // Timed clearing: reserve then settle each payment.
             var work=Executors.newFixedThreadPool(workers);AtomicInteger done=new AtomicInteger();
             int size=batch.size();
+            if(size!=perRound){work.shutdownNow();throw new AssertionError("incomplete preparation: "+size+"/"+perRound+" "+failureKinds.stream().distinct().limit(5).toList());}
             var sampling=new java.util.concurrent.atomic.AtomicBoolean(true);
             var sampler=Thread.ofPlatform().daemon().start(()->{   // backends waiting on a row or advisory lock
                 try(var c=owner.getConnection();var q=c.prepareStatement("""
@@ -103,8 +108,10 @@ public final class ClearingLoadTest {
                 }
                 return null;
             });
-            work.shutdown();work.awaitTermination(10,TimeUnit.MINUTES);
-            sampling.set(false);sampler.join();
+            work.shutdown();boolean completed=work.awaitTermination(10,TimeUnit.MINUTES);
+            if(!completed)work.shutdownNow();
+            sampling.set(false);sampler.interrupt();sampler.join();
+            if(!completed)throw new AssertionError("clearing timed out");
             long clearRound=System.nanoTime()-c0;clearingNanos+=clearRound;settled+=done.get();
             System.out.printf("round %d: prepared %d in %.1fs; settled %d in %.2fs (%.0f payments/s)%n",
                 round,size,prepRound/1e9,done.get(),clearRound/1e9,done.get()/(clearRound/1e9));
@@ -121,7 +128,10 @@ public final class ClearingLoadTest {
             .forEach(e->System.out.printf("  waiting %6d samples: %s%n",e.getValue(),e.getKey()));
         System.out.println("failures: "+failures.get()+" "+failureKinds.stream().distinct().limit(5).toList());
         BigDecimal total1=sum(owner);
-        System.out.println("conservation: "+(total0.compareTo(total1)==0?"OK":"BROKEN "+total0+" -> "+total1)+"; reconcile: "+ledger.reconcile());
+        boolean conserved=total0.compareTo(total1)==0,reconciled=ledger.reconcile();
+        System.out.println("conservation: "+(conserved?"OK":"BROKEN "+total0+" -> "+total1)+"; reconcile: "+reconciled);
+        if(settled!=expected||failures.get()!=0||!conserved||!reconciled)throw new AssertionError("load acceptance failed: "+settled+"/"+expected);
+        if(runtime instanceof AutoCloseable closeable)closeable.close();
     }
     private static int arg(String[] a,int i,int d){return a.length>i?Integer.parseInt(a[i]):d;}
     private static double pct(List<Long> s,int p){return s.isEmpty()?0:s.get(Math.min(s.size()-1,(int)Math.ceil(p/100.0*s.size())-1))/1e6;}

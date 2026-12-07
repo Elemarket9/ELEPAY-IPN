@@ -61,6 +61,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_WITNESS_JOURNAL_BATCH` | 500 | 1–10000 | Ledger entries the witness reads per query while catching up. |
 | `IPN_WITNESS_VERIFY_THREADS` | 4 | 1–64 | Threads the witness uses to check settlement proof signatures in parallel. Results are applied in ledger order. |
 | `IPN_HEALTH_PORT` | 0 | 0–65535 | Port for the role's GET /health endpoint (loopback, or IPN_HEALTH_BIND). 0 disables it. |
+| `IPN_HEALTH_QUEUE` | 16 | 1–256 | Maximum queued health and metrics requests per process; overload is refused. |
 | `IPN_HEALTH_CACHE_MS` | 1000 | 0–60000 | Milliseconds a health result is reused, so frequent probes cannot load the database. |
 | `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per sending bank per pass of the operator overdue sweep. |
 | `IPN_OVERDUE_SWEEP_PASSES` | 10 | 1–1000 | Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others. |
@@ -140,3 +141,5 @@ Before onboarding any participant or key, migrate a **fresh** database and, as i
 
 ### Fraud review and branch identity (V056)
 Production independent authority requires the pinned scheme trust anchor (`IPN_AUTHORITY_ANCHOR_KEY_ID`, `IPN_AUTHORITY_ANCHOR_PQ`, `IPN_AUTHORITY_ANCHOR_EC`) before opening its database pool. Customer observations now reference the exact independent debit authorization. Historical observations remain unchanged. Concurrent branch instructions from the same payer serialize identity checks; a conflicting pending holder creates a mandatory sending-bank review, even before the first transfer settles. The database setting `customer_review_max_age_seconds` governs review admission and confirmation freshness (default 300, validated range 10–900 seconds). It does not waive sender-only approval or the signed payment digest. Configure thresholds with participating institutions; no live NIA integration or identity-provider certification is claimed.
+
+Phase 07: clearing and independent authority immediately drain successful work rather than sleeping after every nonempty batch; failures/idle polls retain the configured backoff. Health requests use a bounded queue. Authority batch size remains governed by `authority_batch_size`; its scheduling interleaves institutions by queue rank. A benchmark is not production acceptance: the disposable clearing-only harness must settle every requested payment, conserve funds and reconcile, and does not measure bank gateways or HSM throughput.

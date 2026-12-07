@@ -147,19 +147,23 @@ public final class IndependentAuthority {
         if(anchor==null&&com.elepay.ipn.kernel.RuntimeMode.isProduction())
             throw new IllegalStateException("IPN_AUTHORITY_ANCHOR_KEY_ID and pinned scheme authority public keys are required in production");
         if(anchor==null)System.err.println("Authority: no IPN_AUTHORITY_ANCHOR_KEY_ID; branch identity verifications cannot be checked and branch payments will be refused");
-        var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY));
+        try(var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY))){
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
-        com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
-            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady));
+        try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady))){
+        if(health!=null)System.out.println("Authority health endpoint active on port "+health.port());
         while(!Thread.currentThread().isInterrupted()){
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){
                 p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){while(r.next())pending.add(Map.entry(r.getString(1),r.getObject(2,UUID.class)));}
             }
-            for(var next:pending)try{service.verify(next.getKey(),next.getValue());}
-                catch(SQLException e){System.err.println("Authority deferred: "+e.getSQLState());}
-                catch(RuntimeException e){System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
-            Thread.sleep(Settings.get(Settings.Key.AUTHORITY_POLL_MS));
+            boolean progressed=false, failed=false;
+            for(var next:pending)try{service.verify(next.getKey(),next.getValue());progressed=true;}
+                catch(SQLException e){failed=true;System.err.println("Authority deferred: "+e.getSQLState());}
+                catch(RuntimeException e){failed=true;System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
+            if(!progressed||failed)Thread.sleep(Settings.get(Settings.Key.AUTHORITY_POLL_MS));
+        }
+        }
         }
     }
 }
