@@ -194,3 +194,9 @@ Throughput work that must not weaken any money invariant.
   - A process and its database session killed in the middle of a decision leave nothing half-applied.
   - A stolen gateway login has no table access and cannot reach another participant or any money function.
 
+## V062 event-driven payment wake-ups
+- **Wake-ups are hints, not authority.** Admitting a financial message notifies the independent authority's private channel; recording any authority verdict notifies that bank's clearing channel; a `pacs.028` status inquiry (no verdict needed) notifies clearing directly. Payloads are empty. Workers still take work only from `authority_pending()` and the dispatch claim, with every existing check, and keep polling as a fallback, so a lost or forged notification can only change timing.
+- **Private channel.** The authority's channel name is random and readable only through `authority_notify_channel()`, which requires the authority role; clearing channels are unchanged from V042.
+- **Parallel authority.** Verification runs on `IPN_AUTHORITY_VERIFY_THREADS` threads, each with its own verifier, over batches handed out by one fetcher; verdict inserts stay idempotent. The thread count must leave one pool connection for fetching.
+- **Known limit.** PostgreSQL serializes commits of transactions that `NOTIFY`. At the rates measured so far this is not visible; at national scale it should be measured, and coalesced or replaced with a queue table if it shows.
+

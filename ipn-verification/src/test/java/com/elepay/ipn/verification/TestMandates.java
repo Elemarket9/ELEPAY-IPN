@@ -107,6 +107,9 @@ final class TestMandates {
     ParticipantAuthenticator gateway(String participant,DebitMandates.Extractor extractor)throws SQLException{
         return new ParticipantAuthenticator(gatewayLogin(participant),extractor);
     }
+    ParticipantAuthenticator gateway(javax.sql.DataSource login,DebitMandates.Extractor extractor){
+        return new ParticipantAuthenticator(login,extractor);
+    }
 
     /** Canonical instructions are not on the network allow-list, so the fixture performs the gateway's two
      * steps itself, through the participant's gateway login: claim, then mandate. */
