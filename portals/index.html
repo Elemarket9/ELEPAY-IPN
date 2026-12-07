@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ELEPAY IPN | Institutional workspace</title><link rel="stylesheet" href="portal.css"><script defer src="portal.js"></script></head>
+<body><header><strong>ELEPAY IPN</strong><span>Institutional workspace · offline preview</span></header>
+<main><aside><h2>Workspace</h2><nav aria-label="Dashboard views"><button data-view="participant">Institution</button><button data-view="operator">Network operator</button><button data-view="oversight">Oversight</button><button data-view="developer">Integration</button></nav><hr><button id="demo">Load synthetic demonstration</button><button id="clear">Clear workspace</button><label for="snapshot">Import local JSON snapshot</label><input id="snapshot" type="file" accept=".json,application/json"><p class="muted">No credentials, customer data or production commands. Imports are unverified and remain in this browser tab.</p></aside>
+<section><div class="notice" id="notice" role="status">No data loaded. Offline viewer only.</div><h1 id="heading">Institution overview</h1><div id="cards" class="cards"></div><div id="content"></div></section></main>
+<footer>Read-only workspace. A gateway receipt is not settlement finality. Never use imported data to authorize a payment.</footer></body></html>
