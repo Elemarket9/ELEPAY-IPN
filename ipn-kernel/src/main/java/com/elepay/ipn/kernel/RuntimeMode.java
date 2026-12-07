@@ -53,8 +53,17 @@ public enum RuntimeMode {
         for (var e : new TreeMap<>(env).entrySet()) {
             String key = e.getKey(), value = e.getValue() == null ? "" : e.getValue();
             if (!key.startsWith("IPN_")) continue;
-            if (key.endsWith("_PKCS8") && !value.isBlank())
+            if (key.endsWith("_PKCS8"))
                 problems.add(key + " names a software private key file; production keys live in a hardware token");
+            if ((key.endsWith("_PASSWORD_FILE") || key.endsWith("_PIN_FILE"))) {
+                try { SecretFiles.requirePrivate(java.nio.file.Path.of(value)); }
+                catch (java.io.IOException | RuntimeException unsafe) {
+                    problems.add(key + " must name an owner-readable private regular file (0400 or 0600; no symlinks)");
+                }
+            }
+            if (key.endsWith("_BACKEND") && "development-file".equals(value)
+                    && !List.of("IPN_RESPONSE_BACKEND","IPN_FINALITY_BACKEND").contains(key))
+                problems.add(key + " is a development-file backend");
             if (key.endsWith("_URL") && value.startsWith("jdbc:postgresql:") && !value.matches(".*[?&]sslmode=verify-full(&.*)?$"))
                 problems.add(key + " must use sslmode=verify-full in production, including on loopback");
         }
@@ -62,6 +71,12 @@ public enum RuntimeMode {
             String backend = env.get(name);
             if (backend != null && !"pkcs11".equals(backend))
                 problems.add(name + " must be pkcs11 in production");
+        }
+        try {
+            if (!HealthServer.isPrivateBind(HealthServer.bindAddress(env.get("IPN_HEALTH_BIND"))))
+                problems.add("IPN_HEALTH_BIND must be loopback, RFC1918 IPv4 or unique-local IPv6 in production");
+        } catch (java.io.IOException | RuntimeException invalid) {
+            problems.add("IPN_HEALTH_BIND must be a literal private or loopback IP address");
         }
         return problems;
     }

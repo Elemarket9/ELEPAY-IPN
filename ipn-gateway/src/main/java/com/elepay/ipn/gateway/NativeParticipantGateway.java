@@ -85,6 +85,7 @@ public final class NativeParticipantGateway implements AutoCloseable {
     private void handle(HttpsExchange x)throws IOException{
         long started=System.nanoTime();
         UUID auditRequest=null,auditUetr=null; String auditOperation=null;
+        boolean interruptedResponse=false;
         try(x){
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null){
                 reply(x,405,"{\"error\":\"invalid_method\"}");return;
@@ -98,10 +99,12 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 if(!NativeParticipantApi.matches(x.getRequestURI().getRawPath(),op)){
                     reply(x,400,"{\"error\":\"invalid_operation\"}");return;
                 }
+                auditOperation=op;
                 String key=header(x,"X-IPN-Key",64);
                 String request=header(x,"X-IPN-Request",36);
                 UUID id=UUID.fromString(request);
                 if(!id.toString().equals(request))throw new IllegalArgumentException("request");
+                auditRequest=id;
                 Instant signed=Instant.parse(header(x,"X-IPN-Time",64));
                 byte[] pq=Base64.getDecoder().decode(header(x,"X-IPN-PQ",4412));
                 byte[] ec=Base64.getDecoder().decode(header(x,"X-IPN-EC",96));
@@ -111,7 +114,6 @@ public final class NativeParticipantGateway implements AutoCloseable {
                     reply(x,413,"{\"error\":\"invalid_size\"}");return;
                 }
                 ParticipantProtocol.validateBody(op,body);
-                auditRequest=id;auditOperation=op;
                 var message=new HybridVerifier.Message(actor,key,op,id,signed,body);
                 if(!auth.authenticate(actor,peer,message,pq,ec)){denied(x);return;}
                 var result=api.respond(message);
@@ -128,10 +130,12 @@ public final class NativeParticipantGateway implements AutoCloseable {
                 else if("P1702".equals(e.getSQLState()))reply(x,400,"{\"error\":\"lookup_unavailable\"}");
                 else{failed();reply(x,503,"{\"error\":\"temporarily_unavailable\"}");}
              }catch(java.security.GeneralSecurityException e){reply(x,503,"{\"error\":\"signature_unavailable\"}");}
+        }catch(IOException|RuntimeException|Error failure){
+            interruptedResponse=true;throw failure;
         }finally{
             int status=x.getResponseCode();
             com.elepay.ipn.kernel.AuditLog.event("gateway.request",actor,auditRequest,auditUetr,
-                status<0?"no_response":Integer.toString(status),started,auditOperation);
+                interruptedResponse?"response_incomplete":status<0?"no_response":Integer.toString(status),started,auditOperation);
         }
     }
     private synchronized boolean allow(){

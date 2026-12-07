@@ -12,6 +12,12 @@ public final class RuntimeIsolation {
              var r=statement.executeQuery("""
                 SELECT current_database() ~ '^elepay_ipn_[a-z0-9_]+$'
                   AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolbypassrls
+                  AND NOT EXISTS(
+                    SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+                    WHERE n.nspname='public' AND t.relname IN
+                      ('positions','position_stripes','position_accounts','transfers','journal','journal_heads','participant_event')
+                    AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+                      OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
                   AND NOT has_table_privilege(current_user,'public.journal','DELETE')
                   AND NOT has_table_privilege(current_user,'public.participant_event','INSERT')

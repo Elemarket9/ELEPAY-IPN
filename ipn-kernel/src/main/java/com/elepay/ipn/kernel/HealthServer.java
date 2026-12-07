@@ -30,6 +30,8 @@ public final class HealthServer implements AutoCloseable {
 
     public HealthServer(String role, InetSocketAddress bind, Map<String, Check> checks) throws IOException {
         if (!role.matches("[a-z][a-z0-9-]{0,31}")) throw new IllegalArgumentException("role");
+        if (RuntimeMode.isProduction() && !isPrivateBind(bind.getAddress()))
+            throw new IllegalStateException("production health and metrics require a private or loopback bind");
         this.role = role;
         this.checks = new LinkedHashMap<>(checks);
         server = HttpServer.create(bind, 4);
@@ -95,6 +97,14 @@ public final class HealthServer implements AutoCloseable {
         if (!ADDRESS.matcher(value).matches()) throw new IllegalStateException("IPN_HEALTH_BIND must be a literal IP address");
         String host = value.startsWith("[") ? value.substring(1, value.length() - 1) : value;
         return InetAddress.getByName(host);
+    }
+
+    /** Only loopback, RFC1918 IPv4 and RFC4193 unique-local IPv6; never wildcard or public addresses. */
+    public static boolean isPrivateBind(InetAddress address) {
+        if (address == null || address.isAnyLocalAddress() || address.isMulticastAddress()) return false;
+        if (address.isLoopbackAddress()) return true;
+        byte[] bytes = address.getAddress();
+        return bytes.length == 4 ? address.isSiteLocalAddress() : bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc;
     }
 
     /** Database reachable within the statement timeout. */

@@ -52,7 +52,7 @@ public final class JdbcClearingStore {
 
     /** Direct API: consumes the sender's signed canonical "ipn.transfer" mandate for this transfer id. */
     public Transfer reserve(String sender, String receiver, UUID id, String rawAmount) throws SQLException {
-        return reserveInternal(sender,receiver,id,rawAmount,null,null);
+        return auditedReserve(sender,receiver,id,rawAmount,null,null,false);
     }
 
     /** Trusted ingress supplies the digest of the complete authenticated business payload. */
@@ -64,9 +64,14 @@ public final class JdbcClearingStore {
     /** As above, consuming the mandate the sender's gateway recorded for its signed request (V034). */
     public Transfer reserve(String sender,String receiver,UUID id,String rawAmount,String payloadSha256,UUID sourceRequest)
             throws SQLException {
-        if (payloadSha256 == null || !SHA256.matcher(payloadSha256).matches())
-            throw new ClearingException("invalid_payload_hash");
-        return reserveInternal(sender,receiver,id,rawAmount,payloadSha256,sourceRequest);
+        return auditedReserve(sender,receiver,id,rawAmount,payloadSha256,sourceRequest,true);
+    }
+
+    private Transfer auditedReserve(String sender,String receiver,UUID id,String amount,String hash,UUID request,boolean requireHash)throws SQLException{
+        return auditedMoney("reserve",sender,request,id,()->{
+            if(requireHash&&(hash==null||!SHA256.matcher(hash).matches()))throw new ClearingException("invalid_payload_hash");
+            return reserveInternal(sender,receiver,id,amount,hash,request);
+        });
     }
 
     private Transfer reserveInternal(String sender,String receiver,UUID id,String rawAmount,String payloadSha256,
@@ -118,6 +123,10 @@ public final class JdbcClearingStore {
     }
 
     public Transfer decide(String receiver, UUID id, Decision decision) throws SQLException {
+        return auditedMoney("decide",receiver,null,id,()->decideInternal(receiver,id,decision));
+    }
+
+    private Transfer decideInternal(String receiver, UUID id, Decision decision) throws SQLException {
         participant(receiver);
         if (id == null) throw new ClearingException("invalid_transfer_id");
         if (decision == null) throw new ClearingException("invalid_decision");
@@ -143,6 +152,24 @@ public final class JdbcClearingStore {
             }
         });
     }
+
+    /** A bound transaction is only staged here; the outer clearing receipt logs its committed result. */
+    private Transfer auditedMoney(String operation,String actor,UUID request,UUID id,MoneyWork work)throws SQLException{
+        long started=System.nanoTime();
+        boolean bound=boundConnection!=null;
+        String event=bound?"ledger.staged":"ledger.result";
+        try{
+            Transfer result=work.run();
+            com.elepay.ipn.kernel.AuditLog.event(event,actor,request,id,
+                bound?"STAGED_"+result.state().name():result.state().name(),started,operation);
+            return result;
+        }catch(SQLException|RuntimeException|Error failure){
+            com.elepay.ipn.kernel.AuditLog.event(bound?"ledger.attempt":"ledger.failure",actor,request,id,
+                com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,operation);
+            throw failure;
+        }
+    }
+    @FunctionalInterface private interface MoneyWork { Transfer run() throws SQLException; }
 
     public Transfer inquiry(String participant, UUID id) throws SQLException {
         participant(participant);

@@ -128,3 +128,5 @@ The database refuses values outside the bounds, and refuses changes to a setting
 Changing one is a protocol change: a new profile version, notice to banks and recertification.
 
 Production finality additionally requires `IPN_FINALITY_BACKEND=pkcs11`, registered token keys and a successful key-possession check. Production role entry points do not establish hardware certification, real deployment readiness or production evidence-domain separation. The configured health port also exposes `GET /metrics` (process-local request counts and latency buckets, not ledger totals); bind on a private interface only.
+
+Production health and metrics may bind only loopback, RFC1918 IPv4 or RFC4193 unique-local IPv6 literals (never wildcard or public addresses). Every configured `IPN_*_PASSWORD_FILE` and `IPN_*_PIN_FILE` must refer to a regular, owner-readable file with POSIX permissions `0400` or `0600`, not a symlink. Software private-key environment variables (`IPN_*_PKCS8`, even empty) and development-file backends are rejected; remove them from production environments. Network ACLs still must restrict access to the health port.

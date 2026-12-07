@@ -35,6 +35,7 @@ public final class NativeResponseSigner {
         ParticipantProtocol.validateActor(actor);
         if(keyId==null||!keyId.matches("[A-Za-z0-9_-]{1,64}"))throw new IllegalArgumentException("keyId");
         this.actor=actor;this.keyId=keyId;this.source=Objects.requireNonNull(source);this.backend=Objects.requireNonNull(backend);
+        if(RuntimeMode.isProduction()&&!backend.tokenBacked())throw new GeneralSecurityException("production response signing requires a token backend");
         // Fail startup on missing/expired/revoked registry key or mismatched backend.
         signChecked(UUID.randomUUID(),"ipn.key.check",200,new byte[]{1});
     }

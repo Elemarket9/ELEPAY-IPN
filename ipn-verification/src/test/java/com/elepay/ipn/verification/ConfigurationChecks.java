@@ -56,7 +56,7 @@ public final class ConfigurationChecks {
         try(Stream<Path> files=Files.walk(root)){
             for(Path f:(Iterable<Path>)files.filter(p->p.toString().endsWith(".java")&&p.toString().contains("/src/main/")&&!p.endsWith("Settings.java"))::iterator){
                 var lines=Files.readAllLines(f);
-                for(int i=0;i<lines.size();i++)if(lines.get(i).matches(".*SET LOCAL (lock|statement|idle_in_transaction_session)_timeout.*"))
+                for(int i=0;i<lines.size();i++)if(lines.get(i).matches("(?i).*SET\\s+LOCAL\\s+(lock|statement|idle_in_transaction_session)_timeout.*"))
                     raw.append("\n  ").append(root.relativize(f)).append(':').append(i+1);
             }
         }
@@ -68,7 +68,7 @@ public final class ConfigurationChecks {
         runtimeMode();
     }
     /** IPN_ENV is parsed strictly; production refuses development-only components. */
-    private static void runtimeMode(){
+    private static void runtimeMode()throws Exception{
         check(RuntimeMode.parse("development")==RuntimeMode.DEVELOPMENT&&RuntimeMode.parse("production")==RuntimeMode.PRODUCTION,"modes parse");
         for(String bad:new String[]{null,"","Production","prod","development ","test"}){
             try{RuntimeMode.parse(bad);throw new AssertionError("accepted IPN_ENV="+bad);}catch(IllegalStateException expected){/* fails closed */}
@@ -82,6 +82,20 @@ public final class ConfigurationChecks {
         var ready=Map.of("IPN_ENV","production","IPN_RESPONSE_BACKEND","pkcs11",
             "IPN_GATEWAY_DB_URL","jdbc:postgresql://db.internal/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem");
         RuntimeMode.requireProductionReady(ready);
+        for(String address:new String[]{"127.0.0.1","10.0.0.1","172.16.0.1","192.168.1.1","[::1]","[fd00::1]"})
+            check(RuntimeMode.productionProblems(Map.of("IPN_HEALTH_BIND",address)).isEmpty(),"private health bind: "+address);
+        for(String address:new String[]{"0.0.0.0","[::]","8.8.8.8","[2001:4860::1]","169.254.1.1","localhost"})
+            check(!RuntimeMode.productionProblems(Map.of("IPN_HEALTH_BIND",address)).isEmpty(),"unsafe health bind: "+address);
+        Path secret=Files.createTempFile("ipn-preflight-", ".secret");
+        try{
+            var key=Map.of("IPN_TLS_KEY_PASSWORD_FILE",secret.toString());
+            Files.setPosixFilePermissions(secret,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            check(RuntimeMode.productionProblems(key).isEmpty(),"private password accepted");
+            Files.setPosixFilePermissions(secret,java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+            check(!RuntimeMode.productionProblems(key).isEmpty(),"world-readable password refused");
+        }finally{Files.deleteIfExists(secret);}
+        check(!RuntimeMode.productionProblems(Map.of("IPN_UNUSED_PKCS8","")).isEmpty(),"software key variable refused even if empty");
+        check(!RuntimeMode.productionProblems(Map.of("IPN_OTHER_BACKEND","development-file")).isEmpty(),"other development backend refused");
         check(RuntimeMode.productionProblems(Map.of("IPN_FINALITY_BACKEND","development-file")).size()==1,"finality software backend rejected");
         check(RuntimeMode.productionProblems(Map.of("IPN_FINALITY_BACKEND","pkcs11")).isEmpty(),"finality token backend accepted");
         try{RuntimeMode.requireProductionReady(Map.of("IPN_ENV","development"));throw new AssertionError("development env passed the production preflight");}
