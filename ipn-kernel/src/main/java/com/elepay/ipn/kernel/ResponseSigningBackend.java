@@ -12,7 +12,6 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.LinkOption;
-import java.nio.file.attribute.PosixFilePermission;
 import java.io.IOException;
 import java.util.Arrays;
 
@@ -41,6 +40,7 @@ public interface ResponseSigningBackend {
     static ResponseSigningBackend token(Path config,char[] pin,String pqAlias,String ecAlias)throws Exception{
         Provider provider;KeyStore store;
         try{
+            if(RuntimeMode.isProduction())SecretFiles.requirePrivate(config);
             if(pqAlias.equals(ecAlias))throw new IllegalArgumentException("distinct key aliases required");
             Provider base=Security.getProvider("SunPKCS11");
             if(base==null)throw new GeneralSecurityException("PKCS11 unavailable");
@@ -54,10 +54,7 @@ public interface ResponseSigningBackend {
     }
     static PrivateKey developmentFile(Path path,String algorithm)throws IOException,GeneralSecurityException{
         if(RuntimeMode.isProduction())throw new IllegalStateException("development key files forbidden in production");
-        if(!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))throw new IOException("regular secret file required");
-        var perms=Files.getPosixFilePermissions(path,LinkOption.NOFOLLOW_LINKS);
-        if(perms.stream().anyMatch(p->p!=PosixFilePermission.OWNER_READ&&p!=PosixFilePermission.OWNER_WRITE))
-            throw new IOException("private secret file permissions required");
+        SecretFiles.requirePrivate(path);
         byte[] raw;
         try(var in=Files.newInputStream(path,LinkOption.NOFOLLOW_LINKS)){raw=in.readNBytes(8193);}
         try{

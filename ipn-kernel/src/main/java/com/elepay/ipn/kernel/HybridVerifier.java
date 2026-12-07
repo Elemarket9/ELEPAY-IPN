@@ -25,6 +25,7 @@ public final class HybridVerifier {
     private static final int MAX_BODY = ProtocolLimits.MAX_MESSAGE_BYTES;
     private static final Duration MAX_SKEW = ProtocolLimits.MAX_SIGNATURE_SKEW;
     private final Clock clock;
+    private final SigningDomain domain;
     private final ECParameterSpec p256;
 
     /** The caller must resolve this pair from a trusted, current participant registry. */
@@ -56,7 +57,10 @@ public final class HybridVerifier {
     }
 
     public HybridVerifier(Clock clock) throws GeneralSecurityException {
-        this.clock=Objects.requireNonNull(clock);
+        this(clock,SigningDomain.current());
+    }
+    public HybridVerifier(Clock clock,SigningDomain domain) throws GeneralSecurityException {
+        this.clock=Objects.requireNonNull(clock);this.domain=Objects.requireNonNull(domain);
         var params=AlgorithmParameters.getInstance("EC");
         params.init(new ECGenParameterSpec("secp256r1"));
         p256=params.getParameterSpec(ECParameterSpec.class);
@@ -74,7 +78,7 @@ public final class HybridVerifier {
                 message.timestamp().isBefore(keys.validFrom()) || !message.timestamp().isBefore(keys.validUntil()) ||
                 Duration.between(now,message.timestamp()).abs().compareTo(MAX_SKEW)>0 ||
                 !isP256(keys.ecdsa())) return false;
-        byte[] input=signingInput(message);
+        byte[] input=signingInput(message,domain);
         try {
             return check("ML-DSA-65",keys.mlDsa(),input,pq.clone())
                 && check("SHA256withECDSA",keys.ecdsa(),input,classical.clone());
@@ -100,8 +104,11 @@ public final class HybridVerifier {
 
     /** Versioned, length-prefixed internal signing input; no implicit text normalization. */
     public static byte[] signingInput(Message m) {
+        return signingInput(m,SigningDomain.current());
+    }
+    public static byte[] signingInput(Message m,SigningDomain domain) {
         var out=new ByteArrayOutputStream();
-        field(out,"ELEPAY-IPN-INGRESS-V1".getBytes(StandardCharsets.UTF_8));
+        field(out,domain.ingress().getBytes(StandardCharsets.UTF_8));
         field(out,m.participant().getBytes(StandardCharsets.UTF_8));
         field(out,m.keyId().getBytes(StandardCharsets.UTF_8));
         field(out,m.operation().getBytes(StandardCharsets.UTF_8));

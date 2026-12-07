@@ -17,6 +17,7 @@ public final class VerifiedInbox {
     private VerifiedInbox(){}
     public record Entry(HybridVerifier.Message message,boolean valid,String securitySignal){}
     public static Entry read(Connection c,String actor,UUID id)throws SQLException{
+        SigningDomain.current().requireDatabase(c);
         try(var p=c.prepareStatement("SELECT * FROM native_locked_dispatch(?,?)")){
             p.setString(1,actor);p.setObject(2,id);
             try(var r=p.executeQuery()){

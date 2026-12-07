@@ -50,6 +50,9 @@ public enum RuntimeMode {
      */
     public static List<String> productionProblems(Map<String, String> env) {
         var problems = new ArrayList<String>();
+        if(("production".equals(env.get("IPN_ENV"))||env.containsKey("IPN_NETWORK_ID"))
+            && !SigningDomain.validNetworkId(env.get("IPN_NETWORK_ID")))
+            problems.add("IPN_NETWORK_ID must be an explicit lowercase network identifier");
         for (var e : new TreeMap<>(env).entrySet()) {
             String key = e.getKey(), value = e.getValue() == null ? "" : e.getValue();
             if (!key.startsWith("IPN_")) continue;
