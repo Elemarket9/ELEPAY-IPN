@@ -66,6 +66,30 @@ public final class ConfigurationChecks {
         databaseTls();
         cryptoAllowlist(root);
         runtimeMode();
+        planCachedQueriesUnchanged(root);
+    }
+    /** V064 moved hot functions into PL/pgSQL for plan reuse only: each query must match its previous definition exactly. */
+    private static void planCachedQueriesUnchanged(Path root)throws java.io.IOException{
+        Path dir=root.resolve("ipn-schema/src/main/resources/db/migration");
+        var files=new java.util.ArrayList<Path>();
+        try(Stream<Path> s=Files.list(dir)){s.filter(p->p.getFileName().toString().matches("V\\d+__.*\\.sql")).forEach(files::add);}
+        files.sort(java.util.Comparator.comparingInt(p->Integer.parseInt(p.getFileName().toString().replaceAll("^V(\\d+)__.*","$1"))));
+        String v064=Files.readString(dir.resolve("V064__plan_cached_dispatch.sql"));
+        for(String fn:new String[]{"claim_native_dispatch","claim_customer_review","claim_verified_cop","native_locked_dispatch"}){
+            String previous=null;
+            for(Path f:files){
+                if(f.getFileName().toString().startsWith("V064__"))break;
+                String text=Files.readString(f);
+                var m=Pattern.compile("CREATE (?:OR REPLACE )?FUNCTION "+fn+"\\(.*?AS \\$\\$(.*?)\\$\\$;",Pattern.DOTALL).matcher(text);
+                while(m.find())previous=m.group(1);
+            }
+            check(previous!=null,"previous definition of "+fn);
+            var now=Pattern.compile("FUNCTION "+fn+"\\(.*?AS \\$plan\\$(.*?)\\$plan\\$;",Pattern.DOTALL).matcher(v064);
+            check(now.find(),"V064 definition of "+fn);
+            String query=previous.strip().replaceAll(";$","").replaceAll("\\s+"," ");
+            check(now.group(1).replaceAll("\\s+"," ").contains(query),fn+": V064 must keep the query exactly; only the PL/pgSQL wrapper may change");
+        }
+        System.out.println("PASS: plan-cached dispatch functions keep their queries exactly");
     }
     /** IPN_ENV is parsed strictly; production refuses development-only components. */
     private static void runtimeMode()throws Exception{
