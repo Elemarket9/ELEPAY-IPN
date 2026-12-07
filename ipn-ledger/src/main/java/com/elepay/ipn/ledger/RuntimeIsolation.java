@@ -16,7 +16,7 @@ public final class RuntimeIsolation {
                   AND NOT has_schema_privilege(session_user,'public','CREATE')
                   AND NOT EXISTS(SELECT 1 FROM pg_roles other_role
                     WHERE other_role.rolname IN ('ipn_finality','ipn_emergency','ipn_maker','ipn_checker',
-                      'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness')
+                      'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness','ipn_claim_intake','ipn_claim_webhook')
                       AND pg_has_role(session_user,other_role.oid,'MEMBER'))
                   AND NOT EXISTS(
                     SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
@@ -28,7 +28,7 @@ public final class RuntimeIsolation {
                        'governance_proposals','governance_audit','customer_payment_observations',
                        'customer_review_requirements','customer_review_decisions','participants','participant_event_cursor',
                        'authenticated_requests','ingress_inbox','native_dispatch_leases','funding_instructions',
-                       'witness_alarms','recovery_reviews','recovery_approvals')
+                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references','id_claim_conversions','claim_credit_keys','id_claim_credit_receipts','id_claim_local_dispatch','id_claim_local_receipts','id_claim_local_releases','claim_discovery_keys','id_claim_discovery_audit','id_claim_discovery_references','claim_fx_keys','claim_fx_routes','claim_fx_quotes','claim_fx_bindings','claim_fx_execution_receipts','claim_fx_execution_proofs','claim_platform_principals','claim_platform_batches','claim_platform_batch_items','claim_platform_fx_requests','claim_webhook_principals','claim_webhook_events','claim_webhook_delivery','id_claim_funding_renewals','claim_effective_funding')
                     AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                       OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
@@ -43,6 +43,21 @@ public final class RuntimeIsolation {
                   AND NOT pg_has_role(current_user,'ipn_gateway','MEMBER')
                   AND NOT pg_has_role(current_user,'ipn_authority','MEMBER')
                   AND NOT has_function_privilege(current_user,'public.authority_record(text,uuid,text,jsonb)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_funding_record(uuid,text,uuid,text,text,text,text,bytea,bytea)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_redemption_record(uuid,uuid,text,text,text,text,text,text,uuid,uuid,text,text,bytea,bytea,bytea,bytea)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_credit_record(uuid,uuid,text,text,uuid,uuid,text,text,numeric,text,text,text,text,bytea,bytea)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_local_credit_record(uuid,uuid,text,text,uuid,uuid,text,text,numeric,text,text,bytea,bytea)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_discovery_read(uuid,text,text,text,text,integer,text,uuid,text,text,uuid,uuid,bytea,bytea,bytea,bytea)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_fx_record(uuid,uuid,text,uuid,text,text,numeric,text,text,uuid,numeric,text,text,bytea,bytea)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_fx_bind(uuid,uuid,text,uuid,text,integer,text,numeric,text,timestamptz,text)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_fx_execution_record(uuid,uuid,text,text,uuid,uuid,uuid,uuid,text,text,text,text,bytea,bytea,bytea,bytea)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_platform_status(text,uuid)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_platform_batch_submit(text,uuid,jsonb)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_platform_batch_status(text,uuid)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_platform_fx_submit(text,uuid,uuid,uuid,text,numeric)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_platform_fx_pending(text,integer)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_webhook_lease(integer)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_webhook_finish(uuid,uuid,boolean,integer)','EXECUTE')
                 FROM pg_roles WHERE rolname=current_user
                 """)) {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");

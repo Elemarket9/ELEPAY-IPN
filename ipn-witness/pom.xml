@@ -9,5 +9,6 @@
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-iso20022</artifactId></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-proof</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-claims</artifactId></dependency>
   </dependencies>
 </project>

@@ -34,7 +34,7 @@ public final class ParticipantProtocol {
             case "ipn.cop.pending" -> {          // seconds to wait for a lookup; 0 answers at once
                 if(!waitSeconds(value))throw new IllegalArgumentException("wait");
             }
-            case "ipn.status","ipn.delivery","ipn.finality","ipn.customer.review.status","ipn.settlement.proof" -> {
+            case "ipn.status","ipn.delivery","ipn.finality","ipn.customer.review.status","ipn.settlement.proof","ipn.claim.local.dispatch" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
             case "ipn.events","ipn.customer.alerts","ipn.liquidity.alerts" -> {

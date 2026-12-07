@@ -65,6 +65,7 @@ public final class NativeParticipantApi {
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
             case "/v1/liquidity/alerts" -> "ipn.liquidity.alerts".equals(op);
             case "/v1/finality" -> "ipn.finality".equals(op);
+            case "/v1/claims/local-dispatch" -> "ipn.claim.local.dispatch".equals(op);
             case "/v1/settlement-proof" -> "ipn.settlement.proof".equals(op);
             case "/v1/risk/customer-alerts" -> "ipn.customer.alerts".equals(op);
             case "/v1/risk/customer-review" -> "ipn.customer.review".equals(op);
@@ -93,6 +94,7 @@ public final class NativeParticipantApi {
             case "ipn.liquidity" -> liquidity(actor);
             case "ipn.liquidity.alerts" -> liquidityAlerts(actor,Long.parseLong(value));
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
+            case "ipn.claim.local.dispatch" -> localDispatch(actor,UUID.fromString(value));
             case "ipn.settlement.proof" -> settlementProof(actor,UUID.fromString(value));
             case "ipn.customer.alerts" -> customerAlerts(actor,Long.parseLong(value));
             case "ipn.customer.review" -> new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(message.requestId().toString())+"}");
@@ -101,6 +103,24 @@ public final class NativeParticipantApi {
         };
     }
     /** The bank's settlement proof for a settled credit it sent or received. The bank verifies it itself (ipn-proof). */
+    private Reply localDispatch(String actor,UUID attempt)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM public.gateway_claim_local_dispatch(?,?)")){
+            p.setString(1,actor);p.setObject(2,attempt);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                var deadline=r.getObject("post_until",java.time.OffsetDateTime.class);
+                String state=r.getString("state");
+                return new Reply(200,"{\"claimId\":"+quote(r.getString("claim_id"))+",\"attemptId\":"+quote(attempt.toString())+
+                    ",\"receiver\":"+quote(r.getString("receiver"))+",\"amount\":"+quote(r.getBigDecimal("amount").toPlainString())+
+                    ",\"currency\":\"GHS\",\"intentDigest\":"+quote(r.getString("intent_digest"))+",\"accountDigest\":"+quote(r.getString("account_digest"))+
+                    ",\"identityReference\":"+quote(r.getString("identity_reference"))+",\"ownershipReference\":"+quote(r.getString("ownership_reference"))+
+                    ",\"dispatchedAt\":"+quote(r.getObject("dispatched_at",java.time.OffsetDateTime.class).toInstant().toString())+
+                    ",\"postUntil\":"+quote(deadline==null?null:deadline.toInstant().toString())+
+                    ",\"action\":"+quote(deadline==null?"INQUIRY_ONLY":"POST_ONCE_IF_VERIFIED")+",\"state\":"+quote(state)+"}");
+            }
+        }
+    }
     private Reply settlementProof(String actor,UUID transfer)throws SQLException{
         try(var c=source.getConnection()){
             var proof=com.elepay.ipn.proof.SettlementProofs.load(c,actor,transfer);

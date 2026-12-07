@@ -1,0 +1,106 @@
+package com.elepay.ipn.clearing;
+
+import com.elepay.ipn.kernel.*;
+import com.elepay.ipn.ledger.ClaimReservations;
+import com.elepay.ipn.ledger.RuntimeIsolation;
+import java.sql.SQLException;
+import java.sql.Types;
+import java.util.*;
+import javax.sql.DataSource;
+
+/** All completion state is durable in existing immutable receipts. In-memory page cursors only improve fairness. */
+public final class ClaimRecoveryWorker{
+    private enum Action{RESERVE,EXPIRE,FINISH_LOCAL}
+    private final DataSource db;
+    private final ClaimReservations reservations;
+    private final String actor;
+    private final int limit;
+    private final Map<Action,UUID> cursors=new EnumMap<>(Action.class);
+    public record Pass(int examined,int completed,int deferred){}
+    public record Backlog(long staleFunding,long unknownLocalCredit,long expiredUnreleased){}
+    public ClaimRecoveryWorker(DataSource db,String actor,int limit)throws SQLException{
+        this.db=Objects.requireNonNull(db);ParticipantProtocol.validateActor(actor);
+        if(limit<1||limit>1000)throw new IllegalArgumentException("claim recovery page");
+        this.actor=actor;this.limit=limit;this.reservations=new ClaimReservations(db);
+        RuntimeIsolation.check(db);
+    }
+    public Pass runOnce()throws SQLException{
+        WorkerRecovery.check(db);
+        int examined=0,completed=0,deferred=0;
+        // Give local credit completion and expiry their own pages rather than starving them behind intake.
+        for(var action:List.of(Action.FINISH_LOCAL,Action.EXPIRE,Action.RESERVE)){
+            var candidates=page(action,cursors.get(action));
+            for(UUID id:candidates){
+                examined++;
+                try{
+                    switch(action){
+                        case RESERVE->reservations.reserve(id);
+                        case EXPIRE->reservations.expire(id);
+                        case FINISH_LOCAL->reservations.finishLocal(id);
+                    }
+                    completed++;
+                }catch(SQLException e){
+                    // Never suppress infrastructure, privilege, or unexpected database errors.
+                    String state=e.getSQLState();
+                    if(state==null||!Set.of("P3403","P3404","P3405","P3407","P3501","P3503","P1001").contains(state))throw e;
+                    deferred++;
+                }
+                cursors.put(action,id);
+            }
+            if(candidates.size()<limit)cursors.remove(action);
+        }
+        return new Pass(examined,completed,deferred);
+    }
+    private List<UUID> page(Action action,UUID after)throws SQLException{
+        try(var c=db.getConnection()){
+            SigningDomain.current().requireDatabase(c);
+            try(var p=c.prepareStatement("SELECT claim_id FROM public.claim_worker_candidates(?,?,?,?)")){
+                p.setString(1,actor);p.setString(2,action.name());
+                if(after==null)p.setNull(3,Types.OTHER);else p.setObject(3,after);
+                p.setInt(4,limit);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                var result=new ArrayList<UUID>();
+                try(var r=p.executeQuery()){while(r.next())result.add(r.getObject(1,UUID.class));}
+                return List.copyOf(result);
+            }
+        }
+    }
+    public Backlog backlog()throws SQLException{
+        try(var c=db.getConnection()){
+            SigningDomain.current().requireDatabase(c);
+            try(var p=c.prepareStatement("SELECT * FROM public.claim_worker_backlog(?)")){
+                p.setString(1,actor);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                try(var r=p.executeQuery()){
+                    if(!r.next())throw new SQLException("missing claim backlog");
+                    return new Backlog(r.getLong(1),r.getLong(2),r.getLong(3));
+                }
+            }
+        }
+    }
+    public static void main(String[] args)throws Exception{
+        Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
+        if(args.length!=1)throw new IllegalArgumentException("claim-clearing-production PARTICIPANT");
+        if(System.getenv().keySet().stream().anyMatch(k->k.endsWith("_DB_URL")&&!k.equals("IPN_DB_URL"))||
+            System.getenv().containsKey("IPN_OWNER_URL"))throw new IllegalStateException("isolated clearing host required");
+        var worker=new ClaimRecoveryWorker(Database.dataSource("IPN_DB"),args[0],Settings.getInt(Settings.Key.CLEARING_PAYMENT_BATCH));
+        int poll=Settings.getInt(Settings.Key.CLEARING_SWEEP_MS);
+        Backlog last=null;
+        long lastSample=0;
+        long sampleInterval=java.time.Duration.ofSeconds(Settings.getInt(Settings.Key.CLEARING_METRICS_WINDOW_SECONDS)).toNanos();
+        while(!Thread.currentThread().isInterrupted()){
+            try{
+                var pass=worker.runOnce();
+                if(pass.examined()>0)System.out.println("Claim recovery pass: "+pass);
+                long now=System.nanoTime();
+                if(last==null||now-lastSample>=sampleInterval){
+                    var backlog=worker.backlog();
+                    if(!backlog.equals(last))System.out.println("Claim recovery backlog: "+backlog);
+                    last=backlog;lastSample=now;
+                }
+            }catch(SQLException failure){
+                System.err.println("Claim recovery unavailable: "+Objects.toString(failure.getSQLState(),"unknown"));
+                // The next pass rechecks journal and recovery fences. No money operation is retried blindly.
+            }
+            Thread.sleep(poll);
+        }
+    }
+}
