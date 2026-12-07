@@ -345,7 +345,7 @@ public final class Witness {
                         !credit.receiver().equals(receiver)||credit.amount().compareTo(intent.amount())!=0||
                         !com.elepay.ipn.claims.ClaimAccount.digest(domain,receiver,credit.creditorAccount()).equals(a.accountDigest()))
                         throw new java.security.GeneralSecurityException("claim payment destination");
-                }catch(java.io.IOException|javax.xml.parsers.ParserConfigurationException e){throw new java.security.GeneralSecurityException("claim payment parsing",e);}
+                }catch(java.io.IOException|javax.xml.parsers.ParserConfigurationException|org.xml.sax.SAXException e){throw new java.security.GeneralSecurityException("claim payment parsing",e);}
                 return true;
             }
         }
