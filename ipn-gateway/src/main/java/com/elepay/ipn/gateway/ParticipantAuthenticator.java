@@ -101,6 +101,7 @@ public final class ParticipantAuthenticator {
                     return false;
                 }
                 c.commit();
+                if (claim==Claim.NEW) com.elepay.ipn.kernel.Database.wakeAfterCommit(c,"SELECT gateway_wake(?,?)",actor,message.requestId());
                 return true;
             } catch (SQLException | RuntimeException | Error e) {
                 try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }

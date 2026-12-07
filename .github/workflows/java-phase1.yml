@@ -137,3 +137,9 @@ jobs:
           IPN_OWNER_USER: ipn_owner
           IPN_OWNER_PASSWORD: disposable-ci-owner-password
         run: java -cp "$IPN_CP" com.elepay.ipn.verification.WitnessChecks
+      - name: Measure commit throughput with a synchronous standby
+        # Last: it attaches a standby and makes the CI database synchronous, then always resets it.
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          IPN_OWNER_PASSWORD: disposable-ci-owner-password
+        run: bash scripts/check-sync-standby-commit.sh

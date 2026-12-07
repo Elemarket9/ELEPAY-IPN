@@ -121,4 +121,23 @@ public final class Database {
         if (value == null || value.isBlank()) throw new IllegalStateException("Missing "+name);
         return value;
     }
+
+    /**
+     * Sends a wake-up after the caller's transaction has committed: {@code sql} must call one of the V063 wake
+     * functions, which only NOTIFY. It runs in its own autocommit statement that writes nothing, so it never holds
+     * PostgreSQL's notification lock across a WAL flush or a standby acknowledgement. Failure is reported and
+     * ignored: a lost wake-up costs one poll interval, never correctness.
+     */
+    public static void wakeAfterCommit(java.sql.Connection c, String sql, Object... args) {
+        try {
+            if (!c.getAutoCommit()) c.setAutoCommit(true);
+            try (var p = c.prepareStatement(sql)) {
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                for (int i = 0; i < args.length; i++) p.setObject(i + 1, args[i]);
+                p.execute();
+            }
+        } catch (java.sql.SQLException e) {
+            System.err.println("Wake-up not sent (" + e.getSQLState() + "); the receiver will poll");
+        }
+    }
 }

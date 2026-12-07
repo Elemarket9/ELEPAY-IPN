@@ -40,7 +40,22 @@ public final class IndependentAuthority {
              OR has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
             """)){if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("independent authority role required");}
     }
+    /**
+     * Verifies one admitted message and records the verdict, then wakes that bank's clearing worker after the
+     * commit (V063). If verification fails the queue claim is released so another pass, or another authority
+     * process, takes it at once.
+     */
     public void verify(String actor,UUID request)throws SQLException{
+        try{verifyOnce(actor,request);}
+        catch(SQLException|RuntimeException failure){
+            try(var c=db.getConnection();var p=c.prepareStatement("SELECT authority_release(?,?)")){
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,request);p.execute();
+            }catch(SQLException release){failure.addSuppressed(release);}
+            throw failure;
+        }
+        try(var c=db.getConnection()){com.elepay.ipn.kernel.Database.wakeAfterCommit(c,"SELECT authority_wake(?)",actor);}
+    }
+    private void verifyOnce(String actor,UUID request)throws SQLException{
         if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&fixtureOperations)throw new IllegalStateException("fixture authority forbidden in production");
         long started=System.nanoTime();
         try(var c=db.getConnection()){

@@ -43,6 +43,7 @@ public final class PostgresChecks {
         run("scoped deadline sweep and concurrent late acceptance",this::scopedDeadline);
         run("operator overdue sweep is per sending bank",this::sweepBySender);
         run("audit log lines and health endpoint",this::operability);
+        run("no NOTIFY inside a writing transaction",this::noNotifyInCommit);
         run("concurrent duplicate reserves once",this::duplicate);
         run("concurrent prefund cannot overdraw",this::prefund);
         run("concurrent accept/reject commits only one outcome",this::decisions);
@@ -175,6 +176,18 @@ public final class PostgresChecks {
             return client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+port+"/health"))
                 .timeout(java.time.Duration.ofSeconds(5)).GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString());
         }
+    }
+
+    /** V063: PostgreSQL serializes commits that NOTIFY, so only the after-commit wake functions may call pg_notify,
+     *  and none of them may run as a trigger (inside the writing transaction). */
+    private void noNotifyInCommit() throws Exception {
+        var found=new java.util.TreeSet<String>();
+        try(var c=admin.getConnection();var st=c.createStatement();var r=st.executeQuery(
+                "SELECT p.proname,p.prorettype='trigger'::regtype FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+               +"WHERE n.nspname='public' AND p.prosrc ~* 'pg_notify|\\mNOTIFY\\M'")){
+            while(r.next())found.add(r.getString(1)+(r.getBoolean(2)?" (trigger)":""));
+        }
+        verify(found.equals(java.util.Set.of("authority_wake","clearing_wake_cop","gateway_wake")),"only after-commit wake functions notify: "+found);
     }
 
     private void duplicate() throws Exception {
