@@ -19,7 +19,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The four partner steps over the real participant gateway (V088): find a claim by reference for a verified person,
+ * The four partner steps over the real participant gateway (V089): find a claim by reference for a verified person,
  * redeem it into an owned account, follow it, and confirm the customer credit. The bank / mobile money issuer runs
  * its own NIA identity check under a separate institution-operated identity credential.
  */

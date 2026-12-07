@@ -12,7 +12,7 @@ import java.util.*;
 import javax.sql.DataSource;
 
 /**
- * Claim gateway authority (V088). Takes partner submissions the participant gateway admitted (lookup, redemption,
+ * Claim gateway authority (V089). Takes partner submissions the participant gateway admitted (lookup, redemption,
  * credit receipt), re-verifies the participant's own signature from the immutable inbox, then hands the embedded
  * evidence to the existing independent verifiers. The submitting participant is always the authenticated sender:
  * a body can never name another institution. Runs with the isolated authority login; it holds no private keys and
