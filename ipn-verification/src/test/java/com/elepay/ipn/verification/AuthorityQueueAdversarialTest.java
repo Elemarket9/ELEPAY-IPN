@@ -129,22 +129,31 @@ class AuthorityQueueAdversarialTest extends AdversarialFixture {
         }
     }
 
-    /** Copies one verified request {@code n} times as history (owner fixture; triggers and keys bypassed). */
+    /**
+     * Copies one verified request {@code n} times as history (owner fixture; triggers and keys bypassed). The copy
+     * runs as one fixed PL/pgSQL block that quotes every identifier; values arrive through a bound statement.
+     */
     private void copyVerifiedHistory(String participant, UUID seed, int n) throws SQLException {
         try (var c = owner.getConnection(); var s = c.createStatement()) {
             c.setAutoCommit(false);
             s.execute("SET LOCAL session_replication_role=replica");
             s.execute("DROP TABLE IF EXISTS adv_history");
-            s.execute("CREATE TABLE adv_history AS SELECT gen_random_uuid() AS id, g FROM generate_series(1," + n + ") g");
-            for (String table : new String[]{"authenticated_requests", "ingress_inbox", "financial_authorizations"}) {
-                var cols = new ArrayList<String>();
-                try (var r = s.executeQuery("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='" + table
-                        + "' AND is_generated='NEVER' ORDER BY ordinal_position")) { while (r.next()) cols.add(r.getString(1)); }
-                var select = new ArrayList<String>();
-                for (String col : cols) select.add(col.equals("request_id") ? "h.id" : "t." + col);
-                s.execute("INSERT INTO " + table + "(" + String.join(",", cols) + ") SELECT " + String.join(",", select)
-                    + " FROM " + table + " t CROSS JOIN adv_history h WHERE t.participant='" + participant + "' AND t.request_id='" + seed + "'");
+            s.execute("CREATE TABLE adv_history(id uuid PRIMARY KEY, participant text NOT NULL, seed uuid NOT NULL)");
+            try (var p = c.prepareStatement("INSERT INTO adv_history SELECT gen_random_uuid(),?,? FROM generate_series(1,?)")) {
+                p.setString(1, participant); p.setObject(2, seed); p.setInt(3, n); p.executeUpdate();
             }
+            s.execute("""
+                DO $$
+                DECLARE t text; cols text; sel text;
+                BEGIN
+                  FOREACH t IN ARRAY ARRAY['authenticated_requests','ingress_inbox','financial_authorizations'] LOOP
+                    SELECT string_agg(format('%I',column_name),',' ORDER BY ordinal_position),
+                           string_agg(CASE WHEN column_name='request_id' THEN 'h.id' ELSE format('t.%I',column_name) END,',' ORDER BY ordinal_position)
+                      INTO cols,sel FROM information_schema.columns
+                     WHERE table_schema='public' AND table_name=t AND is_generated='NEVER';
+                    EXECUTE format('INSERT INTO %I(%s) SELECT %s FROM %I t JOIN adv_history h ON t.participant=h.participant AND t.request_id=h.seed',t,cols,sel,t);
+                  END LOOP;
+                END $$""");
             c.commit();
         }
         exec(owner, "ANALYZE authenticated_requests"); exec(owner, "ANALYZE authority_queue");

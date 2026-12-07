@@ -21,12 +21,13 @@ hba=$(pg -d postgres -Atc 'SHOW hba_file')
 docker exec -u root "$POSTGRES_CONTAINER" sh -c "printf 'host replication ipn_owner 127.0.0.1/32 scram-sha-256\n' >> '$hba'"
 pg -d postgres -c "SELECT pg_reload_conf()" >/dev/null
 image=$(docker inspect -f '{{.Config.Image}}' "$POSTGRES_CONTAINER")
-# Shares the primary's network namespace: the primary is 127.0.0.1:5432, the standby listens on 5433.
+# Shares the primary's network namespace: the primary is 127.0.0.1:5432, the standby listens on 5433. The base
+# backup copies the primary's ALTER SYSTEM settings, including TLS files that exist only in its container: ssl=off.
 docker run -d --name "$standby" --network "container:$POSTGRES_CONTAINER" --user postgres -e PGPASSWORD="$IPN_OWNER_PASSWORD" \
   --entrypoint bash "$image" -c 'set -e; d=/tmp/ipn-standby
     pg_basebackup -h 127.0.0.1 -p 5432 -U ipn_owner -D "$d" -R -X stream -c fast
     echo "primary_conninfo = '"'"'host=127.0.0.1 port=5432 user=ipn_owner application_name=ipn_ci_standby'"'"'" >> "$d/postgresql.auto.conf"
-    exec postgres -D "$d" -p 5433 -c listen_addresses=127.0.0.1 -c hot_standby=on' >/dev/null
+    exec postgres -D "$d" -p 5433 -c listen_addresses=127.0.0.1 -c hot_standby=on -c ssl=off' >/dev/null
 for i in $(seq 1 120); do
   state=$(pg -d postgres -Atc "SELECT state FROM pg_stat_replication WHERE application_name='ipn_ci_standby'" || true)
   [[ "$state" == streaming ]] && break
