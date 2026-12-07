@@ -104,8 +104,28 @@ export class ScopeError extends Error{}
 function requireScope(payload,scope){
  if(object(payload)&&payload.scope!==scope)throw new ScopeError("Response does not match the active authorization scope");
 }
+const NATIVE_SECTIONS=new Set(["liquidity","events","risk","liquidityAlerts","directory"]);
+function decodeNative(key,payload,previousCursor){
+ if(!NATIVE_SECTIONS.has(key)||payload.section!==key||payload.cursor!==cursor(previousCursor)||
+ typeof payload.nativeBodyBase64!=="string"||payload.nativeBodyBase64.length>1398104)throw new Error("Invalid native read correlation");
+ const bytes=Uint8Array.from(atob(payload.nativeBodyBase64),c=>c.charCodeAt(0));
+ if(!bytes.length||bytes.length>1048576)throw new Error("Invalid native read size");
+ const source=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+ // Native IPN emits cursor/sequence as JSON integers, including values beyond JS safe integers.
+ // Modern browsers expose the original number lexeme. If unavailable, reject unsafe values rather than round.
+ const data=JSON.parse(source,(field,value,context)=>{
+   if((field==="sequence"||field==="nextCursor")&&typeof value==="number"){
+     if(context?.source!==undefined)return cursor(context.source);
+     return cursor(value);
+   }
+   return value;
+ });
+ if(!object(data))throw new Error("Invalid native data");
+ return {schema:"ipn-portal-data-v1",scope:payload.scope,asOf:payload.asOf,data};
+}
 export function parseSection(key,payload,scope,previousCursor="0"){
  requireScope(payload,scope);
+ if(object(payload)&&payload.schema==="ipn-portal-native-read-v1")payload=decodeNative(key,payload,previousCursor);
  if(!has(SECTIONS,key)||!object(payload)||payload.schema!=="ipn-portal-data-v1"||payload.scope!==scope||
  !validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||!object(payload.data))throw new Error("Invalid or out-of-scope data");
  const spec=SECTIONS[key],data=payload.data;

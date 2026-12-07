@@ -40,7 +40,7 @@ const server=createServer(async(req,res)=>{
   if(mode==="denied"){json({},401);return;}
   if(req.method==="GET"){
    switch(url.pathname){
-    case "/read/liquidity":data({available:"9999999999999999.0001",reserved:"0.0000",currency:"GHS"},mode==="foreign"?foreign:scope);return;
+    case "/read/liquidity":json({schema:"ipn-portal-native-read-v1",scope:mode==="foreign"?foreign:scope,section:"liquidity",cursor:"0",asOf:stamp,nativeBodyBase64:Buffer.from(JSON.stringify({available:"9999999999999999.0001",reserved:"0.0000",currency:"GHS"})).toString("base64")});return;
     case "/read/events":{
      const cursor=url.searchParams.get("cursor");
      if(cursor===null){data({events:[{sequence:"9007199254740993",transferId:receipt,kind:"RESERVED",amount:"2.0000",currency:"GHS"},{sequence:"9007199254740994",transferId:second,kind:"SETTLED",amount:"3.0000",currency:"GHS"}],nextCursor:"9007199254740994"});return;}

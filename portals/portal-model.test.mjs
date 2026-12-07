@@ -68,3 +68,17 @@ test("a mismatched authorization scope has a distinct fatal error",()=>{
 });
 
 test("record details only show approved fields and transfer evidence references",async()=>{const {recordDetails,evidenceReference}=await import("./portal-model.mjs");const transferId="12345678-1234-1234-1234-123456789abc";const item={transferId,amount:"3.0001",currency:"GHS",secret:"never display"};const fields=recordDetails("events",item);assert.ok(fields.some(([name,value])=>name==="Amount"&&value==="GHS 3.0001"));assert.ok(!JSON.stringify(fields).includes("never display"));assert.equal(evidenceReference("events",item),transferId);assert.equal(evidenceReference("participants",item),null);assert.equal(evidenceReference("risk",{transferId:"invalid"}),null);assert.throws(()=>recordDetails("network",item));});
+
+test("native read envelopes are correlated and preserve safe numeric cursors",()=>{
+ const p={schema:"ipn-portal-native-read-v1",scope:"TEST-A",section:"events",cursor:"0",asOf:"2026-01-01T00:00:00Z",nativeBodyBase64:btoa('{"events":[{"sequence":42,"amount":"2.0000","currency":"GHS"}],"nextCursor":42}')};
+ const result=parseSection("events",p,"TEST-A");assert.equal(result.next,"42");assert.equal(result.items[0].sequence,"42");
+ assert.throws(()=>parseSection("risk",p,"TEST-A"));assert.throws(()=>parseSection("events",p,"TEST-A","1"));
+ assert.throws(()=>parseSection("events",{...p,nativeBodyBase64:"!invalid!"},"TEST-A"));
+ assert.throws(()=>parseSection("events",p,"OTHER"));
+});
+test("native unsafe cursor is exact or rejected on older engines, never rounded",()=>{
+ const p={schema:"ipn-portal-native-read-v1",scope:"TEST-A",section:"events",cursor:"0",asOf:"2026-01-01T00:00:00Z",nativeBodyBase64:btoa('{"events":[{"sequence":9007199254740993}],"nextCursor":9007199254740993}')};
+ let supported=false;JSON.parse("1",(_k,v,ctx)=>{supported=ctx?.source==="1";return v;});
+ if(supported){const r=parseSection("events",p,"TEST-A");assert.equal(r.next,"9007199254740993");assert.equal(r.items[0].sequence,"9007199254740993");}
+ else assert.throws(()=>parseSection("events",p,"TEST-A"));
+});
