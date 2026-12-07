@@ -28,7 +28,7 @@ public final class RuntimeIsolation {
                        'governance_proposals','governance_audit','customer_payment_observations',
                        'customer_review_requirements','customer_review_decisions','participants','participant_event_cursor',
                        'authenticated_requests','ingress_inbox','native_dispatch_leases','funding_instructions',
-                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references','id_claim_conversions','claim_credit_keys','id_claim_credit_receipts','id_claim_local_dispatch','id_claim_local_receipts','id_claim_local_releases','claim_discovery_keys','id_claim_discovery_audit','id_claim_discovery_references','claim_fx_keys','claim_fx_routes','claim_fx_quotes','claim_fx_bindings','claim_fx_execution_receipts','claim_fx_execution_proofs','claim_platform_principals','claim_platform_batches','claim_platform_batch_items','claim_platform_fx_requests','claim_webhook_principals','claim_webhook_events','claim_webhook_delivery','id_claim_funding_renewals','claim_effective_funding')
+                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references','id_claim_conversions','claim_credit_keys','id_claim_credit_receipts','id_claim_local_dispatch','id_claim_local_receipts','id_claim_local_releases','claim_discovery_keys','id_claim_discovery_audit','id_claim_discovery_references','claim_fx_keys','claim_fx_routes','claim_fx_quotes','claim_fx_bindings','claim_fx_execution_receipts','claim_fx_execution_proofs','claim_platform_principals','claim_platform_batches','claim_platform_batch_items','claim_platform_fx_requests','claim_webhook_principals','claim_webhook_events','claim_webhook_delivery','id_claim_funding_renewals','claim_effective_funding','claim_local_noncredit_keys','id_claim_local_noncredit','id_claim_local_noncredit_refs')
                     AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                       OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
@@ -60,6 +60,7 @@ public final class RuntimeIsolation {
                   AND NOT has_function_privilege(current_user,'public.claim_platform_fx_pending(text,integer)','EXECUTE')
                   AND NOT has_function_privilege(current_user,'public.claim_webhook_lease(integer)','EXECUTE')
                   AND NOT has_function_privilege(current_user,'public.claim_webhook_finish(uuid,uuid,boolean,integer)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_local_noncredit_record(uuid,uuid,text,text,text,uuid,uuid,uuid,text,text,numeric,text,text,bytea,bytea,bytea,bytea)','EXECUTE')
                 FROM pg_roles WHERE rolname=current_user
                 """)) {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");
