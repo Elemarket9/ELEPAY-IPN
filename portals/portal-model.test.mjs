@@ -135,3 +135,17 @@ test("regulatory publication is restricted to its signed date range and session"
  assert.throws(()=>parseSection("statistics",{...p,from:"2026-01-02",to:"2026-01-02"},"TEST-A"));
  assert.throws(()=>parseSection("statistics",p,"OTHER"));assert.throws(()=>parseSection("liquidity",p,"TEST-A"));
 });
+
+test("witness observations distinguish no alarms from no settlement statements",()=>{
+ const data={schema:"ipn-witness-observation-v1",alarmCount:"0",sequence:"0",head:"0".repeat(64),fundings:"0",fundingsDigest:"0".repeat(64),shards:"",statementsSeen:"0",statementsMatched:"0",latestMatchedStatement:null,alarms:[]};
+ const p={schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"reconciliation",asOf:"2026-01-01T00:00:00Z",dataBase64:btoa(JSON.stringify(data))};
+ assert.equal(parseSection("reconciliation",p,"TEST-A").items[1].status,"No statements");
+ assert.throws(()=>parseSection("reconciliation",p,"OTHER"));
+ assert.throws(()=>parseSection("incidents",p,"TEST-A"));
+});
+test("incident observation is a bounded participant page including empty pages",()=>{
+ const data={schema:"ipn-incident-observation-v1",participant:"BANK-A",after:"12",through:"12",pageFull:false,incidents:[]};
+ const p={schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"incidents",asOf:"2026-01-01T00:00:00Z",dataBase64:btoa(JSON.stringify(data))};
+ const out=parseSection("incidents",p,"TEST-A");assert.equal(out.items.length,0);assert.match(out.observationNote,/BANK-A.*12/);
+ assert.throws(()=>parseSection("incidents",{...p,dataBase64:btoa(JSON.stringify({...data,through:"13"}))},"TEST-A"));
+});

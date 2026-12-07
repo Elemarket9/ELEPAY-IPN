@@ -70,6 +70,8 @@ public final class PortalService {
         URI origin=origin(c.get("public.origin"));
         boolean operator=c.p.containsKey("operator.connector.origin");
         boolean oversight=c.p.containsKey("publication.file");
+        boolean reconciliation=(operator||oversight)&&c.p.containsKey("reconciliation.file");
+        boolean incidents=(operator||oversight)&&c.p.containsKey("incidents.file");
         if(operator&&oversight)throw new IllegalArgumentException("separate oversight portal required");
         URI connector=operator||oversight?null:origin(c.get("connector.origin"));
         var client=operator||oversight?null:client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
@@ -110,7 +112,11 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,oversight?oversightManifest(account,c.get("environment.label")):operator?operatorManifest(account,c.get("environment.label")):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
+            }
+            if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
+                String kind=path.substring(6);audit(account.user,"observation."+kind);
+                json(x,200,readObservation(c,kind,account.scope));return;
             }
             if(oversight){
                 if(!"GET".equals(method)||!"/read/statistics".equals(path)||query!=null)throw new Denied(404);
@@ -228,18 +234,34 @@ public final class PortalService {
     private static boolean allowedOperator(Staff a,String action){
         return a.sections.stream().anyMatch(p->OPERATOR.getOrDefault(p,Set.of()).contains(action));
     }
-    private static String oversightManifest(Staff a,String environment){
+    private static String readObservation(Config c,String kind,String scope)throws Exception{
+        var pins=properties(c.path(kind+".trust.file"));
+        if(!"false".equals(pins.getProperty("revoked")))throw new Denied(503);
+        var pq=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pins.getProperty("pq.spki"))));
+        var ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pins.getProperty("ec.spki"))));
+        return com.elepay.ipn.kernel.EvidencePublication.read(c.path(kind+".file"),kind,scope,pins.getProperty("key.id"),pq,ec,Instant.now(),
+            Duration.ofSeconds(c.number(kind+".max.age.seconds",1,604800)),Instant.parse(pins.getProperty("valid.from")),
+            Instant.parse(pins.getProperty("valid.until")),SigningDomain.current());
+    }
+    private static String observationRoutes(boolean reconciliation,boolean incidents,boolean statistics){
+        var routes=new StringJoiner(",","{","}");
+        if(statistics)routes.add("\"statistics\":\"/read/statistics\"");
+        if(reconciliation)routes.add("\"reconciliation\":\"/read/reconciliation\"");
+        if(incidents)routes.add("\"incidents\":\"/read/incidents\"");
+        return routes.toString();
+    }
+    private static String oversightManifest(Staff a,String environment,boolean reconciliation,boolean incidents){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"oversight\"],\"endpoints\":{\"oversight\":{\"statistics\":\"/read/statistics\"}}}";
+            "\",\"views\":[\"oversight\"],\"endpoints\":{\"oversight\":"+observationRoutes(reconciliation,incidents,true)+"}}";
     }
-    private static String operatorManifest(Staff a,String environment){
+    private static String operatorManifest(Staff a,String environment,boolean reconciliation,boolean incidents){
         String role=a.sections.stream().filter(OPERATOR::containsKey).findFirst().orElseThrow();
         var operations=new StringJoiner(",","[","]");
         OPERATOR.get(role).stream().sorted().forEach(op->operations.add("\""+op+"\""));
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":{}},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+"}";
+            "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":"+observationRoutes(reconciliation,incidents,false)+"},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+"}";
     }
     private static String manifest(Staff a,String environment,boolean reviewEnabled){
         var endpoints=new StringJoiner(",","{","}");var inquiries=new StringJoiner(",","{","}");

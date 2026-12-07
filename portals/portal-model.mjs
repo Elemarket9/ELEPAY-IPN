@@ -14,7 +14,7 @@ export const SECTIONS=Object.freeze({
  directory:{title:"Routable institutions",array:"participants",fields:[["id","Participant ID"],["name","Institution"],["type","Type"]]},
  participants:{title:"Participant health",array:"participants",fields:[["id","Participant ID"],["name","Institution"],["type","Type"],["status","State"],["lastSeen","Last seen"]]},
  settlements:{title:"Settlement records",array:"settlements",fields:[["transferId","Transfer"],["status","State"],["amount","Amount","money"],["settledAt","Recorded at"],["proofStatus","Evidence state"]]},
- incidents:{title:"Security incidents",array:"incidents",fields:[["id","Incident"],["participant","Scope"],["severity","Severity"],["status","State"],["raisedAt","Raised"]]},
+ incidents:{title:"Published security incident page",array:"incidents",fields:[["sequence","Through sequence"],["participant","Scope"],["hardCount","Hard signals"],["softCount","Soft signals"],["action","Recorded action"],["raisedAt","Raised"],["anchor","Event anchor"]]},
  governance:{title:"Governance evidence",array:"proposals",fields:[["id","Reference"],["scope","Scope"],["action","Action"],["status","State"],["createdAt","Created"]]},
  reconciliation:{title:"Reconciliation evidence",array:"checks",fields:[["check","Check"],["status","Result"],["asOf","As of"],["detail","Detail"]]},
  statistics:{title:"Published daily network statistics",array:"statistics",fields:[["day","Business day"],["submitted","Submitted"],["settled","Settled"],["rejected","Rejected"],["in_flight","In flight"],["settled_value","Settled value (GHS)"],["median_settle_ms","Median settlement (ms)"],["p95_settle_ms","p95 settlement (ms)"],["participants_active","Active senders"]]},
@@ -140,6 +140,7 @@ function decodeNative(key,payload,previousCursor){
 export function parseSection(key,payload,scope,previousCursor="0"){
  requireScope(payload,scope);
  if(object(payload)&&payload.schema==="ipn-portal-native-read-v1")payload=decodeNative(key,payload,previousCursor);
+ if(object(payload)&&payload.schema==="ipn-portal-observation-v1")payload=decodeObservation(key,payload,previousCursor);
  if(object(payload)&&payload.schema==="ipn-portal-publication-v1"){
    if(key!=="statistics"||previousCursor!=="0"||typeof payload.reportBase64!=="string"||payload.reportBase64.length>350000)throw new Error("Invalid publication");
    const report=parseReport(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.reportBase64),c=>c.charCodeAt(0))),"daily-statistics");
@@ -158,7 +159,7 @@ export function parseSection(key,payload,scope,previousCursor="0"){
    if(BigInt(candidate)<BigInt(previous)|| (items.length>0&&candidate===previous))throw new Error("Non-advancing cursor");
    if(items.length>0)next=candidate;
  }
- return {asOf:payload.asOf,items,currency:data.currency,next,period:payload.period};
+ return {asOf:payload.asOf,items,currency:data.currency,next,period:payload.period,observationNote:payload.observationNote};
 }
 
 // Only visible fields are searchable. No unapproved response properties are exposed.
@@ -260,4 +261,45 @@ export function parseReport(raw,operation){
  p.columns.some((c,i)=>c!==columns[i])||!Array.isArray(p.rows)||p.rows.length>10000||
  p.rows.some(row=>!Array.isArray(row)||row.length!==columns.length||row.some(v=>v!==null&&(typeof v!=="string"||!/^[A-Za-z0-9_.:-]{1,128}$/.test(v)))))throw new Error("Invalid structured report");
  return {columns:[...columns],rows:p.rows,asOf:p.asOf};
+}
+
+function decodeObservation(key,p,previous){
+ if(!["reconciliation","incidents"].includes(key)||p.section!==key||previous!=="0"||
+ typeof p.dataBase64!=="string"||p.dataBase64.length>350000||!Number.isFinite(Date.parse(p.asOf)))throw new Error("Invalid observation");
+ const raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(p.dataBase64),c=>c.charCodeAt(0))));
+ if(!object(raw))throw new Error("Invalid observation data");
+ const count=v=>{if(typeof v!=="string")throw new Error("Observation count");return cursor(v);};
+ const hash=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
+ let data;
+ if(key==="reconciliation"){
+  if(raw.schema!=="ipn-witness-observation-v1"||!hash(raw.head)||!hash(raw.fundingsDigest)||
+   typeof raw.shards!=="string"||!/^(?:[0-9]{1,2}:[0-9]{1,19}:[0-9a-f]{64};?)*$/.test(raw.shards)||
+   !Array.isArray(raw.alarms)||raw.alarms.length>100)throw new Error("Invalid witness evidence");
+  const alarms=count(raw.alarmCount),seen=count(raw.statementsSeen),matched=count(raw.statementsMatched);
+  count(raw.sequence);count(raw.fundings);
+  if(BigInt(matched)>BigInt(seen)||(matched==="0")!==(raw.latestMatchedStatement===null)||
+    (matched!=="0"&&!Number.isFinite(Date.parse(raw.latestMatchedStatement))))throw new Error("Invalid coverage");
+  let total=0n;const kinds=new Set();
+  for(const a of raw.alarms){if(!object(a)||typeof a.kind!=="string"||!/^[A-Z_]{1,64}$/.test(a.kind)||kinds.has(a.kind))throw new Error("Invalid alarm");kinds.add(a.kind);total+=BigInt(count(a.count));}
+  if(total!==BigInt(alarms))throw new Error("Invalid alarm total");
+  data={checks:[
+   {check:"Independent witness pass",status:alarms==="0"?"No alarms observed":"Alarms observed",asOf:p.asOf,detail:alarms+" alarms; not a guarantee of complete RTGS coverage"},
+   {check:"Settlement account statements",status:seen==="0"?"No statements":matched===seen?"Examined statements matched":"Unmatched statements",asOf:raw.latestMatchedStatement,detail:matched+" of "+seen+" matched; latest matching statement time is shown, not current balance"},
+   {check:"Journal shard 0",status:"Observed checkpoint",asOf:p.asOf,detail:"Sequence "+raw.sequence+" · "+raw.head},
+   {check:"Funding history",status:"Observed checkpoint",asOf:p.asOf,detail:raw.fundings+" entries · "+raw.fundingsDigest},
+   ...raw.alarms.map(a=>({check:a.kind,status:"Alarm",asOf:p.asOf,detail:a.count+" observed"}))
+  ]};
+ }else{
+  if(raw.schema!=="ipn-incident-observation-v1"||typeof raw.participant!=="string"||!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(raw.participant)||
+   !Array.isArray(raw.incidents)||raw.incidents.length>100||raw.pageFull!==(raw.incidents.length===100))throw new Error("Invalid incident page");
+  let last=count(raw.after);
+  for(const row of raw.incidents){
+   if(!object(row)||row.participant!==raw.participant||BigInt(count(row.sequence))<=BigInt(last)||
+    !["ALERT","SCOPED_PAUSE","ALREADY_PAUSED"].includes(row.action)||!hash(row.anchor)||!Number.isFinite(Date.parse(row.raisedAt)))throw new Error("Invalid incident");
+   count(row.hardCount);count(row.softCount);last=row.sequence;
+  }
+  if(count(raw.through)!==last)throw new Error("Invalid incident cursor");
+  data={incidents:raw.incidents};
+ }
+ return {schema:"ipn-portal-data-v1",scope:p.scope,asOf:p.asOf,data,observationNote:key==="incidents"?("Participant "+raw.participant+" · after "+raw.after+" through "+raw.through+(raw.pageFull?" · full page, more may exist":" · bounded historical page")):undefined};
 }
