@@ -138,7 +138,9 @@ BEGIN
  INSERT INTO public.claim_webhook_delivery(event_id,attempts,lease_token,lease_until,next_at)
  VALUES(chosen,1,token,until_at,until_at)
  ON CONFLICT ON CONSTRAINT claim_webhook_delivery_pkey DO UPDATE SET attempts=public.claim_webhook_delivery.attempts+1,
- lease_token=token,lease_until=until_at,next_at=until_at;
+ lease_token=token,lease_until=until_at,next_at=until_at
+ WHERE public.claim_webhook_delivery.acknowledged_at IS NULL AND public.claim_webhook_delivery.lease_until<=stamp AND public.claim_webhook_delivery.next_at<=stamp;
+ IF NOT FOUND THEN RETURN; END IF;
  RETURN QUERY SELECT e.event_id,e.platform,e.sponsor,e.claim_id,e.platform_reference,e.amount,e.kind,e.occurred_at,
  d.lease_token,d.attempts,stamp,d.lease_until,scope.key_id,scope.ml_dsa,scope.ecdsa,scope.valid_until
  FROM public.claim_webhook_events e JOIN public.claim_webhook_delivery d ON d.event_id=e.event_id WHERE e.event_id=chosen;
@@ -159,7 +161,8 @@ BEGIN
  THEN RAISE EXCEPTION 'invalid delivery result' USING ERRCODE='22023'; END IF;
  stamp:=clock_timestamp();
  UPDATE public.claim_webhook_delivery d SET acknowledged_at=CASE WHEN success THEN stamp ELSE NULL END,
- next_at=CASE WHEN success THEN stamp ELSE stamp+retry_seconds*interval '1 second' END
+ next_at=CASE WHEN success THEN stamp ELSE stamp+retry_seconds*interval '1 second' END,
+ lease_until=CASE WHEN success THEN d.lease_until ELSE stamp END
  FROM public.claim_webhook_events e WHERE e.event_id=eid AND e.platform=scope.platform AND e.sponsor=scope.sponsor
  AND d.event_id=e.event_id AND d.lease_token=token AND d.acknowledged_at IS NULL AND d.lease_until>stamp;
  RETURN FOUND;

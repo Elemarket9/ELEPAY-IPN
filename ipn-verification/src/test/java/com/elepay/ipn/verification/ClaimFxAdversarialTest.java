@@ -124,7 +124,7 @@ final class ClaimFxAdversarialTest extends AdversarialFixture{
         refused(runtime,"42501","SELECT * FROM claim_fx_execution_receipts");
     }
     private void verifyPlatformRequests(PGSimpleDataSource authDb,TrustAnchor anchor,TestMandates.Signer partner)throws Exception{
-        String cert="a".repeat(64),otherCert="b".repeat(64);
+        String cert="c".repeat(64),otherCert="d".repeat(64);
         var db=platformLogin("test_fx_platform","disposable-fx-platform-password","PLATFORM-API-FX",cert);
         var otherDb=platformLogin("test_fx_platform_other","disposable-fx-platform-other-password","PLATFORM-API-OTHER",otherCert);
         var identity=new ClaimIdentity(1,new javax.crypto.spec.SecretKeySpec(new byte[32],"HmacSHA256"),null,domain);
