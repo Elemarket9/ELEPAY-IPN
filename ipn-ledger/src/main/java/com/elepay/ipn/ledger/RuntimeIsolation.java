@@ -28,7 +28,7 @@ public final class RuntimeIsolation {
                        'governance_proposals','governance_audit','customer_payment_observations',
                        'customer_review_requirements','customer_review_decisions','participants','participant_event_cursor',
                        'authenticated_requests','ingress_inbox','native_dispatch_leases','funding_instructions',
-                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references','id_claim_conversions','claim_credit_keys','id_claim_credit_receipts','id_claim_local_dispatch','id_claim_local_receipts','id_claim_local_releases','claim_discovery_keys','id_claim_discovery_audit','id_claim_discovery_references','claim_fx_keys','claim_fx_routes','claim_fx_quotes','claim_fx_bindings')
+                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references','id_claim_conversions','claim_credit_keys','id_claim_credit_receipts','id_claim_local_dispatch','id_claim_local_receipts','id_claim_local_releases','claim_discovery_keys','id_claim_discovery_audit','id_claim_discovery_references','claim_fx_keys','claim_fx_routes','claim_fx_quotes','claim_fx_bindings','claim_fx_execution_receipts','claim_fx_execution_proofs')
                     AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
                       OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
@@ -50,6 +50,7 @@ public final class RuntimeIsolation {
                   AND NOT has_function_privilege(current_user,'public.claim_discovery_read(uuid,text,text,text,text,integer,text,uuid,text,text,uuid,uuid,bytea,bytea,bytea,bytea)','EXECUTE')
                   AND NOT has_function_privilege(current_user,'public.claim_fx_record(uuid,uuid,text,uuid,text,text,numeric,text,text,uuid,numeric,text,text,bytea,bytea)','EXECUTE')
                   AND NOT has_function_privilege(current_user,'public.claim_fx_bind(uuid,uuid,text,uuid,text,integer,text,numeric,text,timestamptz,text)','EXECUTE')
+                  AND NOT has_function_privilege(current_user,'public.claim_fx_execution_record(uuid,uuid,text,text,uuid,uuid,uuid,uuid,text,text,text,text,bytea,bytea,bytea,bytea)','EXECUTE')
                 FROM pg_roles WHERE rolname=current_user
                 """)) {
             if (!r.next() || !r.getBoolean(1)) throw new IllegalStateException("Use the isolated IPN DB and restricted app role.");
