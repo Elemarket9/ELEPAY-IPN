@@ -65,7 +65,7 @@ if out=$(env -u IPN_AUTHORITY_ANCHOR_KEY_ID -u IPN_AUTHORITY_ANCHOR_PQ -u IPN_AU
   echo 'production authority accepted missing identity trust anchor' >&2; exit 1
 fi
 grep -q 'IPN_AUTHORITY_ANCHOR_KEY_ID' <<<"$out" || { echo "$out" >&2; exit 1; }
-for role in governance-production security-monitor-production risk-production audit-export-production recovery-checkpoint-production; do
+for role in governance-production security-monitor-production risk-production audit-export-production recovery-checkpoint-production release-preflight-production; do
   if out=$(env IPN_ENV=development java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
     echo "Production role accepted development mode: $role" >&2; exit 1
   fi
