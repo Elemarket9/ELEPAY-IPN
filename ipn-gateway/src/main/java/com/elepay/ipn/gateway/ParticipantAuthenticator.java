@@ -27,6 +27,7 @@ import javax.sql.DataSource;
 public final class ParticipantAuthenticator {
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
     private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014","ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.directory.list","ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status","ipn.liquidity","ipn.finality","ipn.customer.alerts","ipn.customer.review","ipn.customer.review.status","ipn.settlement.proof");
+    private enum Claim { NEW, EXISTING, DENIED }
     private final DataSource source;
     private final DebitMandates.Extractor mandates;
 
@@ -42,10 +43,19 @@ public final class ParticipantAuthenticator {
     public boolean authenticate(String verifiedParticipant,X509Certificate verifiedPeer,
                                 HybridVerifier.Message message,byte[] pq,byte[] classical)
             throws SQLException {
+        return authenticatePeer(verifiedParticipant,verifiedPeer,message,pq,classical,false);
+    }
+    /** HTTP native retries recover an admission receipt only; no second claim or debit mandate is created. */
+    public boolean authenticateForHttp(String verifiedParticipant,X509Certificate verifiedPeer,
+                                HybridVerifier.Message message,byte[] pq,byte[] classical)throws SQLException {
+        return authenticatePeer(verifiedParticipant,verifiedPeer,message,pq,classical,true);
+    }
+    private boolean authenticatePeer(String verifiedParticipant,X509Certificate verifiedPeer,
+                                HybridVerifier.Message message,byte[] pq,byte[] classical,boolean receiptRetry)throws SQLException {
         if (verifiedPeer==null) return false;
         try {
             String fingerprint=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(verifiedPeer.getEncoded()));
-            return authenticateTrustedFingerprint(verifiedParticipant,fingerprint,message,pq,classical);
+            return authenticateFingerprint(verifiedParticipant,fingerprint,message,pq,classical,receiptRetry);
         } catch (GeneralSecurityException e) {
             return false;
         }
@@ -71,6 +81,10 @@ public final class ParticipantAuthenticator {
     // Package-private transport seam for integration tests with synthetic fingerprints.
     public boolean authenticateTrustedFingerprint(String actor,String cert,HybridVerifier.Message message,
                                            byte[] pq,byte[] classical) throws SQLException {
+        return authenticateFingerprint(actor,cert,message,pq,classical,false);
+    }
+    private boolean authenticateFingerprint(String actor,String cert,HybridVerifier.Message message,
+                                           byte[] pq,byte[] classical,boolean receiptRetry)throws SQLException {
         if (message==null || !ALLOWED_OPERATIONS.contains(message.operation()) || actor==null || !actor.equals(message.participant()) ||
                 cert==null || !FINGERPRINT.matcher(cert).matches() || pq==null || classical==null ||
                 pq.length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES || classical.length<ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES || classical.length>ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES) return false;
@@ -80,7 +94,8 @@ public final class ParticipantAuthenticator {
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             try {
                 Settings.applyTransactionTimeouts(c);
-                if (!verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy) || !mandate(c,actor,message)) {
+                Claim claim=verifyAndClaim(c,actor,cert,message,pqCopy,ecCopy,receiptRetry);
+                if (claim==Claim.DENIED || (claim==Claim.NEW&&!mandate(c,actor,message))) {
                     c.rollback();
                     return false;
                 }
@@ -105,13 +120,13 @@ public final class ParticipantAuthenticator {
         }
     }
 
-    private static boolean verifyAndClaim(Connection c,String actor,String cert,HybridVerifier.Message msg,
-                                          byte[] pq,byte[] classical) throws SQLException {
+    private static Claim verifyAndClaim(Connection c,String actor,String cert,HybridVerifier.Message msg,
+                                          byte[] pq,byte[] classical,boolean receiptRetry) throws SQLException {
         com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
         try(var p=c.prepareStatement("SELECT * FROM gateway_credentials(?,?,?)")) {
             p.setString(1,actor); p.setString(2,msg.keyId()); p.setString(3,cert);
             try(var r=p.executeQuery()) {
-                if (!r.next()) return false;
+                if (!r.next()) return Claim.DENIED;
                 try {
                     var keys=new HybridVerifier.Keys(actor,msg.keyId(),
                         KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(r.getBytes("ml_dsa"))),
@@ -119,19 +134,33 @@ public final class ParticipantAuthenticator {
                         r.getObject("valid_from",OffsetDateTime.class).toInstant(),
                         r.getObject("valid_until",OffsetDateTime.class).toInstant(),false);
                     var verifier=new HybridVerifier(Clock.fixed(r.getObject("checked_at",OffsetDateTime.class).toInstant(),ZoneOffset.UTC));
-                    if (!verifier.verify(actor,keys,msg,pq,classical)) return false;
+                    if (!verifier.verify(actor,keys,msg,pq,classical)) return Claim.DENIED;
                     byte[] digest=MessageDigest.getInstance("SHA-256").digest(HybridVerifier.signingInput(msg));
+                    boolean recover=receiptRetry&&com.elepay.ipn.kernel.ParticipantProtocol.NATIVE.contains(msg.operation());
+                    if(recover&&existingReceipt(c,actor,cert,msg,digest,pq,classical))return Claim.EXISTING;
                     try(var claim=c.prepareStatement("SELECT gateway_claim(?,?,?,?,?,?,?,?,?,?,?)")){
                         claim.setString(1,actor);claim.setObject(2,msg.requestId());claim.setString(3,msg.keyId());
                         claim.setString(4,cert);claim.setString(5,msg.operation());claim.setBytes(6,digest);
                         claim.setString(7,msg.timestamp().toString());claim.setObject(8,r.getObject("checked_at",OffsetDateTime.class));
                         claim.setBytes(9,msg.body());claim.setBytes(10,pq);claim.setBytes(11,classical);
-                        try(var result=claim.executeQuery()){return result.next()&&result.getBoolean(1);}
+                        try(var result=claim.executeQuery()){
+                            if(result.next()&&result.getBoolean(1))return Claim.NEW;
+                        }
                     }
+                    return recover&&existingReceipt(c,actor,cert,msg,digest,pq,classical)?Claim.EXISTING:Claim.DENIED;
                 } catch (GeneralSecurityException | IllegalArgumentException e) {
-                    return false;
+                    return Claim.DENIED;
                 }
             }
+        }
+    }
+    private static boolean existingReceipt(Connection c,String actor,String cert,HybridVerifier.Message msg,
+                                           byte[] digest,byte[] pq,byte[] ec)throws SQLException {
+        try(var p=c.prepareStatement("SELECT gateway_admission_exists(?,?,?,?,?,?,?,?,?,?)")){
+            p.setString(1,actor);p.setObject(2,msg.requestId());p.setString(3,msg.keyId());p.setString(4,cert);
+            p.setString(5,msg.operation());p.setBytes(6,digest);p.setString(7,msg.timestamp().toString());
+            p.setBytes(8,msg.body());p.setBytes(9,pq);p.setBytes(10,ec);
+            try(var r=p.executeQuery()){return r.next()&&r.getBoolean(1);}
         }
     }
 }
