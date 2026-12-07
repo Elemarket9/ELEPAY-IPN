@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,7 +12,7 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?JSON.stringify(inquiry):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":intent==="operator-governance"?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(intent==="operator-governance"?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -127,6 +127,47 @@ function buildReview(token,signal){
  });
  panel.append(el("p","A review grant is single-use. Never issue another grant to resolve an ambiguous request.","muted"));$("content").append(panel);
 }
+function buildGovernance(token,signal){
+ if(!session.actions.governance||!session.governanceOperations.length)return;
+ const panel=el("article",undefined,"panel");panel.append(el("h2","Administrative control centre"),el("p","Actions use your individually assigned governance role. Pause is not revocation; resume and recovery require independent maker and checker decisions. Never repeat an uncertain action.","muted"));
+ const select=el("select"),inputs=[el("input"),el("input"),el("input")],labels=inputs.map(()=>el("label")),rows=inputs.map((input,i)=>{
+  input.id="gov-field-"+i;input.maxLength=128;input.autocomplete="off";input.spellcheck=false;labels[i].htmlFor=input.id;
+  const row=el("div",undefined,"table-tools");row.append(labels[i],input);return row;
+ });
+ select.setAttribute("aria-label","Governance operation");
+ for(const op of session.governanceOperations){const o=el("option",GOVERNANCE[op][0]);o.value=op;select.append(o);}
+ const confirmation=el("input");confirmation.id="gov-confirm";confirmation.maxLength=160;confirmation.autocomplete="off";
+ const confirmLabel=el("label");confirmLabel.htmlFor=confirmation.id;
+ const confirmRow=el("div",undefined,"table-tools");confirmRow.append(confirmLabel,confirmation);
+ const button=el("button","Execute selected operation","secondary"),result=el("pre");result.style;result.className="governance-result";result.setAttribute("role","status");
+ const toolbar=el("div",undefined,"table-tools");toolbar.append(select);panel.append(toolbar,...rows,confirmRow,button,result);
+ function update(){
+  const spec=GOVERNANCE[select.value];inputs.forEach((input,i)=>{input.value="";rows[i].hidden=!spec[i+1];labels[i].textContent=spec[i+1]||"";});
+  confirmation.value="";confirmRow.hidden=!spec[4];confirmLabel.textContent="Type "+select.value+" to confirm";
+  button.disabled=false;result.textContent="";
+ }
+ select.addEventListener("change",update);update();
+ button.addEventListener("click",async()=>{
+  if(token!==epoch||button.disabled)return;
+  const op=select.value,spec=GOVERNANCE[op],values=inputs.map((input,i)=>spec[i+1]?input.value.trim():"");
+  if(values.some((value,i)=>spec[i+1]&&!value)||values.some(value=>!/^[A-Za-z0-9.*_:@-]{0,128}$/.test(value))){result.textContent="Complete the required fields with valid identifiers.";return;}
+  if(spec[4]&&confirmation.value!==op){result.textContent="Type the exact operation to confirm.";return;}
+  const id=crypto.randomUUID();
+  button.disabled=true;select.disabled=true;inputs.forEach(i=>i.disabled=true);confirmation.disabled=true;
+  result.textContent="Request "+id+" — waiting for verified result.";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.governance,location.href),signal,[op,id,...values].join("|"),"operator-governance");
+   if(token!==epoch)return;
+   const response=parseGovernanceResult(raw,session.identity.scope,op,id);
+   result.textContent="Request "+id+"\n"+response.state+"\n"+response.output;
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Governance access denied or scope mismatch; reconcile the original request.");return;}
+   result.textContent="Request "+id+" — outcome unknown. Reconcile before repeating.";
+  }finally{if(token===epoch){select.disabled=false;inputs.forEach(i=>i.disabled=false);confirmation.disabled=false;if(!spec[4])button.disabled=false;}}
+ });
+ $("content").append(panel);
+}
 function buildInquiries(token,signal){
  const entries=Object.entries(session.inquiries);
  if(!entries.length)return;
@@ -177,10 +218,11 @@ async function openView(key){
   p.append(group);$("content").append(p);
  }
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
+ if(key==="operator")buildGovernance(token,signal);
  const work=spec.sections.map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
- if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
+ if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
 }
 async function connect(preferred=null){
  invalidate("Connecting to your institutional session…");const token=epoch;aborter=new AbortController();

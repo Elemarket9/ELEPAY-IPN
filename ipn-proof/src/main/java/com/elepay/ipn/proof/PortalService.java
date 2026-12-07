@@ -68,9 +68,13 @@ public final class PortalService {
     }
     private static void startPortal(Config c)throws Exception{
         URI origin=origin(c.get("public.origin"));
-        URI connector=origin(c.get("connector.origin"));
-        var client=client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
-        boolean reviewEnabled=c.p.containsKey("review.connector.origin");
+        boolean operator=c.p.containsKey("operator.connector.origin");
+        URI connector=operator?null:origin(c.get("connector.origin"));
+        var client=operator?null:client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
+        URI operatorOrigin=operator?origin(c.get("operator.connector.origin")):null;
+        Duration operatorTimeout=operator?c.duration("operator.connector.timeout.seconds"):null;
+        HttpClient operatorClient=operator?client(c.tls("operator.connector.client"),operatorTimeout):null;
+        boolean reviewEnabled=!operator&&c.p.containsKey("review.connector.origin");
         URI reviewOrigin=reviewEnabled?origin(c.get("review.connector.origin")):null;
         Duration reviewTimeout=reviewEnabled?c.duration("review.connector.timeout.seconds"):null;
         HttpClient reviewClient=reviewEnabled?client(c.tls("review.connector.client"),reviewTimeout):null;
@@ -87,7 +91,7 @@ public final class PortalService {
             requireHost(x,origin);
             String fingerprint=peer(x);
             Staff account=staff.load().get(fingerprint);
-            if(account==null)throw new Denied(403);
+            if(account==null||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator.")))throw new Denied(403);
             String authorization=x.getRequestHeaders().getFirst("Authorization");
             if(authorization==null){
                 x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
@@ -103,7 +107,19 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,operator?operatorManifest(account,c.get("environment.label")):manifest(account,c.get("environment.label"),reviewEnabled));return;
+            }
+            if(operator){
+                if(!"POST".equals(method)||!"/action/governance".equals(path)||query!=null)throw new Denied(404);
+                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                    !"operator-governance".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                String[] command=body(x).split("\\|",-1);
+                if(command.length!=5||!allowedOperator(account,command[0]))throw new Denied(403);
+                uuid(command[1]);
+                for(String part:command)if(!part.matches("[A-Za-z0-9.*_:@-]{0,128}"))throw new Denied(400);
+                audit(account.user,"governance."+command[0]);
+                forward(x,operatorClient,operatorOrigin,operatorTimeout,path,account.scope+"|"+account.user+"|"+fingerprint+"|"+String.join("|",command));return;
             }
             if("GET".equals(method)&&path.startsWith("/read/")){
                 String section=path.substring(6);
@@ -189,6 +205,21 @@ public final class PortalService {
                 Instant.parse(props.getProperty("valid.until")),"true".equals(revoked));
         }catch(Exception invalid){throw new GeneralSecurityException("response trust unavailable",invalid);}
     }
+    private static final Map<String,Set<String>> OPERATOR=Map.of(
+        "operator.emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status"),
+        "operator.maker",Set.of("propose-resume","propose-default","propose-exit","review","recovery-propose","recovery-status","lifecycle-status","fee-statement","daily-statistics"),
+        "operator.checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-statement","daily-statistics"));
+    private static boolean allowedOperator(Staff a,String action){
+        return a.sections.stream().anyMatch(p->OPERATOR.getOrDefault(p,Set.of()).contains(action));
+    }
+    private static String operatorManifest(Staff a,String environment){
+        String role=a.sections.stream().filter(OPERATOR::containsKey).findFirst().orElseThrow();
+        var operations=new StringJoiner(",","[","]");
+        OPERATOR.get(role).stream().sorted().forEach(op->operations.add("\""+op+"\""));
+        return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
+            "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
+            "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":{}},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+"}";
+    }
     private static String manifest(Staff a,String environment,boolean reviewEnabled){
         var endpoints=new StringJoiner(",","{","}");var inquiries=new StringJoiner(",","{","}");
         for(String section:a.sections){
@@ -255,8 +286,11 @@ public final class PortalService {
                 if(iterations<MIN_KDF||iterations>2_000_000||salt.length<16||salt.length>64||hash.length!=32)
                     throw new IllegalArgumentException("invalid password verifier");
                 Set<String> permissions=Set.of(f[4].split(","));
-                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&
+                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!OPERATOR.containsKey(p)&&
                     !(p.startsWith("inquiry.")&&INQUIRIES.containsKey(p.substring(8)))))throw new IllegalArgumentException("unknown staff permission");
+                if(permissions.stream().anyMatch(OPERATOR::containsKey)&&
+                    (permissions.size()!=1||map.values().stream().anyMatch(a->a.user.equalsIgnoreCase(f[0]))))
+                    throw new IllegalArgumentException("operator account must have exactly one independent role");
                 map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),new AuthThrottle(attempts,cooldown)));
             }
             accounts=Map.copyOf(map);digest=next;return accounts;

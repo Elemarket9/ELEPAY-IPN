@@ -82,14 +82,20 @@ export function parseSession(value,base){
    }
  }
  const actions=Object.create(null);
+ const governanceOperations=[];
  if(has(value,"actions")){
-   if(!object(value.actions)||!value.views.includes("participant"))throw new Error("Unexpected action scope");
+   if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(key!=="review")throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
- return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries,actions};
+ if(has(value,"governanceOperations")){
+   if(!actions.governance||!Array.isArray(value.governanceOperations)||new Set(value.governanceOperations).size!==value.governanceOperations.length||
+      value.governanceOperations.some(op=>!has(GOVERNANCE,op)))throw new Error("Invalid governance permissions");
+   governanceOperations.push(...value.governanceOperations);
+ }
+ return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries,actions,governanceOperations};
 }
 export function cursor(value){
  if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=String(value);
@@ -207,4 +213,30 @@ export function parseReviewResult(payload,scope,transfer,grant){
  payload.transferId!==reference(transfer)||payload.requestId!==reference(grant)||!["QUEUED","UNKNOWN"].includes(payload.state))
  throw new Error("Invalid review response");
  return payload.state;
+}
+
+export const GOVERNANCE=Object.freeze({
+ pause:["Emergency pause",null,"Participant ID or * for whole network","Incident ticket",true],
+ "disable-gateway":["Disable participant gateway",null,"Participant ID","Incident ticket",true],
+ "revoke-ingress":["Revoke ingress credentials",null,"Participant ID","Incident ticket",true],
+ "revoke-response":["Revoke response keys",null,"Participant ID","Incident ticket",true],
+ "propose-resume":["Propose resume","Proposal UUID","Participant ID or *","Incident ticket",true],
+ "propose-default":["Propose participant default","Proposal UUID","Participant ID","Incident ticket",true],
+ "propose-exit":["Propose participant exit","Proposal UUID","Participant ID","Incident ticket",true],
+ review:["Review immutable proposal","Proposal UUID",null,null,false],
+ approve:["Approve reviewed proposal","Proposal UUID",null,"Exact reviewed digest",true],
+ "recovery-begin":["Begin recovery",null,null,"Incident ticket",true],
+ "recovery-propose":["Propose recovery evidence","Recovery epoch",null,"Independent evidence digest",true],
+ "recovery-approve":["Approve recovery evidence","Recovery epoch",null,"Independent evidence digest",true],
+ "recovery-status":["Recovery status",null,null,null,false],
+ "lifecycle-status":["Participant lifecycle status",null,null,null,false],
+ "fee-statement":["Fee statement","From date (YYYY-MM-DD)","To date (YYYY-MM-DD)",null,false],
+ "daily-statistics":["Daily statistics","From date (YYYY-MM-DD)","To date (YYYY-MM-DD)",null,false]
+});
+export function parseGovernanceResult(payload,scope,operation,id){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-governance-v1"||payload.operation!==operation||payload.requestId!==reference(id)||
+ !["READ","COMMITTED","UNKNOWN"].includes(payload.state)||typeof payload.outputBase64!=="string"||payload.outputBase64.length>350000||
+ (payload.state==="COMMITTED"&&!GOVERNANCE[operation][4])||(payload.state==="READ"&&GOVERNANCE[operation][4]))throw new Error("Invalid governance result");
+ return {state:payload.state,output:new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.outputBase64),c=>c.charCodeAt(0)))};
 }

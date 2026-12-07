@@ -105,3 +105,16 @@ test("review route and response require exact authorized scope and correlation",
  assert.throws(()=>parseReviewResult(p,"TEST-B",id,grant));
  assert.throws(()=>parseReviewResult(p,"TEST-A",id,id));
 });
+
+test("operator grants are scoped and responses cannot misrepresent reads as commits",async()=>{
+ const {parseGovernanceResult}=await import("./portal-model.mjs");
+ const p=fixture();p.views=["operator"];p.endpoints={operator:{}};p.actions={governance:"/action/governance"};p.governanceOperations=["pause","recovery-status"];
+ assert.equal(parseSession(p,base).governanceOperations.length,2);
+ assert.throws(()=>parseSession({...p,governanceOperations:["credit"]},base));
+ assert.throws(()=>parseSession({...p,views:["participant"],endpoints:{participant:{}}},base));
+ const id="12345678-1234-1234-1234-123456789abc";
+ const r={schema:"ipn-portal-governance-v1",scope:"TEST-A",operation:"pause",requestId:id,state:"COMMITTED",outputBase64:btoa("42")};
+ assert.equal(parseGovernanceResult(r,"TEST-A","pause",id).output,"42");
+ assert.throws(()=>parseGovernanceResult({...r,state:"READ"},"TEST-A","pause",id));
+ assert.throws(()=>parseGovernanceResult(r,"OTHER","pause",id));
+});

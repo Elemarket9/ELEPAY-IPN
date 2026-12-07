@@ -33,3 +33,5 @@ footer{color:var(--muted);border-top:1px solid var(--line);padding:18px 4%;font-
 .inquiry{border-top:1px solid var(--line);padding:16px 0}.inquiry label{font-weight:700}.inquiry p{margin:6px 0}.inquiry .table-tools input{flex:0 1 380px;width:100%}.evidence{display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,2fr);gap:8px 16px;margin:12px 0}.evidence dt{color:var(--muted)}.evidence dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}button:disabled{opacity:.6;cursor:wait}
 
 .record-detail{color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:14px;padding:24px;width:min(620px,calc(100% - 32px));max-height:85dvh;overflow:auto;box-shadow:0 16px 60px #14283c30}.record-detail::backdrop{background:#10283e80}.record-detail .evidence{margin:20px 0}.record-detail .evidence dt,.record-detail .evidence dd{padding-bottom:8px;border-bottom:1px solid var(--line)}
+
+.governance-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto;background:#f4f7fa;padding:12px;border-radius:8px;font:13px/1.6 ui-monospace,monospace}
