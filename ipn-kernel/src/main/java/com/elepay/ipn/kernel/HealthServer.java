@@ -7,7 +7,9 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -22,6 +24,7 @@ public final class HealthServer implements AutoCloseable {
     @FunctionalInterface public interface Check { void run() throws Exception; }
     private static final Pattern ADDRESS = Pattern.compile("^(\\[[0-9a-fA-F:.]+\\]|[0-9.]+)$");
     private final HttpServer server;
+    private final ThreadPoolExecutor executor;
     private final String role;
     private final Map<String, Check> checks;
     private long cachedAt;
@@ -34,8 +37,11 @@ public final class HealthServer implements AutoCloseable {
             throw new IllegalStateException("production health and metrics require a private or loopback bind");
         this.role = role;
         this.checks = new LinkedHashMap<>(checks);
-        server = HttpServer.create(bind, 4);
-        server.setExecutor(Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("ipn-health-" + role).factory()));
+        int queue=Settings.getInt(Settings.Key.HEALTH_QUEUE);
+        server = HttpServer.create(bind, queue);
+        executor=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(queue),
+            Thread.ofPlatform().daemon().name("ipn-health-" + role).factory(),new ThreadPoolExecutor.AbortPolicy());
+        server.setExecutor(executor);
         server.createContext("/health", x -> {
             try (x) {
                 if (!"GET".equals(x.getRequestMethod()) || !"/health".equals(x.getRequestURI().getPath())) { x.sendResponseHeaders(405, -1); return; }
@@ -82,7 +88,7 @@ public final class HealthServer implements AutoCloseable {
     }
 
     public int port() { return server.getAddress().getPort(); }
-    @Override public void close() { server.stop(0); }
+    @Override public void close() { server.stop(0); executor.shutdownNow(); }
 
     /** Starts the endpoint when IPN_HEALTH_PORT is set (non-zero); returns null otherwise. */
     public static HealthServer startIfConfigured(String role, Map<String, Check> checks) throws IOException {
