@@ -17,7 +17,8 @@ public final class ClaimRecoveryWorker{
     private final int limit;
     private final Map<Action,UUID> cursors=new EnumMap<>(Action.class);
     public record Pass(int examined,int completed,int deferred){}
-    public record Backlog(long staleFunding,long unknownLocalCredit,long expiredUnreleased){}
+    /** noncreditHeld: same-bank attempts closed with verified non-credit evidence whose funds are still reserved (V088). */
+    public record Backlog(long staleFunding,long unknownLocalCredit,long expiredUnreleased,long noncreditHeld){}
     public ClaimRecoveryWorker(DataSource db,String actor,int limit)throws SQLException{
         this.db=Objects.requireNonNull(db);ParticipantProtocol.validateActor(actor);
         if(limit<1||limit>1000)throw new IllegalArgumentException("claim recovery page");
@@ -71,7 +72,7 @@ public final class ClaimRecoveryWorker{
                 p.setString(1,actor);p.setQueryTimeout(Settings.queryTimeoutSeconds());
                 try(var r=p.executeQuery()){
                     if(!r.next())throw new SQLException("missing claim backlog");
-                    return new Backlog(r.getLong(1),r.getLong(2),r.getLong(3));
+                    return new Backlog(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4));
                 }
             }
         }

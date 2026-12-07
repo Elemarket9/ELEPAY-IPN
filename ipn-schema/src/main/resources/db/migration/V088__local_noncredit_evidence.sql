@@ -245,3 +245,29 @@ ALTER TABLE claim_webhook_events ADD CONSTRAINT claim_webhook_events_kind_check 
  'LOCAL_CREDIT_ATTESTED','LOCAL_COMPLETED','LOCAL_NONCREDIT_ATTESTED'));
 CREATE TRIGGER claim_event_local_noncredit AFTER INSERT ON id_claim_local_noncredit FOR EACH ROW
  EXECUTE FUNCTION claim_webhook_capture('LOCAL_NONCREDIT_ATTESTED');
+
+-- A definitive closure is no longer an unknown outcome: count it separately so operators see money that is
+-- held after a confirmed non-credit (no release path yet) instead of a permanent false "unknown credit".
+DROP FUNCTION claim_worker_backlog(text);
+CREATE FUNCTION claim_worker_backlog(actor text)
+RETURNS TABLE(stale_funding bigint,unknown_local_credit bigint,expired_unreleased bigint,noncredit_held bigint)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF NOT public.ipn_exclusive_service_role('ipn_app') THEN RAISE EXCEPTION 'exclusive clearing role required' USING ERRCODE='42501'; END IF;
+ RETURN QUERY SELECT
+ (SELECT count(*) FROM public.id_claim_intents i JOIN public.claim_effective_funding a ON a.claim_id=i.claim_id
+ WHERE i.sponsor=actor AND a.signed_at<statement_timestamp()-interval '30 seconds'
+ AND NOT EXISTS(SELECT 1 FROM public.id_claim_holds h WHERE h.claim_id=i.claim_id)),
+ (SELECT count(*) FROM public.id_claim_local_dispatch d JOIN public.id_claim_intents i ON i.claim_id=d.claim_id
+ WHERE i.sponsor=actor AND NOT EXISTS(SELECT 1 FROM public.id_claim_local_receipts r WHERE r.claim_id=d.claim_id)
+ AND NOT EXISTS(SELECT 1 FROM public.id_claim_local_noncredit n WHERE n.claim_id=d.claim_id)),
+ (SELECT count(*) FROM public.id_claim_intents i JOIN public.id_claim_holds h ON h.claim_id=i.claim_id
+ WHERE i.sponsor=actor AND i.expires_at<=statement_timestamp()
+ AND NOT EXISTS(SELECT 1 FROM public.id_claim_expirations e WHERE e.claim_id=i.claim_id)
+ AND NOT EXISTS(SELECT 1 FROM public.id_claim_conversions x WHERE x.claim_id=i.claim_id)
+ AND NOT EXISTS(SELECT 1 FROM public.id_claim_local_dispatch d WHERE d.claim_id=i.claim_id)),
+ (SELECT count(*) FROM public.id_claim_local_noncredit n JOIN public.id_claim_intents i ON i.claim_id=n.claim_id
+ WHERE i.sponsor=actor AND NOT EXISTS(SELECT 1 FROM public.id_claim_local_releases l WHERE l.claim_id=n.claim_id));
+END $$;
+REVOKE ALL ON FUNCTION claim_worker_backlog(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION claim_worker_backlog(text) TO ipn_app;

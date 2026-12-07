@@ -258,6 +258,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             ownershipProof(a,iv,RedemptionEvidence.Role.IDENTITY_PROVIDER,from,until),
             ownershipProof(a,sponsor,RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,from,until)));
         money.beginLocal(a.id());
+        var before=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog();
         var gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
         var checker=new TestMandates.Signer(BANK,"noncredit-checker",sponsor.cert(),KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair(),gen.generateKeyPair());
         var att=KeyAttestation.issue(BANK,checker.keyId(),checker.pq().getPublic(),checker.ec().getPublic(),from,until,
@@ -293,6 +294,10 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
             assertEquals(e.closure(),first.get());assertEquals(first.get(),second.get());
         }
         assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_local_noncredit WHERE claim_id='"+claim.id()+"'").intValueExact());
+        // A definitive closure leaves the unknown-outcome count and is reported as money still held after non-credit.
+        var after=new com.elepay.ipn.clearing.ClaimRecoveryWorker(runtime,BANK,32).backlog();
+        assertEquals(before.unknownLocalCredit()-1,after.unknownLocalCredit());
+        assertEquals(before.noncreditHeld()+1,after.noncreditHeld());
         assertEquals(1,scalar(owner,"SELECT count(*) FROM claim_webhook_events WHERE claim_id='"+claim.id()+"' AND kind='LOCAL_NONCREDIT_ATTESTED'").intValueExact());
         verifyLocalDispatch(sponsor,a,"INQUIRY_ONLY","LOCAL_NONCREDIT_ATTESTED");
         Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);
