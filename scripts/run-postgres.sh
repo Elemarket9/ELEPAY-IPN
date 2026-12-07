@@ -79,7 +79,22 @@ for role in clearing finality authority; do
   fi
   grep -q 'IPN_ENV' <<<"$out" || { echo "$out" >&2; exit 1; }
 done
-echo "PASS: production money roles refuse development components"
+# Satisfy the environment preflight without connecting to a database: argument checks must run first.
+for role in clearing clearing-production; do
+  mode=development
+  [[ "$role" != clearing-production ]] || mode=production
+  if out=$(env IPN_ENV="$mode" IPN_DB_URL="$IPN_DB_URL?sslmode=verify-full" IPN_OWNER_URL="$IPN_OWNER_URL?sslmode=verify-full" \
+      java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.app.Ipn "$role" 2>&1); then
+    echo "Clearing role accepted missing participant: $role" >&2; exit 1
+  fi
+  grep -q 'Usage: .*PARTICIPANT' <<<"$out" || { echo "$out" >&2; exit 1; }
+  if out=$(env IPN_ENV="$mode" IPN_DB_URL="$IPN_DB_URL?sslmode=verify-full" IPN_OWNER_URL="$IPN_OWNER_URL?sslmode=verify-full" \
+      java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.app.Ipn "$role" 'bad participant' 2>&1); then
+    echo "Clearing role accepted invalid participant: $role" >&2; exit 1
+  fi
+  grep -q 'IllegalArgumentException: participant' <<<"$out" || { echo "$out" >&2; exit 1; }
+done
+echo "PASS: production money roles refuse development components; clearing validates participant before database access"
 # Offline logical restore drill on the disposable local cluster.
 export IPN_RECOVERY_DB_URL="$IPN_OWNER_URL" IPN_RECOVERY_DB_USER=test_recovery_reader
 anchor=$(java -cp "$workspace/classes:$PGJDBC_JAR" com.elepay.ipn.operations.RecoveryCheckpoint)

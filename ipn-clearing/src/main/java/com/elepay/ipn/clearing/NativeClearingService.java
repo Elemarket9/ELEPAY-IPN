@@ -1,6 +1,8 @@
 package com.elepay.ipn.clearing;
 
 import com.elepay.ipn.kernel.Settings;
+import com.elepay.ipn.kernel.RuntimeMode;
+import javax.sql.DataSource;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.kernel.ParticipantProtocol;
@@ -16,13 +18,17 @@ import com.elepay.ipn.kernel.DatabaseWakeups;
 public final class NativeClearingService {
     private NativeClearingService(){}
     public static void main(String[] args)throws Exception{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
-        run(args);
-    }
-    static void run(String[] args)throws Exception{
+        Settings.requireMode(RuntimeMode.DEVELOPMENT);
         if(args.length!=1)throw new IllegalArgumentException("Usage: NativeClearingService PARTICIPANT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
-        var db=Database.pooled("IPN_DB","clearing",Settings.getInt(Settings.Key.POOL_CLEARING));RuntimeIsolation.check(db);
+        try(var db=Database.pooled("IPN_DB","clearing",Settings.getInt(Settings.Key.POOL_CLEARING))){
+            RuntimeIsolation.check(db);
+            runWorker(actor,db);
+        }
+    }
+
+    /** Shared worker loop; callers must validate the runtime mode and database isolation first. */
+    static void runWorker(String actor,DataSource db)throws Exception{
         var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("clearing",java.util.Map.of(
             "database",com.elepay.ipn.kernel.HealthServer.database(db),
             "privileges",()->RuntimeIsolation.check(db),
