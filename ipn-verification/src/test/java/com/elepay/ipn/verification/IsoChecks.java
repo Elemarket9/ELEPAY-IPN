@@ -164,7 +164,7 @@ public final class IsoChecks {
      * Synthetic signing in the test harness ONLY; no production signer backend bypass. */
     private void productionFinalityTransactionCrash(UUID transfer)throws Exception{
         var kp=schemeKeys();
-        execute("DO $$ BEGIN CREATE ROLE test_crash_finality LOGIN IN ROLE ipn_finality CONNECTION LIMIT 2 PASSWORD 'disposable-finality-crash'; EXCEPTION WHEN duplicate_object THEN NULL; END $;");
+        execute("DO $$ BEGIN CREATE ROLE test_crash_finality LOGIN IN ROLE ipn_finality CONNECTION LIMIT 2 PASSWORD 'disposable-finality-crash'; EXCEPTION WHEN duplicate_object THEN NULL; END $$;");
         try(var db=admin.getConnection();var p=db.prepareStatement("INSERT INTO core_finality_keys(key_id,login,ml_dsa,ecdsa,valid_from,valid_until) VALUES('crash-finality','test_crash_finality',?,?,now()-interval '1 hour',now()+interval '1 hour')")){
             p.setBytes(1,kp[0].getPublic().getEncoded());p.setBytes(2,kp[1].getPublic().getEncoded());p.executeUpdate();
         }
