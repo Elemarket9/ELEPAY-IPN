@@ -6,6 +6,8 @@ CREATE TABLE ipn_network_identity(
  provisioned_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 REVOKE ALL ON ipn_network_identity FROM PUBLIC;
+-- The offline recovery checkpoint hashes all base tables, including network identity.
+GRANT SELECT ON ipn_network_identity TO ipn_recovery_reader;
 CREATE FUNCTION ipn_network_id() RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT network_id FROM public.ipn_network_identity WHERE singleton
