@@ -3,6 +3,7 @@ package com.elepay.ipn.witness;
 import com.elepay.ipn.kernel.JournalDigest;
 import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.proof.FundingInstruction;
+import com.elepay.ipn.proof.KeyAttestation;
 import com.elepay.ipn.proof.SettlementStatement;
 import com.elepay.ipn.proof.SettlementProof;
 import com.elepay.ipn.proof.SettlementVerifier;
