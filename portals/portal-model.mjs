@@ -17,7 +17,7 @@ export const SECTIONS=Object.freeze({
  incidents:{title:"Security incidents",array:"incidents",fields:[["id","Incident"],["participant","Scope"],["severity","Severity"],["status","State"],["raisedAt","Raised"]]},
  governance:{title:"Governance evidence",array:"proposals",fields:[["id","Reference"],["scope","Scope"],["action","Action"],["status","State"],["createdAt","Created"]]},
  reconciliation:{title:"Reconciliation evidence",array:"checks",fields:[["check","Check"],["status","Result"],["asOf","As of"],["detail","Detail"]]},
- statistics:{title:"Reporting statistics",array:"statistics",fields:[["date","Date"],["currency","Currency"],["count","Transactions"],["amount","Amount","money"],["status","State"]]},
+ statistics:{title:"Published daily network statistics",array:"statistics",fields:[["day","Business day"],["submitted","Submitted"],["settled","Settled"],["rejected","Rejected"],["in_flight","In flight"],["settled_value","Settled value (GHS)"],["median_settle_ms","Median settlement (ms)"],["p95_settle_ms","p95 settlement (ms)"],["participants_active","Active senders"]]},
  statements:{title:"Statements",array:"statements",fields:[["id","Statement"],["from","From"],["to","To"],["status","State"]]},
  certificates:{title:"Credential metadata",array:"certificates",fields:[["keyId","Key ID"],["purpose","Purpose"],["validUntil","Expiry"],["status","State"]]},
  api:{title:"Native API reference",array:"endpoints",fields:[["method","Method"],["path","Path"],["operation","Signed operation"],["description","Purpose"]]},
@@ -140,6 +140,12 @@ function decodeNative(key,payload,previousCursor){
 export function parseSection(key,payload,scope,previousCursor="0"){
  requireScope(payload,scope);
  if(object(payload)&&payload.schema==="ipn-portal-native-read-v1")payload=decodeNative(key,payload,previousCursor);
+ if(object(payload)&&payload.schema==="ipn-portal-publication-v1"){
+   if(key!=="statistics"||previousCursor!=="0"||typeof payload.reportBase64!=="string"||payload.reportBase64.length>350000)throw new Error("Invalid publication");
+   const report=parseReport(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.reportBase64),c=>c.charCodeAt(0))),"daily-statistics");
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(payload.from)||!/^\d{4}-\d{2}-\d{2}$/.test(payload.to)||payload.from>payload.to||report.rows.some(r=>r[0]<payload.from||r[0]>payload.to))throw new Error("Invalid publication period");
+   payload={schema:"ipn-portal-data-v1",scope:payload.scope,asOf:payload.asOf,data:{statistics:report.rows.map(r=>Object.fromEntries(report.columns.map((c,i)=>[c,r[i]])))}};
+ }
  if(!has(SECTIONS,key)||!object(payload)||payload.schema!=="ipn-portal-data-v1"||payload.scope!==scope||
  !validText(payload.asOf)||!Number.isFinite(Date.parse(payload.asOf))||!object(payload.data))throw new Error("Invalid or out-of-scope data");
  const spec=SECTIONS[key],data=payload.data;
@@ -231,7 +237,8 @@ export const GOVERNANCE=Object.freeze({
  "recovery-status":["Recovery status",null,null,null,false],
  "lifecycle-status":["Participant lifecycle status",null,null,null,false],
  "fee-statement":["Fee statement","From date (YYYY-MM-DD)","To date (YYYY-MM-DD)",null,false],
- "daily-statistics":["Daily statistics","From date (YYYY-MM-DD)","To date (YYYY-MM-DD)",null,false]
+ "daily-statistics":["Daily statistics","From date (YYYY-MM-DD)","To date (YYYY-MM-DD)",null,false],
+ "tiered-participation":["Indirect participant report",null,null,null,false]
 });
 export function parseGovernanceResult(payload,scope,operation,id){
  requireScope(payload,scope);
@@ -239,4 +246,18 @@ export function parseGovernanceResult(payload,scope,operation,id){
  !["READ","COMMITTED","UNKNOWN"].includes(payload.state)||typeof payload.outputBase64!=="string"||payload.outputBase64.length>350000||
  (payload.state==="COMMITTED"&&!GOVERNANCE[operation][4])||(payload.state==="READ"&&GOVERNANCE[operation][4]))throw new Error("Invalid governance result");
  return {state:payload.state,output:new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.outputBase64),c=>c.charCodeAt(0)))};
+}
+
+export const REPORT_COLUMNS=Object.freeze({
+ "daily-statistics":["day","submitted","settled","rejected","in_flight","settled_value","median_settle_ms","p95_settle_ms","participants_active"],
+ "fee-statement":["participant","day","payments","fees"],
+ "tiered-participation":["sponsor","active_indirect","ended_indirect"]
+});
+export function parseReport(raw,operation){
+ const columns=REPORT_COLUMNS[operation],p=JSON.parse(raw);
+ if(!columns||!object(p)||p.schema!=="ipn-structured-report-v1"||p.operation!==operation||
+ !Number.isFinite(Date.parse(p.asOf))||!Array.isArray(p.columns)||p.columns.length!==columns.length||
+ p.columns.some((c,i)=>c!==columns[i])||!Array.isArray(p.rows)||p.rows.length>10000||
+ p.rows.some(row=>!Array.isArray(row)||row.length!==columns.length||row.some(v=>v!==null&&(typeof v!=="string"||!/^[A-Za-z0-9_.:-]{1,128}$/.test(v)))))throw new Error("Invalid structured report");
+ return {columns:[...columns],rows:p.rows,asOf:p.asOf};
 }

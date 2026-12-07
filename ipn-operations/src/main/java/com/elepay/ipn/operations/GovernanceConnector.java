@@ -18,11 +18,11 @@ import java.util.concurrent.*;
 /** Private, one named human / one governance database role. No browser TLS or staff password accepted here. */
 public final class GovernanceConnector {
     private GovernanceConnector(){}
-    private static final Set<String> READS=Set.of("review","recovery-status","lifecycle-status","fee-statement","daily-statistics");
+    private static final Set<String> READS=Set.of("review","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation");
     private static final Map<String,Set<String>> ALLOWED=Map.of(
         "ipn_emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status"),
-        "ipn_maker",Set.of("propose-resume","propose-default","propose-exit","review","recovery-propose","recovery-status","lifecycle-status","fee-statement","daily-statistics"),
-        "ipn_checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-statement","daily-statistics"));
+        "ipn_maker",Set.of("propose-resume","propose-default","propose-exit","recovery-propose","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"),
+        "ipn_checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"));
     public static void main(String[] args)throws Exception{
         Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());Settings.validate();
         if(args.length!=1)throw new IllegalArgumentException("private configuration file required");
@@ -73,7 +73,7 @@ public final class GovernanceConnector {
                     try{
                         Settings.applyTransactionTimeouts(c);SigningDomain.current().requireDatabase(c);identity(c,login,role);
                         Object value=execute(c,op,reference,target,detail);
-                        String output=String.valueOf(value);
+                        String output=ReportRows.supports(op)?ReportRows.encode(op,(List<?>)value):String.valueOf(value);
                         if(output.getBytes(StandardCharsets.UTF_8).length>262144)throw new IOException("result too large; narrow report period");
                         c.commit();
                         System.out.println("GOVERNANCE_PORTAL "+Instant.now()+" login="+login+" operation="+op+" request="+request);
@@ -105,7 +105,7 @@ public final class GovernanceConnector {
                 if(!ref.matches("[1-9][0-9]{0,18}")||Long.parseLong(ref)<1)throw new IllegalArgumentException("epoch");
                 empty(target);digest(detail);
             }
-            case "recovery-status","lifecycle-status" -> {empty(ref);empty(target);empty(detail);}
+            case "recovery-status","lifecycle-status","tiered-participation" -> {empty(ref);empty(target);empty(detail);}
             case "fee-statement","daily-statistics" -> {
                 var from=LocalDate.parse(ref);var to=LocalDate.parse(target);
                 if(to.isBefore(from)||java.time.temporal.ChronoUnit.DAYS.between(from,to)>365)throw new IllegalArgumentException("report period");
@@ -130,12 +130,13 @@ public final class GovernanceConnector {
             case "recovery-approve" -> {Governance.approveRecovery(c,Long.parseLong(ref),detail);yield "recorded";}
             case "recovery-status" -> Governance.recoveryStatus(c);
             case "lifecycle-status" -> Governance.lifecycle(c);
+            case "tiered-participation" -> ReportRows.tiered(c);
             case "fee-statement" -> Governance.feeStatement(c,LocalDate.parse(ref),LocalDate.parse(target));
             case "daily-statistics" -> Governance.dailyStatistics(c,LocalDate.parse(ref),LocalDate.parse(target));
             default -> throw new IllegalArgumentException("unknown action");
         };
     }
-    private static void identity(Connection c,String login,String role)throws java.sql.SQLException{
+    static void identity(Connection c,String login,String role)throws java.sql.SQLException{
         // Refuse shared, elevated, inherited multi-role or impersonated sessions.
         try(var p=c.prepareStatement("""
             SELECT session_user::text,current_user::text,rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls,

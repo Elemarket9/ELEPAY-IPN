@@ -36,6 +36,9 @@ public final class Ipn {
         ROLES.put("finality-production", CoreFinalityService::productionMain);
         ROLES.put("finality", CoreFinalityService::main);              // independent core finality evidence
         ROLES.put("governance-production", com.elepay.ipn.operations.ProductionGovernance::main);
+        ROLES.put("portal-production", com.elepay.ipn.proof.PortalService::main);
+        ROLES.put("governance-connector-production", com.elepay.ipn.operations.GovernanceConnector::main);
+        ROLES.put("regulatory-publication-production", com.elepay.ipn.operations.RegulatoryPublication::main);
         ROLES.put("security-monitor-production", SecurityMonitorService::productionMain);
         ROLES.put("risk-production", FinancialRiskService::productionMain);
         ROLES.put("audit-export-production", SecurityAuditExport::productionMain);

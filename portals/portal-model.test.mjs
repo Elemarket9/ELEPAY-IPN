@@ -118,3 +118,11 @@ test("operator grants are scoped and responses cannot misrepresent reads as comm
  assert.throws(()=>parseGovernanceResult({...r,state:"READ"},"TEST-A","pause",id));
  assert.throws(()=>parseGovernanceResult(r,"OTHER","pause",id));
 });
+
+test("structured reports preserve exact large monetary values and reject unexpected columns",async()=>{
+ const {parseReport}=await import("./portal-model.mjs");
+ const report={schema:"ipn-structured-report-v1",operation:"fee-statement",asOf:"2026-01-01T00:00:00Z",columns:["participant","day","payments","fees"],rows:[["BANK-A","2026-01-01","9007199254740993","9999999999999999.0001"]]};
+ assert.equal(parseReport(JSON.stringify(report),"fee-statement").rows[0][3],"9999999999999999.0001");
+ assert.throws(()=>parseReport(JSON.stringify({...report,columns:["participant","day","payments","secret"]}),"fee-statement"));
+ assert.throws(()=>parseReport(JSON.stringify({...report,rows:[["BANK-A","2026-01-01",123,"1.0000"]]}),"fee-statement"));
+});

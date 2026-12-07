@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -139,7 +139,7 @@ function buildGovernance(token,signal){
  const confirmation=el("input");confirmation.id="gov-confirm";confirmation.maxLength=160;confirmation.autocomplete="off";
  const confirmLabel=el("label");confirmLabel.htmlFor=confirmation.id;
  const confirmRow=el("div",undefined,"table-tools");confirmRow.append(confirmLabel,confirmation);
- const button=el("button","Execute selected operation","secondary"),result=el("pre");result.style;result.className="governance-result";result.setAttribute("role","status");
+ const button=el("button","Execute selected operation","secondary"),result=el("div");result.className="governance-result";result.setAttribute("role","status");
  const toolbar=el("div",undefined,"table-tools");toolbar.append(select);panel.append(toolbar,...rows,confirmRow,button,result);
  function update(){
   const spec=GOVERNANCE[select.value];inputs.forEach((input,i)=>{input.value="";rows[i].hidden=!spec[i+1];labels[i].textContent=spec[i+1]||"";});
@@ -159,7 +159,15 @@ function buildGovernance(token,signal){
    const raw=await readJson(sameOriginPath(session.actions.governance,location.href),signal,[op,id,...values].join("|"),"operator-governance");
    if(token!==epoch)return;
    const response=parseGovernanceResult(raw,session.identity.scope,op,id);
-   result.textContent="Request "+id+"\n"+response.state+"\n"+response.output;
+   result.textContent="Request "+id+"\n"+response.state;
+   if(response.state==="READ"&&Object.hasOwn(REPORT_COLUMNS,op)){
+    const report=parseReport(response.output,op),table=el("table"),head=el("thead"),hr=el("tr"),body=el("tbody");
+    for(const c of report.columns)hr.append(el("th",c.replaceAll("_"," ")));head.append(hr);table.append(head);
+    for(const row of report.rows){const tr=el("tr");for(const v of row)tr.append(el("td",v===null?"Unavailable":v));body.append(tr);}
+    table.append(body);const wrap=el("div",undefined,"table-wrap");wrap.append(table);
+    result.append(el("p","Source timestamp: "+report.asOf),wrap);
+    if(!report.rows.length)result.append(el("p","No rows for this period; not a declaration of zero activity."));
+   }else result.append(document.createTextNode("\n"+response.output));
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Governance access denied or scope mismatch; reconcile the original request.");return;}

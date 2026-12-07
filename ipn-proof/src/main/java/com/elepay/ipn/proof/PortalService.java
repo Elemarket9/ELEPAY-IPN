@@ -69,12 +69,14 @@ public final class PortalService {
     private static void startPortal(Config c)throws Exception{
         URI origin=origin(c.get("public.origin"));
         boolean operator=c.p.containsKey("operator.connector.origin");
-        URI connector=operator?null:origin(c.get("connector.origin"));
-        var client=operator?null:client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
+        boolean oversight=c.p.containsKey("publication.file");
+        if(operator&&oversight)throw new IllegalArgumentException("separate oversight portal required");
+        URI connector=operator||oversight?null:origin(c.get("connector.origin"));
+        var client=operator||oversight?null:client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
         URI operatorOrigin=operator?origin(c.get("operator.connector.origin")):null;
         Duration operatorTimeout=operator?c.duration("operator.connector.timeout.seconds"):null;
         HttpClient operatorClient=operator?client(c.tls("operator.connector.client"),operatorTimeout):null;
-        boolean reviewEnabled=!operator&&c.p.containsKey("review.connector.origin");
+        boolean reviewEnabled=!operator&&!oversight&&c.p.containsKey("review.connector.origin");
         URI reviewOrigin=reviewEnabled?origin(c.get("review.connector.origin")):null;
         Duration reviewTimeout=reviewEnabled?c.duration("review.connector.timeout.seconds"):null;
         HttpClient reviewClient=reviewEnabled?client(c.tls("review.connector.client"),reviewTimeout):null;
@@ -91,7 +93,8 @@ public final class PortalService {
             requireHost(x,origin);
             String fingerprint=peer(x);
             Staff account=staff.load().get(fingerprint);
-            if(account==null||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator.")))throw new Denied(403);
+            if(account==null||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator."))||
+                oversight!=account.sections.contains("oversight.statistics"))throw new Denied(403);
             String authorization=x.getRequestHeaders().getFirst("Authorization");
             if(authorization==null){
                 x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
@@ -107,7 +110,19 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,operator?operatorManifest(account,c.get("environment.label")):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,oversight?oversightManifest(account,c.get("environment.label")):operator?operatorManifest(account,c.get("environment.label")):manifest(account,c.get("environment.label"),reviewEnabled));return;
+            }
+            if(oversight){
+                if(!"GET".equals(method)||!"/read/statistics".equals(path)||query!=null)throw new Denied(404);
+                var pins=properties(c.path("publication.trust.file"));
+                if(!"false".equals(pins.getProperty("revoked")))throw new Denied(503);
+                Instant now=Instant.now();
+                if(now.isBefore(Instant.parse(pins.getProperty("valid.from")))||!now.isBefore(Instant.parse(pins.getProperty("valid.until"))))throw new Denied(503);
+                var pq=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pins.getProperty("pq.spki"))));
+                var ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(pins.getProperty("ec.spki"))));
+                audit(account.user,"oversight.statistics");
+                json(x,200,PublishedStatistics.read(c.path("publication.file"),account.scope,pins.getProperty("key.id"),pq,ec,now,
+                    Duration.ofSeconds(c.number("publication.max.age.seconds",1,604800))));return;
             }
             if(operator){
                 if(!"POST".equals(method)||!"/action/governance".equals(path)||query!=null)throw new Denied(404);
@@ -207,10 +222,15 @@ public final class PortalService {
     }
     private static final Map<String,Set<String>> OPERATOR=Map.of(
         "operator.emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status"),
-        "operator.maker",Set.of("propose-resume","propose-default","propose-exit","review","recovery-propose","recovery-status","lifecycle-status","fee-statement","daily-statistics"),
-        "operator.checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-statement","daily-statistics"));
+        "operator.maker",Set.of("propose-resume","propose-default","propose-exit","recovery-propose","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"),
+        "operator.checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"));
     private static boolean allowedOperator(Staff a,String action){
         return a.sections.stream().anyMatch(p->OPERATOR.getOrDefault(p,Set.of()).contains(action));
+    }
+    private static String oversightManifest(Staff a,String environment){
+        return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
+            "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
+            "\",\"views\":[\"oversight\"],\"endpoints\":{\"oversight\":{\"statistics\":\"/read/statistics\"}}}";
     }
     private static String operatorManifest(Staff a,String environment){
         String role=a.sections.stream().filter(OPERATOR::containsKey).findFirst().orElseThrow();
@@ -286,8 +306,9 @@ public final class PortalService {
                 if(iterations<MIN_KDF||iterations>2_000_000||salt.length<16||salt.length>64||hash.length!=32)
                     throw new IllegalArgumentException("invalid password verifier");
                 Set<String> permissions=Set.of(f[4].split(","));
-                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!OPERATOR.containsKey(p)&&
+                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!"oversight.statistics".equals(p)&&!OPERATOR.containsKey(p)&&
                     !(p.startsWith("inquiry.")&&INQUIRIES.containsKey(p.substring(8)))))throw new IllegalArgumentException("unknown staff permission");
+                if(permissions.contains("oversight.statistics")&&permissions.size()!=1)throw new IllegalArgumentException("exclusive oversight account required");
                 if(permissions.stream().anyMatch(OPERATOR::containsKey)&&
                     (permissions.size()!=1||map.values().stream().anyMatch(a->a.user.equalsIgnoreCase(f[0]))))
                     throw new IllegalArgumentException("operator account must have exactly one independent role");
