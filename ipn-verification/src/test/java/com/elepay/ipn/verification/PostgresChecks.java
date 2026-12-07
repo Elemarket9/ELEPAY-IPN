@@ -28,6 +28,13 @@ public final class PostgresChecks {
     }
 
     private void run() throws Exception {
+        run("development data cannot be relabelled production",()->{
+            try(var c=admin.getConnection();var p=c.prepareStatement("INSERT INTO ipn_network_identity(network_id) VALUES(?)")){
+                p.setString(1,"test-forbidden-relabel");
+                try{p.executeUpdate();throw new AssertionError("populated network relabelled");}
+                catch(SQLException denied){verify("23514".equals(denied.getSQLState()),"populated network rejected");}
+            }
+        });
         run("exact GHS precision without rounding",this::money);
         run("idempotent reservations and tenant-scoped inquiry",this::isolation);
         run("terminal outcome conflicts and one journal entry",this::finality);

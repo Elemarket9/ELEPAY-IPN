@@ -1,6 +1,7 @@
 package com.elepay.ipn.finality;
 
 import com.elepay.ipn.kernel.Settings;
+import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.kernel.JournalDigest;
 import com.elepay.ipn.kernel.Money;
 import com.elepay.ipn.kernel.NativeResponseSigner;
@@ -24,17 +25,19 @@ import javax.sql.DataSource;
 /** Isolated attester, no network-facing signing API and no financial mutation authority. */
 public final class CoreFinality {
     /** V1: journal shard 0 (all evidence before V048, unchanged). V2: a journal_shard field follows SETTLED_FINAL. */
-    private static final String DOMAIN="ELEPAY-IPN-CORE-LEDGER-FINALITY-DEVELOPMENT-V1",DOMAIN_V2="ELEPAY-IPN-CORE-LEDGER-FINALITY-DEVELOPMENT-V2";
+    private final SigningDomain domain;
     private final DataSource source;
     private final String keyId;
     private final ResponseSigningBackend backend;
     public CoreFinality(DataSource source,String keyId,ResponseSigningBackend backend){
         if(keyId==null||!keyId.matches("[A-Za-z0-9_-]{1,64}"))throw new IllegalArgumentException("key ID");
-        this.source=Objects.requireNonNull(source);this.keyId=keyId;this.backend=Objects.requireNonNull(backend);
+        this.source=Objects.requireNonNull(source);this.keyId=keyId;this.backend=Objects.requireNonNull(backend);this.domain=SigningDomain.current();
     }
     public record Evidence(String keyId,UUID transfer,String sender,String receiver,BigDecimal amount,int shard,long sequence,
                            String previousHash,String journalHash,String paymentDigest,Instant decidedAt){}
-    public static Evidence parse(byte[] body){
+    public static Evidence parse(byte[] body){return parse(body,SigningDomain.current());}
+    public static Evidence parse(byte[] body,SigningDomain domain){
+        String DOMAIN=domain.finality(1),DOMAIN_V2=domain.finality(2);
         if(body==null||body.length>2048)throw new IllegalArgumentException("evidence");
         for(byte b:body)if(b!=10&&(b<32||b>126))throw new IllegalArgumentException("evidence encoding");
         String[] raw=new String(body,StandardCharsets.US_ASCII).split("\\n",-1);
@@ -85,6 +88,7 @@ public final class CoreFinality {
                 AND (has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
                   OR has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
             """)){
+            domain.requireDatabase(c);
             p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,keyId);
             try(var r=p.executeQuery()){
                 if(!r.next())throw new GeneralSecurityException("restricted finality identity required");
@@ -104,6 +108,7 @@ public final class CoreFinality {
             c.setAutoCommit(false);
             try{
                 Settings.applyTransactionTimeouts(c);
+                domain.requireDatabase(c);
                 Settings.applyIdleInTransactionTimeout(c,Settings.Key.FINALITY_IDLE_IN_TRANSACTION_MS);
                 PublicKey pq,ec;
                 try(var p=c.prepareStatement("SELECT * FROM finality_bound_key(?)")){
@@ -120,7 +125,7 @@ public final class CoreFinality {
                         id=r.getObject("transfer",UUID.class);body=r.getBytes("evidence");
                     }
                 }
-                Evidence e=parse(body);
+                Evidence e=parse(body,domain);
                 if(!id.equals(e.transfer())||!keyId.equals(e.keyId()))throw new GeneralSecurityException("evidence context");
                 byte[] ps=backend.signPq(body),es=backend.signEc(body);
                 if(!NativeResponseSigner.verify(pq,ec,body,new NativeResponseSigner.Proof(keyId,e.decidedAt(),ps,es)))

@@ -23,6 +23,7 @@ public final class SettlementAgentTool {
     private SettlementAgentTool() {}
 
     public static void main(String[] args)throws Exception{
+        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
         if(args.length==2&&args[0].equals("keygen")){
             Path dir=Path.of(args[1]);Files.createDirectories(dir);
             KeyPair pq=KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();

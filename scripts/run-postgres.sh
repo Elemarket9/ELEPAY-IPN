@@ -18,6 +18,7 @@ psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_java_test -c "CREATE ROLE ipn_maker NOL
 for migration in ipn-schema/src/main/resources/db/migration/V*.sql; do
   psql -X -v ON_ERROR_STOP=1 --single-transaction -d elepay_ipn_java_test -f "$migration" >/dev/null
 done
+psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_java_test -f scripts/check-network-provisioning.sql >/dev/null
 psql -X -v ON_ERROR_STOP=1 -d elepay_ipn_java_test -f scripts/bootstrap-development.sql >/dev/null
 export IPN_OWNER_URL="jdbc:postgresql://127.0.0.1:$port/elepay_ipn_java_test" IPN_OWNER_USER=ipn_owner
 export IPN_DB_URL="$IPN_OWNER_URL" IPN_DB_USER=ipn_app IPN_ENV=development

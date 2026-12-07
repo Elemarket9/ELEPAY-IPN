@@ -1,6 +1,7 @@
 package com.elepay.ipn.proof;
 
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.SigningDomain;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -22,7 +23,7 @@ import java.util.regex.Pattern;
  */
 public record KeyAttestation(String participant,String keyId,byte[] mlDsaSha256,byte[] ecdsaSha256,
                              Instant validFrom,Instant validUntil,String authorityKeyId,byte[] pqSignature,byte[] ecSignature) {
-    static final String DOMAIN="ELEPAY-IPN-KEY-ATTESTATION-V1";
+    private static String domain(){return SigningDomain.current().statement("KEY-ATTESTATION");}
     private static final Pattern KEY_ID=Pattern.compile("[A-Za-z0-9_.-]{1,64}");
 
     public KeyAttestation{
@@ -37,7 +38,7 @@ public record KeyAttestation(String participant,String keyId,byte[] mlDsaSha256,
     /** The exact bytes the scheme authority signs. */
     public byte[] statement(){
         var hex=HexFormat.of();
-        return String.join("\n",DOMAIN,participant,keyId,hex.formatHex(mlDsaSha256),hex.formatHex(ecdsaSha256),
+        return String.join("\n",domain(),participant,keyId,hex.formatHex(mlDsaSha256),hex.formatHex(ecdsaSha256),
             validFrom.toString(),validUntil.toString(),authorityKeyId).getBytes(StandardCharsets.US_ASCII);
     }
 
@@ -78,7 +79,7 @@ public record KeyAttestation(String participant,String keyId,byte[] mlDsaSha256,
         if(parts.length!=3)throw new IllegalArgumentException("attestation");
         var d=Base64.getDecoder();
         String[] f=new String(d.decode(parts[0]),StandardCharsets.US_ASCII).split("\n",-1);
-        if(f.length!=8||!DOMAIN.equals(f[0]))throw new IllegalArgumentException("attestation statement");
+        if(f.length!=8||!domain().equals(f[0]))throw new IllegalArgumentException("attestation statement");
         var hex=HexFormat.of();
         var a=new KeyAttestation(f[1],f[2],hex.parseHex(f[3]),hex.parseHex(f[4]),Instant.parse(f[5]),Instant.parse(f[6]),f[7],
             d.decode(parts[1]),d.decode(parts[2]));

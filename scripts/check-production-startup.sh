@@ -5,6 +5,7 @@ set -euo pipefail
 export IPN_DB_URL=jdbc:postgresql://127.0.0.1/elepay_ipn_startup_test
 export IPN_OWNER_URL="$IPN_DB_URL"
 unset IPN_DB_PASSWORD IPN_OWNER_PASSWORD
+export IPN_NETWORK_ID=disposable-startup-test
 # Runtime mode fails closed: no IPN_ENV, a wrong value, or production for a development-only role all refuse to
 # start; the production gateway refuses development keys, signers and unverified database TLS.
 for envspec in "IPN_ENV=" "IPN_ENV=Production" "IPN_ENV=production"; do

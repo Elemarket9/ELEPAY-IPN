@@ -28,7 +28,14 @@ public final class Database {
         config.setIdleTimeout(idle);
         config.setMaxLifetime(lifetime);
         config.setRegisterMbeans(false);
-        return new HikariDataSource(config);
+        var pool=new HikariDataSource(config);
+        try(var c=pool.getConnection()){
+            SigningDomain.current().requireDatabase(c);
+            return pool;
+        }catch(java.sql.SQLException|RuntimeException failure){
+            pool.close();
+            throw new IllegalStateException("database network identity check failed",failure);
+        }
     }
 
     public static PGSimpleDataSource dataSource(String prefix) {

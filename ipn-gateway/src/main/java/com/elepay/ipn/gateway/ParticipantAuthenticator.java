@@ -107,6 +107,7 @@ public final class ParticipantAuthenticator {
 
     private static boolean verifyAndClaim(Connection c,String actor,String cert,HybridVerifier.Message msg,
                                           byte[] pq,byte[] classical) throws SQLException {
+        com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
         try(var p=c.prepareStatement("SELECT * FROM gateway_credentials(?,?,?)")) {
             p.setString(1,actor); p.setString(2,msg.keyId()); p.setString(3,cert);
             try(var r=p.executeQuery()) {

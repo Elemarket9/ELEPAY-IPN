@@ -1,6 +1,7 @@
 package com.elepay.ipn.proof;
 
 import com.elepay.ipn.kernel.Money;
+import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +27,7 @@ import java.util.regex.Pattern;
  */
 public record FundingInstruction(UUID id,String participant,String direction,BigDecimal amount,Instant signedAt,String agentKeyId,
                                  byte[] mlDsaSpki,byte[] ecdsaSpki,String attestation,byte[] pqSignature,byte[] ecSignature) {
-    static final String DOMAIN="ELEPAY-IPN-FUNDING-V1";
+    private static String domain(){return SigningDomain.current().statement("FUNDING");}
     /** The identity the scheme authority attests settlement agent keys to. */
     public static final String AGENT="SETTLEMENT-AGENT";
     private static final Pattern KEY_ID=Pattern.compile("[A-Za-z0-9_.-]{1,64}");
@@ -42,7 +43,7 @@ public record FundingInstruction(UUID id,String participant,String direction,Big
 
     /** The exact bytes the settlement agent signs. */
     public byte[] statement(){
-        return String.join("\n",DOMAIN,id.toString(),participant,direction,amount.toPlainString(),signedAt.toString(),agentKeyId)
+        return String.join("\n",domain(),id.toString(),participant,direction,amount.toPlainString(),signedAt.toString(),agentKeyId)
             .getBytes(StandardCharsets.US_ASCII);
     }
 
@@ -83,7 +84,7 @@ public record FundingInstruction(UUID id,String participant,String direction,Big
         if(p.length!=6)throw new IllegalArgumentException("funding");
         var d=Base64.getDecoder();
         String[] f=new String(d.decode(p[0]),StandardCharsets.US_ASCII).split("\n",-1);
-        if(f.length!=7||!DOMAIN.equals(f[0]))throw new IllegalArgumentException("funding statement");
+        if(f.length!=7||!domain().equals(f[0]))throw new IllegalArgumentException("funding statement");
         UUID id=UUID.fromString(f[1]);
         var fi=new FundingInstruction(id,f[2],f[3],new BigDecimal(f[4]),Instant.parse(f[5]),f[6],d.decode(p[1]),d.decode(p[2]),p[3],d.decode(p[4]),d.decode(p[5]));
         if(!fi.encode().equals(encoded))throw new IllegalArgumentException("non-canonical funding instruction");
