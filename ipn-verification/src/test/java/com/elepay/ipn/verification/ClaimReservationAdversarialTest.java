@@ -81,7 +81,7 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,reserved(BANK).signum());
         assertEquals(0,total(BANK).compareTo(new BigDecimal("960")));
         assertEquals(0,total("HOLD-RECEIVER").compareTo(new BigDecimal("1040")));
-        assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("140")));
+        assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("145")));
         assertTrue(store.reconcile());
     }
     private void verifyRedemption(ClaimIntent claim,PGSimpleDataSource authorityDb,TrustAnchor anchor,KeyPair schemePq,KeyPair schemeEc,TestMandates.Signer sponsor,ClaimReservations money)throws Exception{
@@ -151,8 +151,68 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals("ACSC",processor.process(bank.participant(),acceptance).status());
         assertEquals(ClaimReservations.State.CONVERTED,money.expire(claim.id()));
         verifyCredit(claim,a,bank,authorityDb,anchor);
+        verifyLocal(authorityDb,anchor,sponsor,iv,from,until,money);
         exec(owner,"UPDATE claim_payout_keys SET disabled_at=clock_timestamp() WHERE receiver='"+bank.participant()+"'");
         assertThrows(GeneralSecurityException.class,()->authority.authorize(req));
+    }
+    private void verifyLocal(PGSimpleDataSource authorityDb,TrustAnchor anchor,TestMandates.Signer sponsor,
+            TestMandates.Signer iv,Instant from,Instant until,ClaimReservations money)throws Exception{
+        var intake=new ClaimIntake(login("test_hold_intake","disposable-hold-intake-password"),domain);
+        var funding=new ClaimFundingAuthority(authorityDb,domain,anchor);
+        var authority=new ClaimRedemptionAuthority(authorityDb,domain,anchor);
+        var local=intent("5",Instant.now().plusSeconds(600));
+        intake.submit(local);funding.authorize(request(local,sponsor));
+        assertEquals(ClaimReservations.State.RESERVED,money.reserve(local.id()));
+        try(var c=owner.getConnection()){
+            try(var p=c.prepareStatement("INSERT INTO claim_payout_keys(receiver,key_id,institution_type) VALUES(?,?,'BANK')")){
+                p.setString(1,sponsor.participant());p.setString(2,sponsor.keyId());p.executeUpdate();
+            }
+            try(var p=c.prepareStatement("INSERT INTO claim_credit_keys(receiver,key_id) VALUES(?,?)")){
+                p.setString(1,sponsor.participant());p.setString(2,sponsor.keyId());p.executeUpdate();
+            }
+        }
+        var a=RedemptionEvidence.Attempt.forClaim(UUID.randomUUID(),local,sponsor.participant(),
+            ClaimAccount.digest(domain,sponsor.participant(),"LOCAL:"+ClaimAccount.newToken()),domain);
+        var req=new ClaimRedemptionAuthority.Request(a,iv.participant(),iv.keyId(),sponsor.keyId(),
+            ownershipProof(a,iv,RedemptionEvidence.Role.IDENTITY_PROVIDER,from,until),
+            ownershipProof(a,sponsor,RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,from,until));
+        assertEquals("P3501",assertThrows(SQLException.class,()->money.beginLocal(a.id())).getSQLState());
+        authority.authorize(req);
+        Instant dispatched;
+        try(var workers=Executors.newFixedThreadPool(2)){
+            var first=workers.submit(()->money.beginLocal(a.id()));var second=workers.submit(()->money.beginLocal(a.id()));
+            dispatched=first.get();assertEquals(dispatched,second.get());
+        }
+        assertEquals(ClaimReservations.State.LOCAL_PENDING,money.expire(local.id()));
+        assertEquals(ClaimReservations.State.LOCAL_PENDING,money.reserve(local.id()));
+        assertEquals("P3501",assertThrows(SQLException.class,()->money.finishLocal(local.id())).getSQLState());
+        assertThrows(GeneralSecurityException.class,()->authority.authorize(req));
+        assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));
+        assertTrue(store.reconcile());
+        Instant signed=Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var receipt=new LocalClaimCredit(local.id(),a.id(),sponsor.participant(),sponsor.keyId(),UUID.randomUUID(),UUID.randomUUID(),
+            local.digest(domain),a.accountDigest(),local.amount(),signed,signed);
+        var proof=TestMandates.sign(sponsor,receipt.message(domain).operation(),receipt.reference(),signed,receipt.message(domain).body());
+        var credit=new LocalClaimCreditAuthority(authorityDb,domain,anchor);
+        var moved=new LocalClaimCredit(local.id(),a.id(),sponsor.participant(),sponsor.keyId(),receipt.reference(),receipt.postingReference(),
+            local.digest(domain),"f".repeat(64),local.amount(),signed,signed);
+        assertThrows(GeneralSecurityException.class,()->credit.confirm(moved,proof.pq(),proof.ec()));
+        assertEquals(receipt.reference(),credit.confirm(receipt,proof.pq(),proof.ec()));
+        assertEquals(receipt.reference(),credit.confirm(receipt,proof.pq(),proof.ec()));
+        assertEquals(0,reserved(BANK).compareTo(new BigDecimal("5")));
+        refused(authorityDb,"42501","SELECT ipn_claim_local_finish('"+local.id()+"')");
+        try(var workers=Executors.newFixedThreadPool(2)){
+            var first=workers.submit(()->money.finishLocal(local.id()));var second=workers.submit(()->money.finishLocal(local.id()));
+            assertEquals(ClaimReservations.State.LOCAL_COMPLETED,first.get());assertEquals(first.get(),second.get());
+        }
+        assertEquals(dispatched,money.beginLocal(a.id()));
+        assertEquals(ClaimReservations.State.LOCAL_COMPLETED,money.expire(local.id()));
+        assertEquals(0,reserved(BANK).signum());
+        assertEquals(0,total(BANK).compareTo(new BigDecimal("960")));
+        assertEquals(0,scalar(owner,"SELECT count(*) FROM transfers WHERE id='"+a.id()+"'").signum());
+        assertEquals(0,scalar(owner,"SELECT count(*) FROM journal WHERE transfer='"+a.id()+"'").signum());
+        assertEquals(1,scalar(owner,"SELECT count(*) FROM id_claim_local_releases WHERE claim_id='"+local.id()+"'").intValueExact());
+        assertTrue(store.reconcile());
     }
     private void verifyCredit(ClaimIntent claim,RedemptionEvidence.Attempt a,TestMandates.Signer bank,PGSimpleDataSource authorityDb,TrustAnchor anchor)throws Exception{
         String paymentHash,journalHash;Instant credited;
