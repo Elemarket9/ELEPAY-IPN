@@ -37,6 +37,7 @@ public final class IsoChecks {
     private static final String A="BANK-A",B="BANK-B",C="BANK-C";
     private final PGSimpleDataSource admin=Database.dataSource("IPN_OWNER");
     private final TestMandates mandates=new TestMandates(admin);
+    private boolean useAuthorityProcess;
     private final PGSimpleDataSource runtime=Database.dataSource("IPN_DB");
     private final IsoProfile profile;
     private final IsoClearingProcessor processor;
@@ -73,8 +74,33 @@ public final class IsoChecks {
             }
             c.rollback();
         }
+        useAuthorityProcess=true;
+        var authorityDir=java.nio.file.Files.createTempDirectory("ipn-ci-authority-");
+        try{
+        execute("DO $$ BEGIN CREATE ROLE test_independent_authority LOGIN IN ROLE ipn_authority CONNECTION LIMIT 8 PASSWORD 'disposable-authority-password'; EXCEPTION WHEN duplicate_object THEN NULL; END $$;");
+        var password=authorityDir.resolve("password");
+        java.nio.file.Files.createFile(password,java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+        java.nio.file.Files.writeString(password,"disposable-authority-password");
+        java.nio.file.Files.write(authorityDir.resolve("pq.der"),scheme[0].getPublic().getEncoded());
+        java.nio.file.Files.write(authorityDir.resolve("ec.der"),scheme[1].getPublic().getEncoded());
         var payment=payment();
         UUID req=admit(a,"pacs.008",payment.at(),credit(payment,"10.25"));
+        // Kill the actual authority before it commits, then restart and recover the unverified inbox.
+        try(var blocker=admin.getConnection()){
+            blocker.setAutoCommit(false);
+            try(var q=blocker.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,0))")){
+                q.setString(1,"authority:"+A+":"+req);q.execute();
+            }
+            Process authority=authorityWorker(authorityDir);
+            try{
+                await(()->authorityWaiting(),authority,"authority waiting on request lock");
+                check(count("SELECT count(*) FROM financial_authorizations WHERE request_id=?",req)==0,"no uncommitted authorization");
+            }finally{kill(authority);blocker.rollback();}
+        }
+        Process authority=authorityWorker(authorityDir);
+        try{await(()->count("SELECT count(*) FROM financial_authorizations WHERE request_id=? AND kind='DEBIT'",req)==1,authority,"authority recovery");}
+        finally{kill(authority);}
+        check(count("SELECT count(*) FROM financial_authorizations WHERE request_id=?",req)==1,"one immutable debit authorization");
         try(var blocker=admin.getConnection()){
             blocker.setAutoCommit(false);
             try(var q=blocker.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?,0))")){
@@ -104,6 +130,20 @@ public final class IsoChecks {
             await(()->metrics(restartPort).contains("ipn_receipt_window_completed{operation=\"pacs.008\"} 1"),restarted,"receipt metric survives process restart");
             // The independently signed receiver instruction settles after sender process restart.
             UUID decision=admit(b,"pacs.002",payment.at(),status(payment,B,"ACSP",null));
+            Process authorityRestart=authorityWorker(authorityDir);
+            try{await(()->count("SELECT count(*) FROM financial_authorizations WHERE request_id=? AND kind='ACCEPT'",decision)==1,authorityRestart,"receiver authorization after authority restart");}
+            finally{kill(authorityRestart);}
+            // Crash a production receiver while the decision is blocked inside its database transaction.
+            try(var blocker=admin.getConnection()){
+                blocker.setAutoCommit(false);
+                try(var q=blocker.createStatement()){q.execute("SELECT 1 FROM position_stripes WHERE participant IN ('BANK-A','BANK-B') ORDER BY participant,stripe FOR UPDATE");}
+                Process interrupted=worker(B,"production",freePort());
+                try{
+                    await(()->count("SELECT count(*) FROM native_dispatch_leases WHERE request_id=?",decision)==1,interrupted,"receiver claimed decision");
+                    await(()->decisionWaiting(),interrupted,"receiver blocked in decision");
+                    check(count("SELECT count(*) FROM journal WHERE transfer=?",payment.id())==0,"no partial journal");
+                }finally{kill(interrupted);blocker.rollback();}
+            }
             Process receiver=worker(B,"production",freePort());
             try{
                 await(()->count("SELECT count(*) FROM iso_processing_results WHERE request_id=? AND status='ACSC'",decision)==1,receiver,"signed receiver settlement");
@@ -112,7 +152,111 @@ public final class IsoChecks {
             check(ledger.inquiry(A,payment.id()).state()==JdbcClearingStore.State.SETTLED_FINAL,"final payment");
             check(ledger.reconcile(),"production-path crash recovery and reconciliation");
         }finally{kill(restarted);}
-        System.out.println("PASS: actual production worker crash before reservation, crash after hold, lease recovery, development rejection, restart-independent metrics and exactly one settlement");
+        System.out.println("PASS: production authority restart, clearing crash before reserve, after hold and during decision; exactly one settlement");
+        productionCapacity(a,b,authorityDir);
+        }finally{
+            try(var files=java.nio.file.Files.list(authorityDir)){for(var file:files.toList())java.nio.file.Files.deleteIfExists(file);}
+            java.nio.file.Files.deleteIfExists(authorityDir);
+        }
+    }
+    private boolean authorityWaiting()throws SQLException{
+        try(var c=admin.getConnection();var q=c.createStatement();var r=q.executeQuery(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND usename='test_independent_authority' AND wait_event_type='Lock' AND query LIKE '%authority_committed%')")){
+            r.next();return r.getBoolean(1);
+        }
+    }
+    private boolean decisionWaiting()throws SQLException{
+        try(var c=admin.getConnection();var q=c.createStatement();var r=q.executeQuery(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND usename='ipn_app' AND wait_event_type='Lock' AND query LIKE '%ipn_decide%')")){
+            r.next();return r.getBoolean(1);
+        }
+    }
+    private Process authorityWorker(java.nio.file.Path dir)throws Exception{
+        var pb=new ProcessBuilder(java.nio.file.Path.of(System.getProperty("java.home"),"bin","java").toString(),
+            "-cp",System.getenv("IPN_TEST_CLASSPATH"),"com.elepay.ipn.app.Ipn","authority-production");
+        pb.environment().keySet().removeIf(k->k.startsWith("IPN_OWNER"));
+        var env=pb.environment();
+        env.put("IPN_AUTHORITY_DB_URL",runtime.getURL());
+        env.put("IPN_AUTHORITY_DB_USER","test_independent_authority");
+        env.put("IPN_AUTHORITY_DB_PASSWORD_FILE",dir.resolve("password").toString());
+        env.put("IPN_AUTHORITY_ANCHOR_KEY_ID","scheme-2026");
+        env.put("IPN_AUTHORITY_ANCHOR_PQ",dir.resolve("pq.der").toString());
+        env.put("IPN_AUTHORITY_ANCHOR_EC",dir.resolve("ec.der").toString());
+        env.put("IPN_AUTHORITY_POLL_MS","25");
+        return pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+    }
+
+    /** Closed-loop sustained synthetic workload. Includes signed admission, actual authority, actual clearing,
+     * deadline sweep and receiver decision. Client/test harness time is included; TLS gateway and finality are not. */
+    private void productionCapacity(Keys a,Keys b,java.nio.file.Path authorityDir)throws Exception{
+        int seconds=Integer.parseInt(System.getenv().getOrDefault("IPN_CI_LOAD_SECONDS","60"));
+        int concurrency=Integer.parseInt(System.getenv().getOrDefault("IPN_CI_LOAD_CONCURRENCY","4"));
+        if(seconds<30||seconds>300||concurrency<2||concurrency>6)throw new IllegalArgumentException("invalid disposable capacity profile");
+        int portA=freePort(),portB=freePort();
+        Process sender=worker(A,"production",portA),receiver=worker(B,"production",portB),authority=authorityWorker(authorityDir);
+        var times=new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+        var sweepCount=new java.util.concurrent.atomic.AtomicInteger();
+        var lockSamples=new java.util.concurrent.atomic.AtomicLong();
+        var sampled=new java.util.concurrent.atomic.AtomicInteger();
+        var poolSamples=new java.util.concurrent.atomic.AtomicInteger();
+        var poolFull=new java.util.concurrent.atomic.AtomicInteger();
+        var maxPending=new java.util.concurrent.atomic.AtomicInteger();
+        var measuring=new java.util.concurrent.atomic.AtomicBoolean(true);
+        try{
+            await(()->metrics(portA).contains("ipn_pool_capacity"),sender,"sender pool");
+            await(()->metrics(portB).contains("ipn_pool_capacity"),receiver,"receiver pool");
+            var start=System.nanoTime();long until=start+java.util.concurrent.TimeUnit.SECONDS.toNanos(seconds);
+            Thread sampler=Thread.ofPlatform().daemon().start(()->{
+                try(var db=admin.getConnection();var q=db.createStatement()){
+                    while(measuring.get()){
+                        try(var r=q.executeQuery("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename IN ('ipn_app','test_independent_authority') AND wait_event_type='Lock'")){
+                            r.next();lockSamples.addAndGet(r.getLong(1));sampled.incrementAndGet();
+                        }
+                        for(int port:new int[]{portA,portB}){
+                            String m=metrics(port);int active=metricInt(m,"ipn_pool_active"),capacity=metricInt(m,"ipn_pool_capacity"),pending=metricInt(m,"ipn_pool_pending");
+                            if(capacity>0){poolSamples.incrementAndGet();if(active>=capacity)poolFull.incrementAndGet();maxPending.accumulateAndGet(pending,Math::max);}
+                        }
+                        Thread.sleep(250);
+                    }
+                }catch(InterruptedException stop){Thread.currentThread().interrupt();}
+                catch(Exception failure){System.err.println("capacity sampler: "+failure.getClass().getSimpleName());}
+            });
+            try(var clients=Executors.newFixedThreadPool(concurrency)){
+                var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                for(int i=0;i<concurrency;i++){
+                    final int lane=i;
+                    jobs.add(clients.submit(()->{
+                        while(System.nanoTime()<until){
+                            long began=System.nanoTime();
+                            var p=payment();String suffix=p.id().toString().replace("-","").substring(0,20);
+                            UUID req=admit(a,"pacs.008",p.at(),credit(p,"0.01").replace("TEST1","P"+suffix).replace("TEST2","Q"+suffix));
+                            await(()->count("SELECT count(*) FROM iso_processing_results WHERE request_id=? AND status='PDNG'",req)==1,sender,"load reservation");
+                            if(lane==0){
+                                await(()->count("SELECT count(*) FROM transfers WHERE id=? AND state='PENDING_INQUIRY'",p.id())==1,sender,"real overdue sweep");
+                                sweepCount.incrementAndGet();
+                            }
+                            UUID decision=admit(b,"pacs.002",p.at(),status(p,B,"ACSP",null));
+                            await(()->count("SELECT count(*) FROM iso_processing_results WHERE request_id=? AND status='ACSC'",decision)==1,receiver,"load settlement");
+                            check(count("SELECT count(*) FROM journal WHERE transfer=?",p.id())==1,"single posting under load");
+                            times.add(System.nanoTime()-began);
+                        }
+                        return null;
+                    }));
+                }
+                for(var job:jobs)job.get(seconds+90,java.util.concurrent.TimeUnit.SECONDS);
+            }finally{measuring.set(false);sampler.interrupt();sampler.join();}
+            double elapsed=(System.nanoTime()-start)/1e9;
+            var sorted=times.stream().sorted().toList();
+            check(!sorted.isEmpty()&&sweepCount.get()>0&&sampled.get()>0&&poolSamples.get()>0,"capacity evidence incomplete");
+            check(ledger.reconcile(),"production workload reconciles");
+            System.out.printf(java.util.Locale.ROOT,"PRODUCTION WORKER CAPACITY: clients=%d duration_s=%.2f settled=%d tps=%.2f p99_ms=%.2f overdue_swept=%d avg_lock_waiting_backends=%.3f pool_full_samples=%d/%d max_pool_waiters=%d failures=0 reconcile=OK%n",
+                concurrency,elapsed,sorted.size(),sorted.size()/elapsed,sorted.get((int)Math.ceil(sorted.size()*0.99)-1)/1e6,sweepCount.get(),
+                lockSamples.get()/(double)sampled.get(),poolFull.get(),poolSamples.get(),maxPending.get());
+        }finally{measuring.set(false);kill(sender);kill(receiver);kill(authority);}
+    }
+    private static int metricInt(String text,String name){
+        for(String line:text.split("\\n"))if(line.startsWith(name+" "))return Integer.parseInt(line.substring(name.length()+1));
+        return -1;
     }
     @FunctionalInterface private interface Condition{boolean ready()throws Exception;}
     private static void await(Condition ready,Process child,String label)throws Exception{
@@ -985,7 +1129,7 @@ public final class IsoChecks {
     private UUID admitRaw(Keys k,String op,byte[] body)throws Exception{
         var m=new HybridVerifier.Message(k.actor(),"iso-test",op,UUID.randomUUID(),Instant.now(),body);
         check(gatewayFor(k.actor()).authenticateTrustedFingerprint(k.actor(),k.cert(),m,sign("ML-DSA-65",k.pq(),m),sign("SHA256withECDSA",k.ec(),m)),"signed admission");
-        if(java.util.Set.of("pacs.008","pacs.004","pacs.002").contains(op))mandates.verify(k.actor(),m.requestId());
+        if(!useAuthorityProcess&&java.util.Set.of("pacs.008","pacs.004","pacs.002").contains(op))mandates.verify(k.actor(),m.requestId());
         return m.requestId();
     }
     private static byte[] sign(String alg,KeyPair k,HybridVerifier.Message m)throws Exception{

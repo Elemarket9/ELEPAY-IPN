@@ -67,7 +67,8 @@ jobs:
           done
           "${pg[@]}" -f - < scripts/check-network-provisioning.sql
           export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
-          bash scripts/check-production-worker-crash.sh
+          bash scripts/check-production-worker-crash.sh | tee production-worker-ci.txt
+          grep "^PRODUCTION WORKER CAPACITY:" production-worker-ci.txt >> "$GITHUB_STEP_SUMMARY"
           "${pg[@]}" -f - < scripts/bootstrap-development.sql
           java -cp "$IPN_CP" com.elepay.ipn.verification.PostgresChecks
           export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
