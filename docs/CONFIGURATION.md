@@ -111,6 +111,9 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `dispatch_max_attempts` | 20 | 1–1000 | Times the clearing worker takes a message before giving it a final `processing_failed` result (V046). |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
 | `liquidity_alert_utilisation_percent` | 75 | 1–99 | Warn a bank when this share of its funded opening balance is in use (reserved or paid out). With 75, a bank funded with 1,000 GHS is warned below 250 GHS available. The owner-set absolute minimum in native_liquidity_threshold applies too; the higher floor wins. |
+| `scheme_fee_fixed_ghs` | 0 | 0–100 | Fixed scheme fee accrued to the sending bank for each settled payment. 0 until the rulebook sets the tariff. A billing record only; balances are not debited. |
+| `scheme_fee_basis_points` | 0 | 0–100 | Scheme fee rate on each settled payment's amount, in hundredths of a percent, added to the fixed fee. 0 until the rulebook sets the tariff. |
+| `scheme_fee_cap_ghs` | 0 | 0–10000 | Upper limit on the fee for one payment; 0 means no cap. |
 
 To change one, as the database owner:
 
