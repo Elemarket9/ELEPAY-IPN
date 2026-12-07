@@ -1,6 +1,6 @@
-# ELEPAY IPN — development clearing core (Java 25)
+# ELEPAY IPN — national payment network engineering (Java 25)
 
-**What this is:** a development-only, database-enforced prefunded clearing core. It is one Java 25 deployable, structured as a modular monolith, on one PostgreSQL database. **What this is not:** a live, certified or bank-facing Instant Payment Network. Live mode is refused, every listener binds to loopback, and there is no HSM-backed key custody, multi-site operation, measured capacity or regulatory approval.
+**What this is:** a national payment network under active production engineering, with a database-enforced prefunded clearing core and explicit production-gated gateway, clearing, authority and finality roles. One Java 25 modular-monolith deployable, on PostgreSQL. **What this is not yet:** an operational or certified national network. Production HSM, bank interoperability, multi-site operation, measured capacity and regulatory acceptance require evidence. See the [ten-phase production programme](docs/PRODUCTION_PROGRAMME.md).
 
 The long-term target is the switch described in [Target architecture & requirements](docs/BUILD-SPEC.md). That document opens with a **build status table** showing what exists and what does not; most of it is not built. The code layout and module rules are in [Architecture](docs/ARCHITECTURE.md). ISO 20022 is the sole supported financial messaging standard. ELEPAY-Core remains an independent merchant system and will be a client of a future, versioned IPN API; IPN has no access to Core's database, secrets or wallet.
 
@@ -16,7 +16,7 @@ The long-term target is the switch described in [Target architecture & requireme
 - An independent consistency audit, least-privilege application access, and a dedicated Java 25/PostgreSQL workflow.
 - Funds authority (V034): the clearing runtime has no direct money writes. Money moves only through database functions, and only as an instruction the debited bank signed allows: its own gateway records a debit mandate, the clearing runtime re-verifies the signature, and the database refuses any debit without a matching mandate. See [security](docs/SECURITY.md#v034-funds-authority).
 
-The deliverable is an internal clearing core with a development-only, loopback per-participant gateway and an operator CLI, **not a bank-facing API**. Before any live use: an approved bank wire profile, HSM key custody, multi-site failover, a measured capacity proof, external security testing, bank onboarding and regulatory approval.
+The deliverable includes both development and explicitly production-gated participant HTTPS gateways and an operator CLI. The current wire profile is not bank-certified. Before any live use: an approved bank wire profile, HSM key custody, multi-site failover, a measured capacity proof, external security testing, bank onboarding and regulatory approval.
 
 ## Verify on a disposable test database
 
