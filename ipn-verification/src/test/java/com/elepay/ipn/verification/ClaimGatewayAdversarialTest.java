@@ -86,6 +86,18 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         assertTrue(found.json().contains(claim.id().toString()));assertTrue(found.json().contains(claim.digest(domain)));
         assertFalse(found.json().contains(second.id().toString()),"a reference lookup returns only that claim");
         assertFalse(found.json().contains(tag.digest()),"no identity tag in a partner response");
+        // Feed the actual gateway result through the production presentation adapter. Native result remains unchanged.
+        var portalReads=new PortalReads((operation,body)->{
+            assertEquals(ParticipantClient.Operation.CLAIM_RESULT,operation);
+            assertEquals(lookup.toString(),new String(body,StandardCharsets.US_ASCII));
+            return new ParticipantClient.VerifiedResponse(found.status(),found.json().getBytes(StandardCharsets.US_ASCII));
+        },Clock.systemUTC());
+        String safe=portalReads.inquiry(PortalReads.Inquiry.CLAIM_RESULT,UUID.randomUUID().toString(),lookup.toString());
+        assertTrue(safe.contains(claim.id().toString()));
+        assertTrue(safe.contains("\"amount\":\"60.0000\""));
+        assertFalse(safe.contains(claim.digest(domain)));
+        assertFalse(safe.contains("intentDigest"));assertFalse(safe.contains("nativeBodyBase64"));assertFalse(safe.contains(card));
+
         assertEquals(404,read(OTHER,"ipn.claim.result",lookup).status());
         // Another institution cannot borrow the issuer's own identity credential.
         UUID borrowed=submit(other,"ipn.claim.lookup",lookupBody(other,identity,tag,null));
