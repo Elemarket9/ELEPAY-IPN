@@ -57,6 +57,19 @@ function openDetail(key,item,data,trigger){
    dialog.append(review,el("p","Only the transfer reference is copied. An independently issued grant and explicit decision remain required.","muted"));
   }
  }
+ if(view==="operator"&&session.actions.governance&&session.governanceOperations.includes("pause")&&["incidents","participants"].includes(key)){
+  const participant=key==="incidents"?item.participant:item.id;
+  const operation=$("gov-operation");
+  if(typeof participant==="string"&&/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(participant)&&operation&&!operation.disabled){
+   const prepare=el("button","Prepare participant pause","secondary");
+   prepare.addEventListener("click",()=>{
+    if(operation.disabled)return;
+    closeDetail();operation.value="pause";operation.dispatchEvent(new Event("change"));
+    populateAuthorizedField($("gov-field-1"),participant);
+   });
+   dialog.append(prepare,el("p","This only prepares the selected participant. An incident ticket and explicit confirmation are required.","muted"));
+  }
+ }
  function dismiss(){if(detail!==dialog)return;closeDetail();if(trigger.isConnected)trigger.focus();}
  close.addEventListener("click",dismiss);dialog.addEventListener("cancel",event=>{event.preventDefault();dismiss();});
  document.body.append(dialog);dialog.showModal();close.focus();
@@ -160,7 +173,7 @@ function buildGovernance(token,signal){
   input.id="gov-field-"+i;input.maxLength=128;input.autocomplete="off";input.spellcheck=false;labels[i].htmlFor=input.id;
   const row=el("div",undefined,"table-tools");row.append(labels[i],input);return row;
  });
- select.setAttribute("aria-label","Governance operation");
+ select.id="gov-operation";select.setAttribute("aria-label","Governance operation");
  for(const op of session.governanceOperations){const o=el("option",GOVERNANCE[op][0]);o.value=op;select.append(o);}
  const confirmation=el("input");confirmation.id="gov-confirm";confirmation.maxLength=160;confirmation.autocomplete="off";
  const confirmLabel=el("label");confirmLabel.htmlFor=confirmation.id;
@@ -169,15 +182,21 @@ function buildGovernance(token,signal){
  const toolbar=el("div",undefined,"table-tools");toolbar.append(select);panel.append(toolbar,...rows,confirmRow,button,result);
  function update(){
   const spec=GOVERNANCE[select.value];inputs.forEach((input,i)=>{input.value="";rows[i].hidden=!spec[i+1];labels[i].textContent=spec[i+1]||"";});
-  confirmation.value="";confirmRow.hidden=!spec[4];confirmLabel.textContent="Type "+select.value+" to confirm";
+  confirmation.value="";confirmRow.hidden=!spec[4];updateConfirmationLabel();
   button.disabled=false;result.textContent="";
  }
+ function confirmationPhrase(){
+  return select.value==="pause"?(inputs[1].value.trim()==="*"?"pause ALL PARTICIPANTS":"pause "+inputs[1].value.trim()):select.value;
+ }
+ function updateConfirmationLabel(){confirmLabel.textContent="Type "+confirmationPhrase()+" to confirm";}
+ inputs.forEach(input=>input.addEventListener("input",()=>{confirmation.value="";updateConfirmationLabel();}));
  select.addEventListener("change",update);update();
  button.addEventListener("click",async()=>{
   if(token!==epoch||button.disabled)return;
   const op=select.value,spec=GOVERNANCE[op],values=inputs.map((input,i)=>spec[i+1]?input.value.trim():"");
   if(values.some((value,i)=>spec[i+1]&&!value)||values.some(value=>!/^[A-Za-z0-9.*_:@-]{0,128}$/.test(value))){result.textContent="Complete the required fields with valid identifiers.";return;}
-  if(spec[4]&&confirmation.value!==op){result.textContent="Type the exact operation to confirm.";return;}
+  if(op==="pause"&&values[1]!=="*"&&!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(values[1])){result.textContent="Enter a valid participant ID or explicit global scope (*).";return;}
+  if(spec[4]&&confirmation.value!==confirmationPhrase()){result.textContent="Type the exact confirmation phrase.";return;}
   const id=crypto.randomUUID();
   button.disabled=true;select.disabled=true;inputs.forEach(i=>i.disabled=true);confirmation.disabled=true;
   result.textContent="Request "+id+" — waiting for verified result.";

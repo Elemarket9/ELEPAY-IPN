@@ -34,6 +34,8 @@ const server=createServer(async(req,res)=>{
     "developer-only":{view:"developer",endpoints:{developer:{api:"/read/api"}},actions:{developerCheck:"/developer/check"}},
     "registrar-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case",onboardingTracking:"/onboarding/tracking"},registrarRole:"onboarding.verify"},
     "checker-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case"},registrarRole:"onboarding.checker"},
+    "incident-operator":{view:"operator",endpoints:{operator:{incidents:"/read/incident-fixture"}},actions:{governance:"/action/governance"},governanceOperations:["pause"]},
+    "incident-oversight":{view:"oversight",endpoints:{oversight:{incidents:"/read/incident-fixture"}}},
     "operator-only":{view:"operator",endpoints:{operator:{network:"/read/network-telemetry",durableTelemetry:"/read/durable-telemetry"}}},
     "oversight-only":{view:"oversight",endpoints:{oversight:{reconciliation:"/read/reconciliation"}}}
    }[mode];
@@ -73,6 +75,7 @@ const server=createServer(async(req,res)=>{
      const body={schema:"ipn-durable-telemetry-v1",from:new Date(Date.parse(stamp)-10000).toISOString(),until:stamp,intervalMs:"10000",postingsBefore:"100",postingsAfter:"125",rowCap:"10",authority:empty,dispatch:empty,outstanding:empty,lockBackends:"0",lockSampleAgeMs:null};
      json({schema:"ipn-portal-observation-v1",scope,section:"durable-telemetry",asOf:stamp,dataBase64:Buffer.from(JSON.stringify(body)).toString("base64")});return;
     }
+    case "/read/incident-fixture":data({incidents:[{participant:"BANK-A",sequence:"1",action:"ALERT"},{participant:"*",sequence:"2",action:"ALERT"}]});return;
     case "/read/reconciliation":data({checks:[{check:"test-only check",status:"PASS"}]});return;
     case "/read/api":data({endpoints:[{method:"POST",path:"/v1/messages",operation:"pacs.008"}]});return;
    }
@@ -94,6 +97,13 @@ const server=createServer(async(req,res)=>{
    }
    assert.ok(["registrar-only","checker-only"].includes(mode));assert.equal(req.headers["x-ipn-portal-intent"],"onboarding-case");assert.equal(kind,"lookup");assert.equal(rest.length,0);
    json({schema:"ipn-portal-case-v1",scope,reference:id,state:"INTAKE_RECORDED",participant:"BANK-A",category:"BANK",registration:"REG-1",recordedAt:stamp});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/action/governance"){
+   assert.equal(mode,"incident-operator");assert.equal(req.headers["x-ipn-portal-intent"],"operator-governance");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   const [op,id,empty,participant,ticket]=body.split("|");assert.match(id,/^[0-9a-f-]{36}$/);
+   assert.deepEqual([op,empty,participant,ticket],["pause","","BANK-A","INC-TEST"]);
+   json({schema:"ipn-portal-governance-v1",scope,operation:op,requestId:id,state:"COMMITTED",outputBase64:Buffer.from("Test fixture receipt").toString("base64")});return;
   }
   if(req.method==="POST"&&url.pathname==="/bank-review"){
    assert.equal(mode,"review-only");assert.equal(req.headers["x-ipn-portal-intent"],"bank-review");
@@ -196,6 +206,25 @@ try{
   await evaluate("(()=>{const i=document.getElementById("+JSON.stringify(id)+");i.value="+JSON.stringify(value)+";i.dispatchEvent(new Event('input'));return true})()");
  }
  await dedicatedMode("operator-only","Network operational telemetry");await waitText("fixture-clearing");await waitText("2.50");
+ await dedicatedMode("incident-operator","Published security incident page","Authorized governance workspace");await waitText("BANK-A");
+ const beforePause=counts["/action/governance"]||0;
+ await evaluate("[...document.querySelectorAll('button[aria-label=\"View record in Published security incident page\"]')][0].click()");
+ await clickText("Prepare participant pause");
+ assert.equal(await evaluate("document.querySelector('#gov-field-1').value"),"BANK-A");
+ assert.equal(await evaluate("document.querySelector('#gov-confirm').value"),"");
+ assert.equal(counts["/action/governance"]||0,beforePause);
+ await fill("gov-field-2","INC-TEST");await fill("gov-confirm","pause BANK-A");await fill("gov-field-1","BANK-B");
+ assert.equal(await evaluate("document.querySelector('#gov-confirm').value"),"");
+ await clickText("Execute selected operation");await waitText("Type the exact confirmation phrase.");assert.equal(counts["/action/governance"]||0,beforePause);
+ await fill("gov-field-1","*");await fill("gov-confirm","pause BANK-A");await clickText("Execute selected operation");await waitText("Type the exact confirmation phrase.");
+ assert.equal(counts["/action/governance"]||0,beforePause);
+ await evaluate("[...document.querySelectorAll('button[aria-label=\"View record in Published security incident page\"]')][1].click()");
+ assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('Prepare participant pause')"),false);await clickText("Close");
+ await fill("gov-field-1","BANK-A");await fill("gov-confirm","pause BANK-A");
+ await clickText("Execute selected operation");await waitText("Test fixture receipt");assert.equal(counts["/action/governance"],beforePause+1);
+ await dedicatedMode("incident-oversight","Published security incident page");await waitText("BANK-A");
+ await evaluate("[...document.querySelectorAll('button[aria-label=\"View record in Published security incident page\"]')][0].click()");
+ assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('Prepare participant pause')"),false);await clickText("Close");
  await dedicatedMode("oversight-only","Regulatory oversight");await waitText("test-only check");
  await dedicatedMode("developer-only","Native integration contract");await clickText("Check signed connection");await waitText("Signed directory response verified by connector");
  await dedicatedMode("registrar-only","Institutional application intake","Authorized onboarding workspace");await fill("case-lookup",receipt);await clickText("Find recorded case");await waitText("REG-1");
