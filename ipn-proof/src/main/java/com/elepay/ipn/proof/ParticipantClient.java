@@ -28,7 +28,8 @@ public final class ParticipantClient {
         SETTLEMENT_PROOF("/v1/settlement-proof","ipn.settlement.proof"),
         RISK_ALERTS("/v1/risk/customer-alerts","ipn.customer.alerts"),
         REVIEW("/v1/risk/customer-review","ipn.customer.review"),
-        REVIEW_STATUS("/v1/risk/customer-review/status","ipn.customer.review.status");
+        REVIEW_STATUS("/v1/risk/customer-review/status","ipn.customer.review.status"),
+        CLAIM_STATUS("/v1/claims/status","ipn.claim.status");
         private final String path, code;
         Operation(String path,String code){this.path=path;this.code=code;}
         public String path(){return path;}

@@ -35,7 +35,8 @@ export const WORKFLOWS=Object.freeze({
 export const INQUIRIES=Object.freeze({
  request:{title:"Request receipt lookup",parameter:"requestId",description:"Look up the original transport request. A receipt is not settlement finality.",fields:[["processing","Processing"],["transferId","Transfer reference"],["status","Receipt state"],["error","Error code"]]},
  finality:{title:"Settlement evidence lookup",parameter:"transferId",description:"Check evidence availability. Missing evidence does not mean a transfer was rejected.",fields:[["evidenceState","Evidence availability"],["keyId","Core evidence key"],["verificationState","Institution-reported verification state"]]},
- review:{title:"Fraud review receipt lookup",parameter:"requestId",description:"Check the sending bank's recorded review request. Acceptance does not mean settlement.",fields:[["processing","Processing"]]}
+ review:{title:"Fraud review receipt lookup",parameter:"requestId",description:"Check the sending bank's recorded review request. Acceptance does not mean settlement.",fields:[["processing","Processing"]]},
+ claimStatus:{title:"Ghana Card redemption status",parameter:"attemptId",description:"Enter the original redemption attempt UUID, not the Ghana Card number or claim UUID. Only the funding sponsor or receiving institution can retrieve a matching attempt. Never retry or release funds based on an uncertain outcome.",fields:[]}
 });
 export function object(value){return value!==null&&typeof value==="object"&&!Array.isArray(value);}
 const has=(obj,key)=>Object.hasOwn(obj,key);
@@ -187,6 +188,7 @@ export function reference(value){
 export function parseInquiry(kind,payload,scope,id){
  requireScope(payload,scope);
  if(object(payload)&&payload.schema==="ipn-portal-native-inquiry-v1"){
+   if(kind==="claimStatus")return parseClaimStatus(payload,scope,id);
    if(!["request","review"].includes(kind)||payload.kind!==kind||payload.reference!==reference(id)||
     ![200,202].includes(payload.nativeStatus)||typeof payload.nativeBodyBase64!=="string"||
     payload.nativeBodyBase64.length>1398104)throw new Error("Invalid native inquiry");
@@ -203,6 +205,7 @@ export function parseInquiry(kind,payload,scope,id){
  !object(payload.data))throw new Error("Invalid inquiry correlation");
  // The interface reports an absent receipt or proof explicitly. Absence never maps to rejected.
  if(!["found","absent"].includes(payload.outcome))throw new Error("Invalid inquiry outcome");
+ if(kind==="claimStatus"&&payload.outcome!=="absent")throw new Error("Claim status requires a verified native response");
  const fields=INQUIRIES[kind].fields;
  return {asOf:payload.asOf,outcome:payload.outcome,fields:payload.outcome==="found"?
  fields.map(([key,label])=>[label,display(payload.data[key])]):[]};
@@ -526,4 +529,33 @@ export function parseDurableTelemetry(payload,scope){
  const delta=BigInt(r.postingsAfter)-BigInt(r.postingsBefore),rate=delta*100000n/BigInt(r.intervalMs);
  return {from:r.from,until:r.until,asOf:payload.asOf,delta:String(delta),rate:String(rate/100n)+"."+String(rate%100n).padStart(2,"0"),
   authority:queue(r.authority),dispatch:queue(r.dispatch),outstanding:queue(r.outstanding),locks:r.lockBackends,lockAge:r.lockSampleAgeMs===null?"Unavailable":r.lockSampleAgeMs+" ms"};
+}
+
+const CLAIM_STATES=Object.freeze({
+ AUTHORIZED:"Identity and ownership authorization recorded; not paid",
+ AUTHORIZATION_EXPIRED:"Authorization expired; do not infer a release or retry",
+ PROCESSING:"Processing; beneficiary credit not yet attested",
+ RETURNED:"Interbank payment returned to sponsor; not beneficiary credit",
+ PAID:"Receiving institution's verified customer-credit attestation recorded",
+ NOT_CREDITED:"Not credited — under review; funds remain reserved, no retry",
+ EXPIRED:"Expired — no beneficiary credit established"
+});
+function parseClaimStatus(p,scope,id){
+ requireScope(p,scope);
+ if(!object(p)||p.schema!=="ipn-portal-native-inquiry-v1"||p.kind!=="claimStatus"||
+    p.reference!==reference(id)||p.nativeStatus!==200||typeof p.asOf!=="string"||!Number.isFinite(Date.parse(p.asOf))||
+    typeof p.nativeBodyBase64!=="string"||p.nativeBodyBase64.length>16384)throw new Error("Invalid claim status envelope");
+ const d=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(p.nativeBodyBase64),c=>c.charCodeAt(0))));
+ const instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(d)||reference(d.attemptId)!==id||typeof d.receiver!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(d.receiver)||
+    typeof d.amount!=="string"||!/^[0-9]{1,16}\.[0-9]{4}$/.test(d.amount)||BigInt(d.amount.replace(".",""))<=0n||
+    d.currency!=="GHS"||!["LOCAL","INTERBANK"].includes(d.route)||!has(CLAIM_STATES,d.state)||
+    !instant(d.usableUntil)||(d.state==="PAID"?!instant(d.paidAt):d.paidAt!==null)||
+    (d.state==="NOT_CREDITED"&&d.route!=="LOCAL")||(d.state==="RETURNED"&&d.route!=="INTERBANK"))
+    throw new Error("Invalid claim status body");
+ return {asOf:p.asOf,outcome:"found",fields:[
+ ["Claim reference",reference(d.claimId)],["Attempt reference",d.attemptId],["Receiving institution",d.receiver],
+ ["Claim amount",display(d.amount,"money","GHS")],["Route",d.route],["Recorded state",d.state],
+ ["Meaning",CLAIM_STATES[d.state]],["Authorization usable until",d.usableUntil],["Attested credit time",d.paidAt??"Unavailable"]
+ ]};
 }

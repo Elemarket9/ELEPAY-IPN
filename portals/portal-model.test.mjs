@@ -285,3 +285,26 @@ test("durable observations compute committed posting rate and preserve capped ba
  assert.throws(()=>parseDurableTelemetry(envelope({...data,postingsAfter:"99"}),"TEST-A"));
  assert.throws(()=>parseDurableTelemetry(envelope({...data,authority:{...q,truncated:false}}),"TEST-A"));
 });
+
+test("Ghana Card redemption inquiry correlates the attempt and never treats authorization as paid",()=>{
+ const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd";
+ const data={claimId:claim,attemptId:id,receiver:"BANK-A",amount:"25.0000",currency:"GHS",route:"LOCAL",state:"AUTHORIZED",usableUntil:"2026-01-01T00:05:00Z",paidAt:null};
+ const p=d=>({schema:"ipn-portal-native-inquiry-v1",scope:"TEST-A",kind:"claimStatus",reference:id,nativeStatus:200,asOf:"2026-01-01T00:00:00Z",nativeBodyBase64:btoa(JSON.stringify(d))});
+ const fields=parseInquiry("claimStatus",p(data),"TEST-A",id).fields;
+ assert.match(fields.find(x=>x[0]==="Meaning")[1],/not paid/);
+ const closed=parseInquiry("claimStatus",p({...data,state:"NOT_CREDITED"}),"TEST-A",id);
+ assert.match(closed.fields.find(x=>x[0]==="Meaning")[1],/funds remain reserved/);
+ const paid=parseInquiry("claimStatus",p({...data,state:"PAID",paidAt:"2026-01-01T00:00:00Z"}),"TEST-A",id);
+ assert.match(paid.fields.find(x=>x[0]==="Meaning")[1],/attestation recorded/);
+ assert.throws(()=>parseInquiry("claimStatus",p({...data,state:"PAID"}),"TEST-A",id));
+ assert.throws(()=>parseInquiry("claimStatus",p({...data,attemptId:claim}),"TEST-A",id));
+ assert.throws(()=>parseInquiry("claimStatus",p({...data,state:"NOT_CREDITED",route:"INTERBANK"}),"TEST-A",id));
+ assert.throws(()=>parseInquiry("claimStatus",p(data),"OTHER",id),ScopeError);
+ assert.throws(()=>parseInquiry("claimStatus",{...p(data),nativeStatus:202},"TEST-A",id));
+ const absent={schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimStatus",reference:id,asOf:data.usableUntil,outcome:"absent",data:{}};
+ assert.deepEqual(parseInquiry("claimStatus",absent,"TEST-A",id).fields,[]);
+ assert.throws(()=>parseInquiry("claimStatus",{...absent,outcome:"found",data},"TEST-A",id));
+ const f=fixture();f.inquiries={claimStatus:"/inquiry/claimStatus"};
+ assert.equal(parseSession(f,base).inquiries.claimStatus,"/inquiry/claimStatus");
+ assert.throws(()=>parseSession({...f,views:["developer"],endpoints:{}} ,base));
+});

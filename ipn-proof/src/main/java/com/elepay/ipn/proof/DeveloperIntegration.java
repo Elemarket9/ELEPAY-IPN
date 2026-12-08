@@ -38,6 +38,7 @@ public final class DeveloperIntegration {
                 case RISK_ALERTS -> "Decimal cursor; own customer risk alerts";
                 case REVIEW -> "Exact bank review command; dedicated authority required";
                 case REVIEW_STATUS -> "Original review request UUID";
+                case CLAIM_STATUS -> "Original claim attempt UUID; sponsor or receiving institution only";
             };
             rows.add("{\"method\":\"POST\",\"path\":\""+op.path()+"\",\"operation\":\""+op.code()+"\",\"description\":\""+description+"\"}");
         }
