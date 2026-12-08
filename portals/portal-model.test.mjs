@@ -327,3 +327,20 @@ test("platform reads preserve exact statuses and scope without payout authority"
  assert.equal(parseSession(s,base).actions.platformStatus,"/platform/status");
  assert.throws(()=>parseSession({...s,views:["platform","participant"]},base));
 });
+
+test("FX intake validates exact terms and exclusive session scope",async()=>{
+ const {fxRequest,parseFxRequestReceipt}=await import("./portal-model.mjs");
+ const quote="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd",ref="12345678-1234-1234-1234-123456789abe";
+ const command=fxRequest(quote,claim,ref,"USD","100.01");
+ for(const amount of ["0","1e3","-1","1.00001"])assert.throws(()=>fxRequest(quote,claim,ref,"USD",amount));
+ assert.throws(()=>fxRequest(quote,claim,ref,"GHS","100"));
+ const f={...fixture(),views:["platform"],endpoints:{platform:{}},actions:{platformFxRequest:"/platform/fx/request"}};
+ assert.equal(parseSession(f,base).actions.platformFxRequest,"/platform/fx/request");
+ assert.throws(()=>parseSession({...f,actions:{...f.actions,platformStatus:"/platform/status"}},base));
+ assert.throws(()=>parseSession({...fixture(),actions:f.actions},base));
+ const native={quoteId:quote,claimId:claim,reference:ref,sourceCurrency:"USD",targetCurrency:"GHS",sourceAmount:"100.0100",rate:null,grossGhs:null,markupBps:null,markupGhs:null,netGhs:null,expiresAt:null,status:"PENDING_QUOTE"};
+ const envelope=d=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference:quote,kind:"fx",asOf:"2026-12-08T10:00:00Z",outcome:"found",bodyBase64:btoa(JSON.stringify(d))});
+ assert.equal(parseFxRequestReceipt(envelope(native),"TEST-A",command).absent,false);
+ for(const bad of [{...native,claimId:ref},{...native,sourceAmount:"100.02"},{...native,sourceCurrency:"EUR"}])assert.throws(()=>parseFxRequestReceipt(envelope(bad),"TEST-A",command));
+ assert.throws(()=>parseFxRequestReceipt(envelope(native),"TEST-B",command),ScopeError);
+});
