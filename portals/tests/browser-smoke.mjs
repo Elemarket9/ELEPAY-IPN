@@ -29,6 +29,7 @@ const server=createServer(async(req,res)=>{
   if(url.pathname==="/session"&&req.method==="GET"){
    if(mode==="denied"){json({},401);return;}
    const dedicated={
+    "claim-reader":{view:"participant",endpoints:{participant:{}},inquiries:{claimResult:"/inquiry/claimResult",claimStatus:"/inquiry/claimStatus"}},
     "review-only":{view:"participant",endpoints:{participant:{risk:"/read/risk"}},actions:{review:"/bank-review"},inquiries:{review:"/inquiry/review"}},
     "batch-intake":{view:"platform",endpoints:{platform:{}},actions:{platformBatchSubmit:"/platform/batch/submit"}},
     "payout-intake":{view:"platform",endpoints:{platform:{}},actions:{platformPayoutSubmit:"/platform/payout/submit"}},
@@ -135,6 +136,13 @@ const server=createServer(async(req,res)=>{
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
    const q=JSON.parse(body);assert.deepEqual(q,{transferId:receipt,decision:"DENY",grantId:second});reviewRequests++;
    json({schema:"ipn-portal-review-v1",scope,transferId:receipt,requestId:second,state:"QUEUED"});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/inquiry/claimResult"){
+   assert.equal(mode,"claim-reader");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   const q=JSON.parse(body);assert.equal(q.kind,"claimResult");
+   const result=q.reference===receipt?{processing:"COMPLETE",requestId:receipt,operation:"ipn.claim.redeem",outcome:"COMPLETED",error:null,result:{claimId:missing,attemptId:second,state:"AUTHORIZED_NOT_PAID",usableUntil:stamp}}:{processing:"QUEUED",requestId:q.reference};
+   json({schema:"ipn-portal-native-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,nativeStatus:q.reference===receipt?200:202,nativeBodyBase64:Buffer.from(JSON.stringify(result)).toString("base64")});return;
   }
   if(req.method==="POST"&&url.pathname==="/inquiry/request"){
    assert.equal(url.search,"");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");assert.equal(req.headers["x-ipn-portal-scope"],scope);
@@ -261,6 +269,16 @@ try{
  await dedicatedMode("checker-only","Institutional application intake","Authorized onboarding workspace");
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Record application').disabled"),true);
  await fill("case-lookup",receipt);await clickText("Find recorded case");await waitText("REG-1");
+ await dedicatedMode("claim-reader","Claim request result");
+ await fill("inquiry-claimResult",receipt);
+ await evaluate("document.querySelector('#inquiry-claimResult').parentElement.querySelector('button').click()");
+ await waitText("AUTHORIZED_NOT_PAID");await clickText("Check redemption attempt status");
+ assert.equal(await evaluate("document.querySelector('#inquiry-claimStatus').value"),second);
+ assert.equal(counts["/inquiry/claimStatus"]||0,0);
+ await fill("inquiry-claimResult",missing);
+ await evaluate("document.querySelector('#inquiry-claimResult').parentElement.querySelector('button').click()");
+ await waitText("Awaiting independent evidence verification");
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent==='Check redemption attempt status')"),false);
  await dedicatedMode("review-only","Fraud review queue","Authorized review workspace");
  await fill("review-transfer",missing);await fill("review-grant",second);
  await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='APPROVE';document.querySelector('#review-confirm').checked=true");
