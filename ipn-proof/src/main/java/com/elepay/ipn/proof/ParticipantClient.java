@@ -94,6 +94,12 @@ public final class ParticipantClient {
         com.elepay.ipn.kernel.ParticipantProtocol.validateBody("ipn.customer.review",body);
         return prepareWithId(Operation.REVIEW,body,id);
     }
+    /** Only the separate institution evidence connector may bind an independently approved claim request ID. */
+    Prepared prepareClaimSubmission(Operation op,UUID id,byte[] body)throws GeneralSecurityException{
+        if(!ParticipantProtocol.CLAIM_SUBMISSIONS.contains(op.code()))throw new IllegalArgumentException("claim submission only");
+        ParticipantProtocol.validateBody(op.code(),body);
+        return prepareWithId(op,body,Objects.requireNonNull(id));
+    }
     private Prepared prepareWithId(Operation op,byte[] body,UUID id)throws GeneralSecurityException{
         var msg=new HybridVerifier.Message(participant,keyId,op.code,id,clock.instant(),body);
         requireCommand(op,msg.body());
