@@ -32,7 +32,7 @@ const server=createServer(async(req,res)=>{
     "review-only":{view:"participant",endpoints:{participant:{risk:"/read/risk"}},actions:{review:"/bank-review"},inquiries:{review:"/inquiry/review"}},
     "platform-only":{view:"platform",endpoints:{platform:{}},actions:{platformStatus:"/platform/status"}},
     "developer-only":{view:"developer",endpoints:{developer:{api:"/read/api"}},actions:{developerCheck:"/developer/check"}},
-    "registrar-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case"},registrarRole:"onboarding.verify"},
+    "registrar-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case",onboardingTracking:"/onboarding/tracking"},registrarRole:"onboarding.verify"},
     "checker-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case"},registrarRole:"onboarding.checker"},
     "operator-only":{view:"operator",endpoints:{operator:{network:"/read/network-telemetry",durableTelemetry:"/read/durable-telemetry"}}},
     "oversight-only":{view:"oversight",endpoints:{oversight:{reconciliation:"/read/reconciliation"}}}
@@ -85,7 +85,8 @@ const server=createServer(async(req,res)=>{
    if(url.pathname==="/platform/status"){
     assert.equal(mode,"platform-only");assert.equal(req.headers["x-ipn-portal-intent"],"platform-status");assert.ok(["payout","batch"].includes(kind));assert.equal(rest.length,0);
     const payout={claimId:second,amount:"12.5000",currency:"GHS",expiresAt:stamp,status:"INTERBANK_SETTLED"};
-    json({schema:"ipn-platform-status-v1",scope,reference:id,kind,asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(kind==="batch"?{batchId:id,items:[{ordinal:1,reference:receipt,payout}]}:payout)).toString("base64")});return;
+    if(kind==="payout"&&id===missing)await sleep(250);
+    json({schema:"ipn-platform-status-v1",scope:kind==="payout"&&id===missing?foreign:scope,reference:id,kind,asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(kind==="batch"?{batchId:id,items:[{ordinal:1,reference:receipt,payout}]}:payout)).toString("base64")});return;
    }
    if(url.pathname==="/developer/check"){
     assert.equal(mode,"developer-only");assert.equal(req.headers["x-ipn-portal-intent"],"developer-check");assert.equal(kind,"connection");assert.equal(rest.length,0);
@@ -199,6 +200,7 @@ try{
  await dedicatedMode("developer-only","Native integration contract");await clickText("Check signed connection");await waitText("Signed directory response verified by connector");
  await dedicatedMode("registrar-only","Institutional application intake","Authorized onboarding workspace");await fill("case-lookup",receipt);await clickText("Find recorded case");await waitText("REG-1");
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Record application').disabled"),false);
+ await clickText("Open provisioning tracking");assert.equal(await evaluate("document.querySelector('#tracking-case').value"),receipt);
  await dedicatedMode("checker-only","Institutional application intake","Authorized onboarding workspace");
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Record application').disabled"),true);
  await fill("case-lookup",receipt);await clickText("Find recorded case");await waitText("REG-1");
@@ -224,8 +226,17 @@ try{
  const beforeDrill=counts["/platform/status"];
  await clickText("Inspect payout");assert.equal(await evaluate("document.querySelector('#platform-payout').value"),receipt);
  assert.equal(counts["/platform/status"],beforeDrill);
+ await cmd("Emulation.setDeviceMetricsOverride",{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ assert.ok(await evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth"));
+ await cmd("Emulation.clearDeviceMetricsOverride");
  assert.equal(await evaluate("document.querySelectorAll('#review-transfer,#case-lookup').length"),0);
  assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
+ await fill("platform-payout",missing);
+ await evaluate("document.getElementById('platform-payout').parentElement.querySelector('button').click()");
+ await fill("platform-payout",receipt);
+ await waitText("Platform access denied or scope mismatch.");
+ assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
+ await dedicatedMode("platform-only","Platform payment monitoring");
  mode="denied";await clickText("Refresh data");await waitText("Authentication required or access denied");
  assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
  assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),0);
