@@ -31,6 +31,7 @@ public final class Ipn {
         ROLES.put("platform-webhook-production", com.elepay.ipn.claims.ClaimWebhookWorker::main);
         ROLES.put("platform-fx-production", com.elepay.ipn.claims.PlatformFxWorker::main);
         ROLES.put("platform-claims-production", com.elepay.ipn.claims.PlatformClaimService::main);
+        ROLES.put("platform-status-production", com.elepay.ipn.claims.PlatformClaimService::readOnlyMain);
         ROLES.put("claim-gateway-production", com.elepay.ipn.claims.ClaimGatewayWorker::main);
         ROLES.put("gateway", NativeParticipantService::main);          // one per participant, its own gateway login
         ROLES.put("gateway-production", com.elepay.ipn.gateway.ProductionGatewayService::main); // IPN_ENV=production only; real interface, hardware signer
@@ -45,6 +46,10 @@ public final class Ipn {
         ROLES.put("governance-connector-production", com.elepay.ipn.operations.GovernanceConnector::main);
         ROLES.put("regulatory-publication-production", com.elepay.ipn.operations.RegulatoryPublication::main);
         ROLES.put("incident-publication-production", com.elepay.ipn.monitoring.IncidentPublication::main);
+        ROLES.put("participant-lifecycle-publication-production", com.elepay.ipn.operations.ParticipantLifecyclePublication::main);
+        ROLES.put("integration-evidence-publication-production", com.elepay.ipn.proof.IntegrationEvidencePublication::main);
+        ROLES.put("network-telemetry-publication-production", com.elepay.ipn.monitoring.NetworkTelemetryPublication::main);
+        ROLES.put("durable-telemetry-publication-production", com.elepay.ipn.monitoring.DurableTelemetryPublication::main);
         ROLES.put("security-monitor-production", SecurityMonitorService::productionMain);
         ROLES.put("risk-production", FinancialRiskService::productionMain);
         ROLES.put("audit-export-production", SecurityAuditExport::productionMain);

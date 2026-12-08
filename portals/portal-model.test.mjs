@@ -149,3 +149,181 @@ test("incident observation is a bounded participant page including empty pages",
  const out=parseSection("incidents",p,"TEST-A");assert.equal(out.items.length,0);assert.match(out.observationNote,/BANK-A.*12/);
  assert.throws(()=>parseSection("incidents",{...p,dataBase64:btoa(JSON.stringify({...data,through:"13"}))},"TEST-A"));
 });
+
+test("registrar proof action is exclusive and its result is correlated to the exact uploaded digest",async()=>{
+ const {parseOnboardingResult}=await import("./portal-model.mjs");
+ const s=fixture();s.views=["registrar"];s.endpoints={};s.actions={onboarding:"/onboarding/verify"};
+ assert.equal(parseSession(s,base).actions.onboarding,"/onboarding/verify");
+ assert.throws(()=>parseSession({...s,views:["registrar","participant"]},base));
+ assert.throws(()=>parseSession({...s,actions:{onboarding:"//external.test/verify"}},base));
+ const id="12345678-1234-1234-1234-123456789abc",digest="a".repeat(64);
+ const result={schema:"ipn-portal-onboarding-v1",scope:"TEST-A",challengeId:id,asOf:"2026-01-01T00:00:00Z",outcome:"PROOF_VERIFIED",participant:"BANK-A",keyId:"key-1",ticket:"ticket-1",digest,certificateFingerprint:"b".repeat(64),validFrom:"2025-12-31T00:00:00Z",validUntil:"2026-01-02T00:00:00Z",privateField:"never display"};
+ assert.equal(parseOnboardingResult(result,"TEST-A",id,digest).length,8);
+ assert.throws(()=>parseOnboardingResult(result,"OTHER",id,digest),ScopeError);
+ assert.throws(()=>parseOnboardingResult(result,"TEST-A",id,"c".repeat(64)));
+ assert.throws(()=>parseOnboardingResult({...result,outcome:"ACTIVATED"},"TEST-A",id,digest));
+ assert.throws(()=>parseOnboardingResult({...result,validUntil:result.asOf},"TEST-A",id,digest));
+ assert.ok(!JSON.stringify(parseOnboardingResult(result,"TEST-A",id,digest)).includes("never display"));
+});
+
+test("case intake validates corporate identifiers and exact receipt correlation",async()=>{
+ const {caseSubmission,parseCaseResult}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc";
+ const command=caseSubmission(id,"BANK-A","BANK","REG/1");
+ const p={schema:"ipn-portal-case-v1",scope:"TEST-A",reference:id,participant:"BANK-A",category:"BANK",registration:"REG/1",recordedAt:"2026-01-01T00:00:00Z",state:"INTAKE_RECORDED"};
+ assert.equal(parseCaseResult(p,"TEST-A",id,command).length,6);
+ assert.throws(()=>parseCaseResult(p,"TEST-B",id,command),ScopeError);
+ assert.throws(()=>parseCaseResult({...p,registration:"REG/2"},"TEST-A",id,command));
+ assert.throws(()=>parseCaseResult({...p,state:"APPROVED"},"TEST-A",id));
+ assert.throws(()=>caseSubmission(id,"BANK|X","BANK","REG/1"));
+ assert.throws(()=>caseSubmission(id,"BANK-A","BANK","REG\n1"));
+ const f=fixture();f.views=["registrar"];f.endpoints={};f.actions={onboardingCase:"/onboarding/case"};
+ assert.equal(parseSession(f,base).actions.onboardingCase,"/onboarding/case");
+ assert.throws(()=>parseSession({...f,views:["participant"]},base));
+});
+
+test("independent compliance result binds scope, case and distinct reviewers",async()=>{
+ const {parseCompliance}=await import("./portal-model.mjs");
+ const ref="12345678-1234-1234-1234-123456789abc";
+ const maker={digest:"a".repeat(64),proofDigest:"b".repeat(64),evidence:"case/evidence",decision:"RECOMMEND",staff:"maker",recordedAt:"2026-01-01T00:00:00Z"};
+ const checker={...maker,digest:"c".repeat(64),decision:"CONCUR",staff:"checker"};
+ const p={schema:"ipn-portal-compliance-v1",scope:"TEST-A",reference:ref,caseDigest:"d".repeat(64),maker,checker};
+ assert.equal(parseCompliance(p,"TEST-A",ref).checker.decision,"CONCUR");
+ assert.throws(()=>parseCompliance(p,"TEST-B",ref),ScopeError);
+ assert.throws(()=>parseCompliance({...p,checker:{...checker,staff:"MAKER"}},"TEST-A",ref));
+ assert.throws(()=>parseCompliance({...p,checker:{...checker,proofDigest:"e".repeat(64)}},"TEST-A",ref));
+ assert.throws(()=>parseCompliance({...p,checker:{...checker,decision:"ACTIVATED"}},"TEST-A",ref));
+});
+
+test("handoff accepts only scoped matching proof and current evidence",async()=>{
+ const {parseHandoff}=await import("./portal-model.mjs");
+ const ref="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-portal-handoff-v1",scope:"TEST-A",reference:ref,state:"REVIEW_MATCHED",proofDigest:"a".repeat(64),participant:"BANK-A",keyId:"key-1",challengeId:ref,asOf:"2026-01-01T00:00:00Z",challengeExpires:"2026-01-02T00:00:00Z",validUntil:"2026-01-03T00:00:00Z"};
+ assert.equal(parseHandoff(p,"TEST-A",ref,true).digest,p.proofDigest);
+ assert.throws(()=>parseHandoff(p,"TEST-B",ref,true),ScopeError);
+ assert.throws(()=>parseHandoff(p,"TEST-A",ref,false));
+ assert.throws(()=>parseHandoff({...p,state:"ATTESTED"},"TEST-A",ref,true));
+ assert.throws(()=>parseHandoff({...p,challengeExpires:p.asOf},"TEST-A",ref,true));
+});
+
+test("tracking separates registry state and credential validity and rejects mismatched scopes",async()=>{
+ const {parseTracking}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",base={scope:"TEST-A",reference:id,participant:"BANK-A",asOf:"2026-01-02T00:00:00Z"};
+ const registry={...base,schema:"ipn-portal-lifecycle-status-v1",registryState:"ACTIVE"};
+ const att={...base,schema:"ipn-portal-attestation-status-v1",keyId:"key-1",authorityKeyId:"scheme-1",proofDigest:"a".repeat(64),validFrom:"2026-01-01T00:00:00Z",validUntil:"2026-01-03T00:00:00Z",intervalState:"VALID_INTERVAL"};
+ assert.deepEqual(parseTracking(registry,"TEST-A",id,"lifecycle").at(-1),["Reported registry state","ACTIVE"]);
+ assert.deepEqual(parseTracking(att,"TEST-A",id,"attestation").at(-1),["Validity interval","VALID_INTERVAL"]);
+ assert.throws(()=>parseTracking(registry,"OTHER",id,"lifecycle"),ScopeError);
+ assert.throws(()=>parseTracking(att,"TEST-A",id,"lifecycle"));
+ assert.throws(()=>parseTracking({...att,intervalState:"ACTIVATED"},"TEST-A",id,"attestation"));
+ assert.throws(()=>parseTracking({...att,validUntil:att.asOf},"TEST-A",id,"attestation"));
+});
+
+test("developer diagnostics are scoped, correlated and not certification",async()=>{
+ const {parseDeveloperCheck}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",p={schema:"ipn-developer-check-v1",scope:"TEST-A",reference:id,kind:"connection",participant:"BANK-A",configuredIngressKey:"key-1",asOf:"2026-01-01T00:00:00Z",outcome:"VERIFIED_DIRECTORY_RESPONSE"};
+ assert.equal(parseDeveloperCheck(p,"TEST-A",id,"connection").at(-1)[0],"Result");
+ assert.throws(()=>parseDeveloperCheck({...p,outcome:"CERTIFIED"},"TEST-A",id,"connection"));
+ assert.throws(()=>parseDeveloperCheck(p,"OTHER",id,"connection"),ScopeError);
+ assert.throws(()=>parseDeveloperCheck(p,"TEST-A","12345678-1234-1234-1234-123456789abd","connection"));
+ const creds={...p,kind:"credentials",responseKeyId:"response-1",validFrom:"2025-12-31T00:00:00Z",validUntil:"2026-01-02T00:00:00Z",pinState:"VALID_INTERVAL"};
+ assert.equal(parseDeveloperCheck(creds,"TEST-A",id,"credentials").at(-1)[1],"VALID_INTERVAL");
+ assert.throws(()=>parseDeveloperCheck({...creds,pinState:"ACTIVE"},"TEST-A",id,"credentials"));
+ const f=fixture();f.views=["developer"];f.endpoints={developer:{api:"/read/developer-api"}};f.actions={developerCheck:"/developer/check"};
+ assert.equal(parseSession(f,base).actions.developerCheck,"/developer/check");
+ assert.throws(()=>parseSession({...f,views:["developer","participant"]},base));
+});
+
+test("integration evidence preserves failures and skips without declaring certification",async()=>{
+ const {parseIntegrationEvidence,INTEGRATION_CHECKS}=await import("./portal-model.mjs");
+ const run="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-integration-evidence-v1",scope:"TEST-A",participant:"BANK-A",testNetwork:"isolated-test",build:"a".repeat(40),run,issuer:"review-1",publishedAt:"2026-01-01T00:00:00Z",
+ checks:INTEGRATION_CHECKS.map((check,i)=>({check,sha256:"b".repeat(64),tests:3,failures:i===1?1:0,errors:0,skipped:i===2?1:0}))};
+ const parsed=parseIntegrationEvidence(p,"TEST-A");
+ assert.equal(parsed.checks[0].result,"NO_FAILURES_REPORTED");
+ assert.equal(parsed.checks[1].result,"FAILURES_REPORTED");
+ assert.equal(parsed.checks[2].result,"SKIPS_REPORTED");
+ assert.throws(()=>parseIntegrationEvidence(p,"OTHER"),ScopeError);
+ assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.slice(1)},"TEST-A"));
+ assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.map(r=>({...r,tests:0}))},"TEST-A"));
+ assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.map(r=>({...r,skipped:4}))},"TEST-A"));
+});
+
+test("signed network observation preserves unknowns and computes receipt histogram bounds",async()=>{
+ const {parseNetworkTelemetry}=await import("./portal-model.mjs");
+ const asOf="2026-01-01T00:00:01Z",source={source:"clearing-a",role:"clearing",observedAt:"2026-01-01T00:00:00Z",health:"UP",pool:null,processHistogram:null,receiptWindowSeconds:"10",
+ receipts:[{operation:"pacs.008",completed:"20",failed:"1",le_10ms:"5",le_100ms:"19",le_1s:"20",le_3s:"20",le_10s:"20",latency_seconds_sum:"1.2"}]};
+ const envelope=s=>({schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"network-telemetry",asOf,dataBase64:btoa(JSON.stringify({schema:"ipn-network-telemetry-v1",startedAt:source.observedAt,sources:[s]}))});
+ const result=parseNetworkTelemetry(envelope(source),"TEST-A").sources[0];
+ assert.equal(result.receipts[0].rate,"2.00");assert.deepEqual(result.receipts[0].latency,["≤ 100 ms","≤ 100 ms","≤ 1000 ms","≤ 1000 ms"]);
+ assert.equal(result.pool,null);
+ assert.throws(()=>parseNetworkTelemetry(envelope(source),"OTHER"),ScopeError);
+ assert.throws(()=>parseNetworkTelemetry(envelope({...source,health:"UNAVAILABLE"}),"TEST-A"));
+ assert.throws(()=>parseNetworkTelemetry(envelope({...source,receipts:[{...source.receipts[0],le_10ms:"21"}]}),"TEST-A"));
+});
+
+test("worker telemetry distinguishes clearing occupancy and local authority executor wait",async()=>{
+ const {parseNetworkTelemetry}=await import("./portal-model.mjs");
+ const asOf="2026-01-01T00:00:01Z",s={source:"worker-a",role:"clearing",observedAt:asOf,health:"UP",pool:null,processHistogram:null,receiptWindowSeconds:null,receipts:[],
+ clearingLanes:{configured:"4",active:"2",busyMs:"2000",capacityMs:"4000"}};
+ const envelope=s=>({schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"network-telemetry",asOf,dataBase64:btoa(JSON.stringify({schema:"ipn-network-telemetry-v1",startedAt:asOf,sources:[s]}))});
+ assert.equal(parseNetworkTelemetry(envelope(s),"TEST-A").sources[0].lanes.occupancy,"50.00%");
+ assert.throws(()=>parseNetworkTelemetry(envelope({...s,clearingLanes:{...s.clearingLanes,busyMs:"4001"}}),"TEST-A"));
+ const b=["0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf"].map((le,i)=>({le,count:i===0?"0":i<4?"9":"10"}));
+ const authority={...s,role:"authority",clearingLanes:null,authorityExecutorWait:b};
+ assert.equal(parseNetworkTelemetry(envelope(authority),"TEST-A").sources[0].authorityWait.latency[2],"≤ 50 ms");
+ assert.throws(()=>parseNetworkTelemetry(envelope({...authority,role:"gateway"}),"TEST-A"));
+});
+
+test("durable observations compute committed posting rate and preserve capped backlog bounds",async()=>{
+ const {parseDurableTelemetry}=await import("./portal-model.mjs");
+ const from="2026-01-01T00:00:00Z",until="2026-01-01T00:00:10Z",q={count:"11",truncated:true,sampleAgeMs:"4000"};
+ const data={schema:"ipn-durable-telemetry-v1",from,until,intervalMs:"10000",postingsBefore:"100",postingsAfter:"125",rowCap:"10",authority:q,dispatch:q,outstanding:{count:"0",truncated:false,sampleAgeMs:null},lockBackends:"2",lockSampleAgeMs:"50"};
+ const envelope=r=>({schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"durable-telemetry",asOf:until,dataBase64:btoa(JSON.stringify(r))});
+ const v=parseDurableTelemetry(envelope(data),"TEST-A");assert.equal(v.rate,"2.50");assert.equal(v.authority.count,"≥ 11");assert.equal(v.outstanding.age,"Unavailable");
+ assert.throws(()=>parseDurableTelemetry(envelope(data),"OTHER"),ScopeError);
+ assert.throws(()=>parseDurableTelemetry(envelope({...data,postingsAfter:"99"}),"TEST-A"));
+ assert.throws(()=>parseDurableTelemetry(envelope({...data,authority:{...q,truncated:false}}),"TEST-A"));
+});
+
+test("Ghana Card redemption inquiry correlates the attempt and never treats authorization as paid",()=>{
+ const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd";
+ const data={claimId:claim,attemptId:id,receiver:"BANK-A",amount:"25.0000",currency:"GHS",route:"LOCAL",state:"AUTHORIZED",usableUntil:"2026-01-01T00:05:00Z",paidAt:null};
+ const p=d=>({schema:"ipn-portal-native-inquiry-v1",scope:"TEST-A",kind:"claimStatus",reference:id,nativeStatus:200,asOf:"2026-01-01T00:00:00Z",nativeBodyBase64:btoa(JSON.stringify(d))});
+ const fields=parseInquiry("claimStatus",p(data),"TEST-A",id).fields;
+ assert.match(fields.find(x=>x[0]==="Meaning")[1],/not paid/);
+ const closed=parseInquiry("claimStatus",p({...data,state:"NOT_CREDITED"}),"TEST-A",id);
+ assert.match(closed.fields.find(x=>x[0]==="Meaning")[1],/funds remain reserved/);
+ const paid=parseInquiry("claimStatus",p({...data,state:"PAID",paidAt:"2026-01-01T00:00:00Z"}),"TEST-A",id);
+ assert.match(paid.fields.find(x=>x[0]==="Meaning")[1],/attestation recorded/);
+ assert.throws(()=>parseInquiry("claimStatus",p({...data,state:"PAID"}),"TEST-A",id));
+ assert.throws(()=>parseInquiry("claimStatus",p({...data,attemptId:claim}),"TEST-A",id));
+ assert.throws(()=>parseInquiry("claimStatus",p({...data,state:"NOT_CREDITED",route:"INTERBANK"}),"TEST-A",id));
+ assert.throws(()=>parseInquiry("claimStatus",p(data),"OTHER",id),ScopeError);
+ assert.throws(()=>parseInquiry("claimStatus",{...p(data),nativeStatus:202},"TEST-A",id));
+ const absent={schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimStatus",reference:id,asOf:data.usableUntil,outcome:"absent",data:{}};
+ assert.deepEqual(parseInquiry("claimStatus",absent,"TEST-A",id).fields,[]);
+ assert.throws(()=>parseInquiry("claimStatus",{...absent,outcome:"found",data},"TEST-A",id));
+ const f=fixture();f.inquiries={claimStatus:"/inquiry/claimStatus"};
+ assert.equal(parseSession(f,base).inquiries.claimStatus,"/inquiry/claimStatus");
+ assert.throws(()=>parseSession({...f,views:["developer"],endpoints:{}} ,base));
+});
+
+test("platform reads preserve exact statuses and scope without payout authority",async()=>{
+ const {parsePlatformStatus}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd",at="2026-01-01T00:00:00Z";
+ const payout={claimId:claim,amount:"12.5000",currency:"GHS",expiresAt:at,status:"INTERBANK_SETTLED"};
+ const p=(kind,body)=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference:id,kind,asOf:at,outcome:"found",bodyBase64:btoa(JSON.stringify(body))});
+ assert.match(parsePlatformStatus(p("payout",payout),"TEST-A",id,"payout").fields.find(x=>x[0]==="Meaning")[1],/not yet attested/);
+ assert.throws(()=>parsePlatformStatus(p("payout",payout),"OTHER",id,"payout"),ScopeError);
+ assert.throws(()=>parsePlatformStatus(p("batch",{batchId:claim,items:[{ordinal:1,reference:id,payout}]}),"TEST-A",id,"batch"));
+ const fx={quoteId:id,claimId:claim,reference:id,sourceCurrency:"USD",sourceAmount:"2.00",targetCurrency:"GHS",rate:null,grossGhs:null,markupBps:null,markupGhs:null,netGhs:null,expiresAt:null,status:"PENDING_QUOTE"};
+ assert.equal(parsePlatformStatus(p("fx",fx),"TEST-A",id,"fx").fields.find(x=>x[0]==="Status")[1],"PENDING_QUOTE");
+ assert.throws(()=>parsePlatformStatus(p("fx",{...fx,status:"BOUND"}),"TEST-A",id,"fx"));
+ const webhook={eventId:id,claimId:claim,reference:id,kind:"RESERVED",occurredAt:at,attempts:"1",status:"ACKNOWLEDGED",acknowledgedAt:at};
+ assert.equal(parsePlatformStatus(p("webhook",webhook),"TEST-A",id,"webhook").fields.find(x=>x[0]==="Delivery state")[1],"ACKNOWLEDGED");
+ assert.throws(()=>parsePlatformStatus(p("webhook",{...webhook,acknowledgedAt:null}),"TEST-A",id,"webhook"));
+ const s=fixture();s.views=["platform"];s.endpoints={platform:{}};s.actions={platformStatus:"/platform/status"};
+ assert.equal(parseSession(s,base).actions.platformStatus,"/platform/status");
+ assert.throws(()=>parseSession({...s,views:["platform","participant"]},base));
+});

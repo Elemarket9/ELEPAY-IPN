@@ -40,7 +40,8 @@ public final class PortalReads {
     public enum Inquiry {
         REQUEST("request",ParticipantClient.Operation.STATUS,"ipn.status"),
         REVIEW("review",ParticipantClient.Operation.REVIEW_STATUS,"ipn.customer.review.status"),
-        FINALITY("finality",ParticipantClient.Operation.FINALITY,"ipn.finality");
+        FINALITY("finality",ParticipantClient.Operation.FINALITY,"ipn.finality"),
+        CLAIM_STATUS("claimStatus",ParticipantClient.Operation.CLAIM_STATUS,"ipn.claim.status");
         private final String kind,protocol;
         private final ParticipantClient.Operation operation;
         Inquiry(String kind,ParticipantClient.Operation operation,String protocol){
@@ -99,7 +100,7 @@ public final class PortalReads {
                 throw new IOException("unrecognized native absence");
             return normalized(inquiry,scope,reference,"absent","{}");
         }
-        if(status!=200&&(status!=202||inquiry==Inquiry.FINALITY))throw new IOException("native inquiry unavailable");
+        if(status!=200&&(status!=202||inquiry==Inquiry.FINALITY||inquiry==Inquiry.CLAIM_STATUS))throw new IOException("native inquiry unavailable");
         if(inquiry==Inquiry.FINALITY)
             return normalized(inquiry,scope,reference,"found","{\"evidenceState\":\"Gateway returned evidence\",\"verificationState\":\"Independent verification not performed by this helper\"}");
         return "{\"schema\":\"ipn-portal-native-inquiry-v1\",\"scope\":\""+scope+"\",\"kind\":\""+inquiry.kind+

@@ -56,6 +56,26 @@ final class PortalReadsAdversarialTest {
         var pending=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(202,new byte[]{1}),CLOCK);
         assertThrows(IOException.class,()->pending.inquiry(PortalReads.Inquiry.FINALITY,scope,reference));
     }
+    @Test void claimStatusUsesOnlyExistingScopedRead()throws Exception{
+        String scope=UUID.randomUUID().toString(),attempt=UUID.randomUUID().toString();
+        var calls=new AtomicInteger();
+        byte[] original=("{\"attemptId\":\""+attempt+"\",\"state\":\"AUTHORIZED\"}").getBytes(StandardCharsets.UTF_8);
+        var reads=new PortalReads((op,body)->{
+            calls.incrementAndGet();assertEquals(ParticipantClient.Operation.CLAIM_STATUS,op);
+            assertEquals("/v1/claims/status",op.path());assertEquals("ipn.claim.status",op.code());
+            assertEquals(attempt,new String(body,StandardCharsets.US_ASCII));
+            return new ParticipantClient.VerifiedResponse(200,original);
+        },CLOCK);
+        String result=reads.inquiry(PortalReads.Inquiry.CLAIM_STATUS,scope,attempt);
+        assertTrue(result.contains("\"kind\":\"claimStatus\""));
+        assertTrue(result.contains(Base64.getEncoder().encodeToString(original)));
+        assertThrows(IllegalArgumentException.class,()->reads.inquiry(PortalReads.Inquiry.CLAIM_STATUS,scope,"GHA-123456789-0"));
+        assertEquals(1,calls.get());
+        var pending=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(202,new byte[]{1}),CLOCK);
+        assertThrows(IOException.class,()->pending.inquiry(PortalReads.Inquiry.CLAIM_STATUS,scope,attempt));
+        var absent=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(404,"{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8)),CLOCK);
+        assertTrue(absent.inquiry(PortalReads.Inquiry.CLAIM_STATUS,scope,attempt).contains("\"outcome\":\"absent\""));
+    }
     @Test void rejectsBadInputsBeforeTransportAndNonSuccessAfterTransport()throws Exception{
         var calls=new AtomicInteger();
         var reads=new PortalReads((op,body)->{calls.incrementAndGet();return new ParticipantClient.VerifiedResponse(503,new byte[]{1});},CLOCK);

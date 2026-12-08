@@ -1,9 +1,11 @@
 // UI schema and validation only. No financial data, credentials or deployment URLs.
 export const VIEWS = Object.freeze({
+ platform:{title:"Platform payouts",description:"Monitor authorized payouts, batches, FX quotes and webhook delivery evidence.",sections:[]},
+ registrar:{title:"Institutional onboarding",description:"Verify a public credential proof against an independently issued challenge.",sections:[]},
  participant:{title:"Institution overview",description:"Monitor your institution's authorized transactions, liquidity and risk alerts.",sections:["liquidity","events","risk","liquidityAlerts","directory","statements","certificates"]},
- operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","participants","settlements","incidents","governance","reconciliation","certificates"]},
+ operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","durableTelemetry","participants","settlements","incidents","governance","reconciliation","certificates"]},
  oversight:{title:"Regulatory oversight",description:"Review authorized financial, governance and reconciliation evidence.",sections:["network","statistics","reconciliation","governance","incidents"]},
- developer:{title:"Developer integration",description:"Explore approved native interfaces, integration and certification evidence.",sections:["api","certification","certificates"]}
+ developer:{title:"Developer integration",description:"Review the native Java client contract and independently authenticated connection diagnostics.",sections:["api","certification"]}
 });
 export const SECTIONS=Object.freeze({
  liquidity:{title:"Settlement liquidity",type:"metrics",fields:[["available","Available liquidity","money"],["reserved","Reserved liquidity","money"],["openTransfers","Open transfers"],["lowLiquidity","Low liquidity"],["oldestPending","Oldest pending"]]},
@@ -34,7 +36,8 @@ export const WORKFLOWS=Object.freeze({
 export const INQUIRIES=Object.freeze({
  request:{title:"Request receipt lookup",parameter:"requestId",description:"Look up the original transport request. A receipt is not settlement finality.",fields:[["processing","Processing"],["transferId","Transfer reference"],["status","Receipt state"],["error","Error code"]]},
  finality:{title:"Settlement evidence lookup",parameter:"transferId",description:"Check evidence availability. Missing evidence does not mean a transfer was rejected.",fields:[["evidenceState","Evidence availability"],["keyId","Core evidence key"],["verificationState","Institution-reported verification state"]]},
- review:{title:"Fraud review receipt lookup",parameter:"requestId",description:"Check the sending bank's recorded review request. Acceptance does not mean settlement.",fields:[["processing","Processing"]]}
+ review:{title:"Fraud review receipt lookup",parameter:"requestId",description:"Check the sending bank's recorded review request. Acceptance does not mean settlement.",fields:[["processing","Processing"]]},
+ claimStatus:{title:"Ghana Card redemption status",parameter:"attemptId",description:"Enter the original redemption attempt UUID, not the Ghana Card number or claim UUID. Only the funding sponsor or receiving institution can retrieve a matching attempt. Never retry or release funds based on an uncertain outcome.",fields:[]}
 });
 export function object(value){return value!==null&&typeof value==="object"&&!Array.isArray(value);}
 const has=(obj,key)=>Object.hasOwn(obj,key);
@@ -86,7 +89,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(key==="platformStatus"&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -95,7 +98,10 @@ export function parseSession(value,base){
       value.governanceOperations.some(op=>!has(GOVERNANCE,op)))throw new Error("Invalid governance permissions");
    governanceOperations.push(...value.governanceOperations);
  }
- return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries,actions,governanceOperations};
+ const registrarRole=value.registrarRole??null;
+ if(registrarRole!==null&&(!["onboarding.verify","onboarding.maker","onboarding.checker"].includes(registrarRole)||value.views.length!==1||value.views[0]!=="registrar"))throw new Error("Invalid registrar role");
+ if(actions.onboardingCompliance&&!registrarRole)throw new Error("Missing registrar role");
+ return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries,actions,governanceOperations,registrarRole};
 }
 export function cursor(value){
  if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=String(value);
@@ -183,6 +189,7 @@ export function reference(value){
 export function parseInquiry(kind,payload,scope,id){
  requireScope(payload,scope);
  if(object(payload)&&payload.schema==="ipn-portal-native-inquiry-v1"){
+   if(kind==="claimStatus")return parseClaimStatus(payload,scope,id);
    if(!["request","review"].includes(kind)||payload.kind!==kind||payload.reference!==reference(id)||
     ![200,202].includes(payload.nativeStatus)||typeof payload.nativeBodyBase64!=="string"||
     payload.nativeBodyBase64.length>1398104)throw new Error("Invalid native inquiry");
@@ -199,6 +206,7 @@ export function parseInquiry(kind,payload,scope,id){
  !object(payload.data))throw new Error("Invalid inquiry correlation");
  // The interface reports an absent receipt or proof explicitly. Absence never maps to rejected.
  if(!["found","absent"].includes(payload.outcome))throw new Error("Invalid inquiry outcome");
+ if(kind==="claimStatus"&&payload.outcome!=="absent")throw new Error("Claim status requires a verified native response");
  const fields=INQUIRIES[kind].fields;
  return {asOf:payload.asOf,outcome:payload.outcome,fields:payload.outcome==="found"?
  fields.map(([key,label])=>[label,display(payload.data[key])]):[]};
@@ -302,4 +310,315 @@ function decodeObservation(key,p,previous){
   data={incidents:raw.incidents};
  }
  return {schema:"ipn-portal-data-v1",scope:p.scope,asOf:p.asOf,data,observationNote:key==="incidents"?("Participant "+raw.participant+" · after "+raw.after+" through "+raw.through+(raw.pageFull?" · full page, more may exist":" · bounded historical page")):undefined};
+}
+
+/** Proof result is only a scoped, correlated observation, not approval or activation. */
+export function parseOnboardingResult(payload,scope,id,digest){
+ requireScope(payload,scope);
+ const hex=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(payload)||payload.schema!=="ipn-portal-onboarding-v1"||payload.scope!==scope||
+    payload.challengeId!==reference(id)||payload.outcome!=="PROOF_VERIFIED"||!hex(digest)||payload.digest!==digest||
+    !hex(payload.certificateFingerprint)||!time(payload.asOf)||!time(payload.validFrom)||!time(payload.validUntil)||
+    Date.parse(payload.validFrom)>Date.parse(payload.asOf)||Date.parse(payload.validUntil)<=Date.parse(payload.asOf)||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9._-]{1,128}$/.test(payload.participant)||
+    typeof payload.keyId!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.keyId)||
+    typeof payload.ticket!=="string"||!/^[A-Za-z0-9._-]{1,128}$/.test(payload.ticket))throw new Error("Invalid onboarding evidence");
+ return [["Participant",payload.participant],["Key ID",payload.keyId],["Approved ticket reference",payload.ticket],
+ ["Request SHA-256",payload.digest],["Declared TLS certificate fingerprint",payload.certificateFingerprint],
+ ["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Verified at",payload.asOf]];
+}
+
+export function caseSubmission(id,participant,category,registration){
+ if(typeof participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(participant)||
+    !["BANK","EMI","PSP","OTHER"].includes(category)||
+    typeof registration!=="string"||!/^[A-Za-z0-9._/-]{1,100}$/.test(registration))throw new Error("Invalid institutional identifiers");
+ return ["submit",reference(id),participant,category,registration].join("|");
+}
+export function parseCaseResult(payload,scope,id,expected=null){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-case-v1"||payload.scope!==scope||
+    payload.reference!==reference(id)||payload.state!=="INTAKE_RECORDED"||
+    typeof payload.recordedAt!=="string"||payload.recordedAt.length>40||!Number.isFinite(Date.parse(payload.recordedAt)))throw new Error("Invalid case receipt");
+ const actual=caseSubmission(payload.reference,payload.participant,payload.category,payload.registration);
+ if(expected!==null&&actual!==expected)throw new Error("Case receipt does not match submission");
+ return [["Case reference",payload.reference],["Proposed participant ID",payload.participant],["Institution type",payload.category],
+ ["Corporate registration reference",payload.registration],["Recorded at",payload.recordedAt],["Status","Intake recorded — no eligibility or approval decision"]];
+}
+
+export function parseCompliance(payload,scope,id){
+ requireScope(payload,scope);
+ const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+ if(!object(payload)||payload.schema!=="ipn-portal-compliance-v1"||payload.scope!==scope||
+    payload.reference!==reference(id)||!hex(payload.caseDigest))throw new Error("Invalid compliance record");
+ function entry(e,decisions){
+  if(e===null)return null;
+  if(!object(e)||!hex(e.digest)||!hex(e.proofDigest)||!decisions.includes(e.decision)||
+    typeof e.evidence!=="string"||!/^[A-Za-z0-9._/-]{1,128}$/.test(e.evidence)||
+    typeof e.staff!=="string"||!/^[A-Za-z0-9._@-]{1,100}$/.test(e.staff)||
+    typeof e.recordedAt!=="string"||!Number.isFinite(Date.parse(e.recordedAt)))throw new Error("Invalid review entry");
+  return {digest:e.digest,proofDigest:e.proofDigest,evidence:e.evidence,decision:e.decision,staff:e.staff,recordedAt:e.recordedAt};
+ }
+ const maker=entry(payload.maker,["RECOMMEND","DECLINE"]),checker=entry(payload.checker,["CONCUR","RETURN"]);
+ if(checker&&(!maker||checker.staff.toLowerCase()===maker.staff.toLowerCase()||checker.proofDigest!==maker.proofDigest||
+    checker.evidence!==maker.evidence||Date.parse(checker.recordedAt)<Date.parse(maker.recordedAt)))throw new Error("Inconsistent review");
+ return {caseDigest:payload.caseDigest,maker,checker};
+}
+
+export function parseHandoff(payload,scope,id,reviewed){
+ requireScope(payload,scope);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(payload)||payload.schema!=="ipn-portal-handoff-v1"||payload.scope!==scope||payload.reference!==reference(id)||
+    payload.state!==(reviewed?"REVIEW_MATCHED":"PROOF_VERIFIED")||
+    typeof payload.proofDigest!=="string"||!/^[a-f0-9]{64}$/.test(payload.proofDigest)||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.participant)||
+    typeof payload.keyId!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.keyId)||
+    !time(payload.asOf)||!time(payload.challengeExpires)||!time(payload.validUntil)||
+    Date.parse(payload.challengeExpires)<=Date.parse(payload.asOf)||Date.parse(payload.validUntil)<=Date.parse(payload.asOf))throw new Error("Invalid handoff evidence");
+ reference(payload.challengeId);
+ return {digest:payload.proofDigest,fields:[["Participant",payload.participant],["Key ID",payload.keyId],
+ ["Challenge",payload.challengeId],["Verified request SHA-256",payload.proofDigest],["Challenge expires",payload.challengeExpires],
+ ["Credential valid until",payload.validUntil],["Verified at",payload.asOf]]};
+}
+
+export function parseTracking(payload,scope,id,kind){
+ requireScope(payload,scope);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!["attestation","lifecycle"].includes(kind)||!object(payload)||payload.scope!==scope||payload.reference!==reference(id)||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.participant)||!time(payload.asOf))throw new Error("Invalid tracking evidence");
+ const fields=[["Participant",payload.participant],["Observed at",payload.asOf]];
+ if(kind==="lifecycle"){
+  if(payload.schema!=="ipn-portal-lifecycle-status-v1"||typeof payload.registryState!=="string"||!/^[A-Z][A-Z0-9_]{0,63}$/.test(payload.registryState))throw new Error("Invalid registry evidence");
+  return [...fields,["Reported registry state",payload.registryState]];
+ }
+ const idOk=v=>typeof v==="string"&&/^[A-Za-z0-9._-]{1,64}$/.test(v);
+ if(payload.schema!=="ipn-portal-attestation-status-v1"||!idOk(payload.keyId)||!idOk(payload.authorityKeyId)||
+    typeof payload.proofDigest!=="string"||!/^[a-f0-9]{64}$/.test(payload.proofDigest)||
+    !time(payload.validFrom)||!time(payload.validUntil)||Date.parse(payload.validFrom)>=Date.parse(payload.validUntil))throw new Error("Invalid attestation");
+ const state=Date.parse(payload.asOf)<Date.parse(payload.validFrom)?"NOT_YET_VALID":Date.parse(payload.asOf)<Date.parse(payload.validUntil)?"VALID_INTERVAL":"EXPIRED";
+ if(payload.intervalState!==state)throw new Error("Attestation interval mismatch");
+ return [...fields,["Credential key",payload.keyId],["Scheme authority key",payload.authorityKeyId],["Reviewed request digest",payload.proofDigest],
+ ["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Validity interval",state]];
+}
+
+export function parseDeveloperCheck(payload,scope,id,kind){
+ requireScope(payload,scope);
+ const identifier=v=>typeof v==="string"&&/^[A-Za-z0-9._-]{1,128}$/.test(v);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(payload)||payload.schema!=="ipn-developer-check-v1"||payload.scope!==scope||
+    payload.reference!==reference(id)||payload.kind!==kind||
+    !identifier(payload.participant)||!identifier(payload.configuredIngressKey)||!time(payload.asOf))throw new Error("Invalid developer check");
+ const fields=[["Participant",payload.participant],["Configured ingress key",payload.configuredIngressKey],["Checked at",payload.asOf]];
+ if(kind==="connection"){
+  if(payload.outcome!=="VERIFIED_DIRECTORY_RESPONSE")throw new Error("Unverified diagnostic");
+  return [...fields,["Result","Signed directory response verified by connector"]];
+ }
+ if(kind!=="credentials"||!identifier(payload.responseKeyId)||!time(payload.validFrom)||!time(payload.validUntil)||
+    Date.parse(payload.validFrom)>=Date.parse(payload.validUntil))throw new Error("Invalid credential metadata");
+ const interval=Date.parse(payload.asOf)<Date.parse(payload.validFrom)?"NOT_YET_VALID":Date.parse(payload.asOf)<Date.parse(payload.validUntil)?"VALID_INTERVAL":"EXPIRED";
+ if(payload.pinState!=="REVOKED_IN_LOCAL_PIN"&&payload.pinState!==interval)throw new Error("Invalid pin state");
+ return [...fields,["Configured response key",payload.responseKeyId],["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Local pin state",payload.pinState]];
+}
+
+export const INTEGRATION_CHECKS=Object.freeze(["authentication","signatures","replay","payment-lifecycle","finality","reconciliation","fault-recovery"]);
+export function parseIntegrationEvidence(payload,scope){
+ requireScope(payload,scope);
+ const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+ if(!object(payload)||payload.schema!=="ipn-integration-evidence-v1"||payload.scope!==scope||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.participant)||
+    typeof payload.testNetwork!=="string"||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(payload.testNetwork)||
+    typeof payload.build!=="string"||!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(payload.build)||
+    typeof payload.issuer!=="string"||!/^[A-Za-z0-9._-]{1,64}$/.test(payload.issuer)||
+    typeof payload.publishedAt!=="string"||!Number.isFinite(Date.parse(payload.publishedAt))||
+    !Array.isArray(payload.checks)||payload.checks.length!==INTEGRATION_CHECKS.length)throw new Error("Invalid integration evidence");
+ reference(payload.run);
+ const checks=payload.checks.map((r,i)=>{
+   if(!object(r)||r.check!==INTEGRATION_CHECKS[i]||!hex(r.sha256)||
+      ![r.tests,r.failures,r.errors,r.skipped].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=10000)||
+      r.tests===0||r.failures+r.errors+r.skipped>r.tests)throw new Error("Invalid test evidence");
+   return {check:r.check,sha256:r.sha256,tests:r.tests,failures:r.failures,errors:r.errors,skipped:r.skipped,
+    result:r.failures+r.errors>0?"FAILURES_REPORTED":r.skipped>0?"SKIPS_REPORTED":"NO_FAILURES_REPORTED"};
+ });
+ return {participant:payload.participant,testNetwork:payload.testNetwork,build:payload.build,run:payload.run,issuer:payload.issuer,publishedAt:payload.publishedAt,checks};
+}
+
+export function parseNetworkTelemetry(payload,scope){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-observation-v1"||payload.section!=="network-telemetry"||
+    !Number.isFinite(Date.parse(payload.asOf))||typeof payload.dataBase64!=="string"||payload.dataBase64.length>350000)throw new Error("Invalid telemetry envelope");
+ const raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.dataBase64),c=>c.charCodeAt(0))));
+ const timestamp=v=>typeof v==="string"&&Number.isFinite(Date.parse(v));
+ const integer=v=>typeof v==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
+ const bounds=["0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf"];
+ if(!object(raw)||raw.schema!=="ipn-network-telemetry-v1"||!timestamp(raw.startedAt)||Date.parse(raw.startedAt)>Date.parse(payload.asOf)||
+    !Array.isArray(raw.sources)||raw.sources.length<1||raw.sources.length>32)throw new Error("Invalid telemetry payload");
+ const seen=new Set();
+ function percentile(buckets,total,p,scale=1000){
+  if(total===0n)return "Unavailable (no samples)";
+  const rank=(total*BigInt(p)+999n)/1000n;
+  const found=buckets.find(b=>BigInt(b.count)>=rank);
+  return !found||found.le==="+Inf"?"> "+(Number(buckets.at(-2)?.le??10)*scale)+" ms":"≤ "+(Number(found.le)*scale)+" ms";
+ }
+ const sources=raw.sources.map(s=>{
+  if(!object(s)||typeof s.source!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(s.source)||seen.has(s.source)||
+    typeof s.role!=="string"||!/^[a-z][a-z0-9-]{0,31}$/.test(s.role)||!timestamp(s.observedAt)||
+    Date.parse(s.observedAt)<Date.parse(raw.startedAt)||Date.parse(s.observedAt)>Date.parse(payload.asOf)||
+    !["UP","DOWN","UNAVAILABLE"].includes(s.health)||!Array.isArray(s.receipts)||s.receipts.length>4)throw new Error("Invalid source");
+  seen.add(s.source);
+  if(s.pool!==null&&(!object(s.pool)||!["active","idle","pending","capacity"].every(k=>integer(s.pool[k]))||s.pool.capacity==="0"))throw new Error("Invalid pool");
+  if(s.health==="UNAVAILABLE"&&(s.pool!==null||s.processHistogram!==null||s.receipts.length||s.receiptWindowSeconds!==null))throw new Error("Unavailable source with data");
+  const percentiles=[50,95,99,99.9];
+  let process=null;
+  if(s.processHistogram!==null){
+   if(!Array.isArray(s.processHistogram)||s.processHistogram.length!==bounds.length)throw new Error("Invalid histogram");
+   let last=0n;
+   for(const [i,b] of s.processHistogram.entries()){if(!object(b)||b.le!==bounds[i]||!integer(b.count)||BigInt(b.count)<last)throw new Error("Invalid buckets");last=BigInt(b.count);}
+   process={count:String(last),latency:percentiles.map(p=>percentile(s.processHistogram,last,Math.round(p*10)))};
+  }
+  let lanes=null,authorityWait=null;
+  if(s.clearingLanes!=null){
+   const l=s.clearingLanes;
+   if(s.role!=="clearing"||s.health==="UNAVAILABLE"||!object(l)||!["configured","active","busyMs","capacityMs"].every(k=>integer(l[k]))||
+      BigInt(l.configured)<1n||BigInt(l.configured)>62n||BigInt(l.active)>BigInt(l.configured)||BigInt(l.busyMs)>BigInt(l.capacityMs))throw new Error("Invalid lane measurements");
+   const capacity=BigInt(l.capacityMs),ratio=capacity===0n?null:BigInt(l.busyMs)*10000n/capacity;
+   lanes={active:l.active,configured:l.configured,occupancy:ratio===null?"Unavailable":String(ratio/100n)+"."+String(ratio%100n).padStart(2,"0")+"%"};
+  }
+  if(s.authorityExecutorWait!=null){
+   if(s.role!=="authority"||s.health==="UNAVAILABLE"||!Array.isArray(s.authorityExecutorWait)||s.authorityExecutorWait.length!==bounds.length)throw new Error("Invalid authority wait histogram");
+   let last=0n;
+   for(const [i,b] of s.authorityExecutorWait.entries()){if(!object(b)||b.le!==bounds[i]||!integer(b.count)||BigInt(b.count)<last)throw new Error("Invalid wait buckets");last=BigInt(b.count);}
+   authorityWait={count:String(last),latency:percentiles.map(p=>percentile(s.authorityExecutorWait,last,Math.round(p*10)))};
+  }
+  const window=s.receiptWindowSeconds;
+  if(window!==null&&(!integer(window)||Number(window)<10||Number(window)>3600))throw new Error("Invalid receipt window");
+  const ops=new Set();
+  const receipts=s.receipts.map(r=>{
+   if(!object(r)||!["pacs.008","pacs.002","pacs.028","pacs.004"].includes(r.operation)||ops.has(r.operation)||window===null||
+      !["completed","failed","le_10ms","le_100ms","le_1s","le_3s","le_10s"].every(k=>integer(r[k]))||
+      typeof r.latency_seconds_sum!=="string"||!/^[0-9]+(?:\.[0-9]+)?$/.test(r.latency_seconds_sum)||r.latency_seconds_sum.length>64)throw new Error("Invalid receipt metrics");
+   ops.add(r.operation);const total=BigInt(r.completed);let last=0n;
+   if(BigInt(r.failed)>total)throw new Error("Invalid failure count");
+   const buckets=[["0.01","le_10ms"],["0.1","le_100ms"],["1","le_1s"],["3","le_3s"],["10","le_10s"]].map(([le,k])=>{
+    const n=BigInt(r[k]);if(n<last||n>total)throw new Error("Invalid receipt buckets");last=n;return {le,count:r[k]};
+   });buckets.push({le:"+Inf",count:r.completed});
+   const rate=BigInt(r.completed)*100n/BigInt(window);
+   return {operation:r.operation,completed:r.completed,failed:r.failed,rate:String(rate/100n)+"."+String(rate%100n).padStart(2,"0"),
+    latency:percentiles.map(p=>percentile(buckets,total,Math.round(p*10)))};
+  });
+  return {source:s.source,role:s.role,observedAt:s.observedAt,health:s.health,pool:s.pool,process,lanes,authorityWait,window,receipts};
+ });
+ return {asOf:payload.asOf,sources};
+}
+
+export function parseDurableTelemetry(payload,scope){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-observation-v1"||payload.section!=="durable-telemetry"||
+    typeof payload.dataBase64!=="string"||payload.dataBase64.length>16384||!Number.isFinite(Date.parse(payload.asOf)))throw new Error("Invalid durable telemetry envelope");
+ const r=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.dataBase64),c=>c.charCodeAt(0))));
+ const integer=v=>typeof v==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
+ if(!object(r)||r.schema!=="ipn-durable-telemetry-v1"||![r.intervalMs,r.postingsBefore,r.postingsAfter,r.rowCap,r.lockBackends].every(integer)||
+    !Number.isFinite(Date.parse(r.from))||!Number.isFinite(Date.parse(r.until))||Date.parse(r.until)>Date.parse(payload.asOf)||
+    Math.abs(Date.parse(r.until)-Date.parse(r.from)-Number(r.intervalMs))>1||
+    BigInt(r.intervalMs)<1000n||BigInt(r.intervalMs)>120000n||BigInt(r.rowCap)<1n||BigInt(r.rowCap)>100000n||
+    BigInt(r.postingsAfter)<BigInt(r.postingsBefore))throw new Error("Invalid durable observation");
+ function queue(q){
+  if(!object(q)||!integer(q.count)||BigInt(q.count)>BigInt(r.rowCap)+1n||q.truncated!==(BigInt(q.count)>BigInt(r.rowCap))||
+     (q.count==="0"?q.sampleAgeMs!==null:!integer(q.sampleAgeMs)))throw new Error("Invalid queue observation");
+  return {count:(q.truncated?"≥ ":"")+q.count,age:q.sampleAgeMs===null?"Unavailable":(q.truncated?"≥ ":"")+q.sampleAgeMs+" ms"};
+ }
+ if(r.lockBackends==="0"?r.lockSampleAgeMs!==null:!integer(r.lockSampleAgeMs))throw new Error("Invalid lock observation");
+ const delta=BigInt(r.postingsAfter)-BigInt(r.postingsBefore),rate=delta*100000n/BigInt(r.intervalMs);
+ return {from:r.from,until:r.until,asOf:payload.asOf,delta:String(delta),rate:String(rate/100n)+"."+String(rate%100n).padStart(2,"0"),
+  authority:queue(r.authority),dispatch:queue(r.dispatch),outstanding:queue(r.outstanding),locks:r.lockBackends,lockAge:r.lockSampleAgeMs===null?"Unavailable":r.lockSampleAgeMs+" ms"};
+}
+
+const CLAIM_STATES=Object.freeze({
+ AUTHORIZED:"Identity and ownership authorization recorded; not paid",
+ AUTHORIZATION_EXPIRED:"Authorization expired; do not infer a release or retry",
+ PROCESSING:"Processing; beneficiary credit not yet attested",
+ RETURNED:"Interbank payment returned to sponsor; not beneficiary credit",
+ PAID:"Receiving institution's verified customer-credit attestation recorded",
+ NOT_CREDITED:"Not credited — under review; funds remain reserved, no retry",
+ EXPIRED:"Expired — no beneficiary credit established"
+});
+function parseClaimStatus(p,scope,id){
+ requireScope(p,scope);
+ if(!object(p)||p.schema!=="ipn-portal-native-inquiry-v1"||p.kind!=="claimStatus"||
+    p.reference!==reference(id)||p.nativeStatus!==200||typeof p.asOf!=="string"||!Number.isFinite(Date.parse(p.asOf))||
+    typeof p.nativeBodyBase64!=="string"||p.nativeBodyBase64.length>16384)throw new Error("Invalid claim status envelope");
+ const d=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(p.nativeBodyBase64),c=>c.charCodeAt(0))));
+ const instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(d)||reference(d.attemptId)!==id||typeof d.receiver!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(d.receiver)||
+    typeof d.amount!=="string"||!/^[0-9]{1,16}\.[0-9]{4}$/.test(d.amount)||BigInt(d.amount.replace(".",""))<=0n||
+    d.currency!=="GHS"||!["LOCAL","INTERBANK"].includes(d.route)||!has(CLAIM_STATES,d.state)||
+    !instant(d.usableUntil)||(d.state==="PAID"?!instant(d.paidAt):d.paidAt!==null)||
+    (d.state==="NOT_CREDITED"&&d.route!=="LOCAL")||(d.state==="RETURNED"&&d.route!=="INTERBANK"))
+    throw new Error("Invalid claim status body");
+ return {asOf:p.asOf,outcome:"found",fields:[
+ ["Claim reference",reference(d.claimId)],["Attempt reference",d.attemptId],["Receiving institution",d.receiver],
+ ["Claim amount",display(d.amount,"money","GHS")],["Route",d.route],["Recorded state",d.state],
+ ["Meaning",CLAIM_STATES[d.state]],["Authorization usable until",d.usableUntil],["Attested credit time",d.paidAt??"Unavailable"]
+ ]};
+}
+
+const PLATFORM_STATES=Object.freeze({
+ PENDING_FUNDING:"Awaiting funding",AWAITING_FX_EXECUTION:"Awaiting attested FX execution",FUNDING_AUTHORIZED:"Funding authorized; not reserved",
+ RESERVED:"Reserved; not beneficiary credit",INTENT_EXPIRED:"Intent expired",EXPIRY_PENDING_RELEASE:"Expiry pending release",EXPIRED:"Expired hold released",
+ INTERBANK_PENDING:"Interbank pending",PENDING_INQUIRY:"Inquiry required; do not retry",INTERBANK_SETTLED:"Interbank settlement; beneficiary credit not yet attested",
+ REJECTED:"Interbank rejection; not beneficiary credit",BENEFICIARY_CREDIT_ATTESTED:"Beneficiary credit attested",
+ LOCAL_PENDING:"Local processing; do not retry",LOCAL_CREDIT_ATTESTED:"Local credit attested; hold completion pending",
+ LOCAL_COMPLETED:"Local completion recorded",LOCAL_NONCREDIT_ATTESTED:"Not credited; funds remain held, no retry"
+});
+export function parsePlatformStatus(p,scope,id,kind){
+ requireScope(p,scope);reference(id);
+ const instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ const decimal=v=>typeof v==="string"&&/^[0-9]{1,20}(?:\.[0-9]{1,8})?$/.test(v);
+ if(!object(p)||p.schema!=="ipn-platform-status-v1"||p.kind!==kind||p.reference!==id||!instant(p.asOf)||
+    !["payout","batch","fx","webhook"].includes(kind)||!["found","absent"].includes(p.outcome)||
+    typeof p.bodyBase64!=="string"||p.bodyBase64.length>350000)throw new Error("Invalid platform status envelope");
+ if(p.outcome==="absent"){
+  if(p.bodyBase64!=="")throw new Error("Unexpected absent data");
+  return {asOf:p.asOf,absent:true,fields:[],rows:[]};
+ }
+ const data=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(p.bodyBase64),c=>c.charCodeAt(0))));
+ if(!object(data))throw new Error("Invalid platform data");
+ function payout(d){
+  if(!object(d)||!decimal(d.amount)||!/[1-9]/.test(d.amount)||d.currency!=="GHS"||!instant(d.expiresAt)||!has(PLATFORM_STATES,d.status))throw new Error("Invalid payout");
+  return {claim:reference(d.claimId),amount:"GHS "+d.amount,state:d.status,meaning:PLATFORM_STATES[d.status],expires:d.expiresAt};
+ }
+ let fields=[],rows=[];
+ if(kind==="payout"){
+  const d=payout(data);fields=[["Platform reference",id],["Claim",d.claim],["Amount",d.amount],["Status",d.state],["Meaning",d.meaning],["Expiry",d.expires]];
+ }else if(kind==="batch"){
+  if(reference(data.batchId)!==id||!Array.isArray(data.items)||data.items.length<1||data.items.length>100)throw new Error("Invalid batch");
+  const refs=new Set(),claims=new Set();
+  rows=data.items.map((item,i)=>{
+   if(!object(item)||item.ordinal!==i+1)throw new Error("Invalid batch item");
+   const ref=reference(item.reference),d=payout(item.payout);
+   if(refs.has(ref)||claims.has(d.claim))throw new Error("Duplicate batch item");refs.add(ref);claims.add(d.claim);
+   return [String(item.ordinal),ref,d.claim,d.amount,d.state,d.meaning,d.expires];
+  });
+  fields=[["Batch",id],["Items",String(rows.length)]];
+ }else if(kind==="fx"){
+  const states=["PENDING_QUOTE","REQUEST_EXPIRED","QUOTED","QUOTE_UNAVAILABLE","BOUND"];
+  if(reference(data.quoteId)!==id||!states.includes(data.status)||typeof data.sourceCurrency!=="string"||!/^[A-Z]{3}$/.test(data.sourceCurrency)||
+     data.targetCurrency!=="GHS"||!decimal(data.sourceAmount)||!/[1-9]/.test(data.sourceAmount))throw new Error("Invalid FX status");
+  const quoted=["QUOTED","QUOTE_UNAVAILABLE","BOUND"].includes(data.status);
+  const terms=[data.rate,data.grossGhs,data.markupGhs,data.netGhs];
+  if(quoted?(!terms.every(decimal)||!Number.isSafeInteger(data.markupBps)||data.markupBps<0||data.markupBps>10000||!instant(data.expiresAt)):
+     (terms.some(v=>v!==null)||data.markupBps!==null||data.expiresAt!==null))throw new Error("Invalid FX terms");
+  fields=[["Quote",id],["Claim",reference(data.claimId)],["Platform reference",reference(data.reference)],["Status",data.status],
+   ["Source amount",data.sourceCurrency+" "+data.sourceAmount],["Rate (GHS per source unit)",data.rate??"Unavailable"],
+   ["Gross GHS",data.grossGhs??"Unavailable"],["Markup (basis points)",String(data.markupBps??"Unavailable")],
+   ["Markup GHS",data.markupGhs??"Unavailable"],["Net GHS",data.netGhs??"Unavailable"],["Expiry",data.expiresAt??"Unavailable"]];
+ }else{
+  const states=["QUEUED","LEASED","RETRY_SCHEDULED","PENDING_RETRY","ACKNOWLEDGED"];
+  if(reference(data.eventId)!==id||!states.includes(data.status)||typeof data.kind!=="string"||!/^[A-Z_]{1,64}$/.test(data.kind)||
+     !instant(data.occurredAt)||typeof data.attempts!=="string"||!/^(0|[1-9][0-9]{0,18})$/.test(data.attempts)||
+     (data.status==="ACKNOWLEDGED"?!instant(data.acknowledgedAt):data.acknowledgedAt!==null)||
+     (data.status==="QUEUED")!==(data.attempts==="0"))throw new Error("Invalid webhook status");
+  fields=[["Event",id],["Claim",reference(data.claimId)],["Platform reference",reference(data.reference)],["Event type",data.kind],
+   ["Occurred",data.occurredAt],["Delivery state",data.status],["Attempts",data.attempts],["Acknowledged",data.acknowledgedAt??"Unavailable"]];
+ }
+ return {asOf:p.asOf,absent:false,fields,rows};
 }

@@ -47,3 +47,7 @@ The Java verification workflow now enables IPN_TEST_REAL_PORTAL_BROWSER=1 for In
 
 ## Deployable participant serving interface
 The actual production-mode Java roles are documented in [PORTAL_DEPLOYMENT.md](../docs/PORTAL_DEPLOYMENT.md). They implement the participant read/inquiry interface above using staff certificate plus password authentication and an isolated hardware-signing connector. The previous test-only host is not the deployed product. The operator and oversight views, review approval and emergency actions still require separately authorized integration. No real institution credentials or deployment were supplied in this PR.
+
+### Authorization generation
+
+After the authenticated `/session` bootstrap, API requests send `X-IPN-Portal-Scope` from `identity.scope`. It is a policy-generation identifier, not a credential. The production service rejects missing, duplicate and stale scope headers before dispatch; the UI invalidates on 401/403. Staff policy entries now require an explicit canonical expiry; see `docs/PORTAL_DEPLOYMENT.md`. Test harnesses that emulate the browser API must accept the scope header and reject stale values. External institution identity lifecycle and already-admitted requests remain outside this client contract.

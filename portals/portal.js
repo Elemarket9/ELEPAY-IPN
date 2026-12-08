@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,7 +12,9 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":intent==="operator-governance"?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(intent==="operator-governance"?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
+ if(session)headers["X-IPN-Portal-Scope"]=session.identity.scope;
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -212,6 +214,343 @@ function buildInquiries(token,signal){
  }
  $("content").append(p);
 }
+function buildCases(token,signal){
+ if(!session.actions.onboardingCase)return;
+ const readOnly=session.registrarRole!==null&&session.registrarRole!=="onboarding.verify";
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Institutional application intake"),el("p","Record corporate identifiers only. No personal documents, bank account data or signing keys. Intake is not admission.","muted"));
+ const participant=el("input"),category=el("select"),registration=el("input"),lookup=el("input"),submit=el("button","Record application","secondary"),find=el("button","Find recorded case","secondary"),result=el("div");
+ for(const [input,id,label,max] of [[participant,"case-participant","Proposed participant ID",64],[category,"case-category","Institution type",0],[registration,"case-registration","Corporate registration reference",100],[lookup,"case-lookup","Original case UUID",36]]){
+  input.id=id;if(max){input.maxLength=max;input.autocomplete="off";input.spellcheck=false;}
+  const l=el("label",label);l.htmlFor=id;
+  if(input===lookup){p.append(submit,el("h3","Case lookup"),l,input,find);}else p.append(l,input);
+ }
+ for(const [value,label] of [["","Choose institution type"],["BANK","Bank"],["EMI","Electronic money issuer"],["PSP","Payment service provider"],["OTHER","Other institution"]]){const o=el("option",label);o.value=value;category.append(o);}
+ if(readOnly){for(const x of [participant,category,registration,submit]){x.disabled=true;} }
+ result.setAttribute("role","status");p.append(result);
+ let busy=false,submitted=readOnly;
+ async function sendCase(create){
+  if(busy||token!==epoch||(create&&submitted))return;
+  let id,command;
+  try{
+   id=create?crypto.randomUUID():reference(lookup.value.trim());
+   command=create?caseSubmission(id,participant.value.trim(),category.value,registration.value.trim()):"lookup|"+id;
+  }catch{result.textContent="Complete the corporate identifiers or enter the original canonical case UUID.";return;}
+  busy=true;submit.disabled=true;find.disabled=true;lookup.disabled=true;participant.disabled=true;category.disabled=true;registration.disabled=true;
+  if(create){submitted=true;lookup.value=id;}
+  result.textContent="Case "+id+" — checking durable intake receipt. Keep this reference.";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCase,location.href),signal,command,"onboarding-case");
+   if(token!==epoch)return;
+   const fields=parseCaseResult(raw,session.identity.scope,id,create?command:null);
+   const list=el("dl",undefined,"evidence");for(const [name,value] of fields)list.append(el("dt",name),el("dd",value));
+   result.replaceChildren(list,el("p","Independent compliance review must take place in the authorized case system. This record cannot activate a participant.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Registrar access denied or scope mismatch. Reconcile case "+id+" independently.");return;}
+   result.textContent="Case "+id+" — receipt unavailable. Look up the same reference; do not create a replacement for an uncertain submission.";
+  }finally{
+   if(token===epoch){busy=false;find.disabled=false;lookup.disabled=false;if(!submitted){submit.disabled=false;participant.disabled=false;category.disabled=false;registration.disabled=false;}}
+  }
+ }
+ submit.addEventListener("click",()=>sendCase(true));find.addEventListener("click",()=>sendCase(false));$("content").append(p);
+}
+function buildCompliance(token,signal){
+ if(!session.actions.onboardingCompliance)return;
+ const p=el("article",undefined,"panel"),id=el("input"),lookup=el("button","Load case review","secondary"),result=el("div"),controls=el("div");
+ p.append(el("h2","Independent compliance review"),el("p","Positive reviews re-verify the independently mounted original case proof. External eligibility and TLS ownership still require independent checks. Concurrence is not scheme approval, attestation or activation.","muted"));
+ id.id="compliance-case";id.maxLength=36;id.autocomplete="off";const label=el("label","Original case UUID");label.htmlFor=id.id;
+ result.setAttribute("role","status");p.append(label,id,lookup,result,controls);$("content").append(p);
+ let busy=false,loaded=null;
+ function render(data,ref){
+  loaded={data,ref};result.replaceChildren();controls.replaceChildren();
+  const dl=el("dl",undefined,"evidence");dl.append(el("dt","Case SHA-256"),el("dd",data.caseDigest));
+  for(const [name,e] of [["Maker recommendation",data.maker],["Checker decision",data.checker]]){
+   dl.append(el("dt",name),el("dd",e?e.decision+" · "+e.staff+" · "+e.recordedAt:"Not recorded"));
+   if(e)for(const [l,v] of [["Record digest",e.digest],["Credential request digest",e.proofDigest],["External evidence reference",e.evidence]])dl.append(el("dt",l),el("dd",v));
+  }
+  result.append(dl);
+  const proofResult=el("div");proofResult.setAttribute("role","status");
+  const proofCheck=el("button","Verify original case proof","secondary");
+  controls.append(proofCheck,proofResult);
+  proofCheck.addEventListener("click",()=>inspectProof(ref,false,proofResult));
+  if(data.maker?.decision==="RECOMMEND"&&data.checker?.decision==="CONCUR"){
+   const handoff=el("button","Check attestation handoff","secondary");
+   controls.append(handoff);handoff.addEventListener("click",()=>inspectProof(ref,true,proofResult));
+  }
+  if(session.registrarRole==="onboarding.maker"&&!data.maker){
+   const proof=el("input"),evidence=el("input"),choice=el("select"),button=el("button","Record recommendation","secondary");
+   for(const [input,k,l,max] of [[proof,"compliance-proof","Verified case request SHA-256 (use proof check)",64],[evidence,"compliance-evidence","External eligibility evidence reference",128]]){
+    input.id=k;input.maxLength=max;input.autocomplete="off";const lab=el("label",l);lab.htmlFor=k;controls.append(lab,input);
+   }
+   for(const v of ["","RECOMMEND","DECLINE"]){const o=el("option",v||"Select recommendation");o.value=v;choice.append(o);}
+   choice.setAttribute("aria-label","Recommendation");controls.append(choice,button);
+   button.addEventListener("click",()=>{if(!/^[a-f0-9]{64}$/.test(proof.value)||!/^[A-Za-z0-9._/-]{1,128}$/.test(evidence.value)||!choice.value){result.append(el("p","Valid independent evidence identifiers and recommendation required."));return;}
+    request(["propose",ref,data.caseDigest,proof.value,evidence.value,choice.value].join("|"),ref,true);
+   });
+  }
+  if(session.registrarRole==="onboarding.checker"&&data.maker&&!data.checker){
+   const choice=el("select"),button=el("button","Record independent decision","secondary");
+   for(const v of ["","CONCUR","RETURN"]){const o=el("option",v||"Select decision");o.value=v;choice.append(o);}
+   choice.setAttribute("aria-label","Checker decision");controls.append(choice,button);
+   button.addEventListener("click",()=>{if(choice.value)request(["decide",ref,data.maker.digest,choice.value].join("|"),ref,true);});
+  }
+ }
+ async function inspectProof(ref,reviewed,target){
+  if(busy||token!==epoch||loaded?.ref!==ref)return;
+  busy=true;id.disabled=true;lookup.disabled=true;
+  target.textContent="Re-verifying original artifacts…";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCompliance,location.href),signal,(reviewed?"handoff|":"proof|")+ref,"onboarding-compliance");
+   if(token!==epoch||loaded?.ref!==ref)return;
+   const proof=parseHandoff(raw,session.identity.scope,ref,reviewed);
+   if(reviewed&&(proof.digest!==loaded.data.maker?.proofDigest||proof.digest!==loaded.data.checker?.proofDigest))throw new Error("Review correlation mismatch");
+   const dl=el("dl",undefined,"evidence");for(const [l,v] of proof.fields)dl.append(el("dt",l),el("dd",v));
+   target.replaceChildren(el("p",reviewed?"Original proof matches the positive independent review. Not an attestation or authorization grant.":"Original case proof verified."),dl);
+   const input=$("compliance-proof");if(!reviewed&&input)input.value=proof.digest;
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Handoff access denied or scope mismatch.");return;}
+   target.textContent="Original proof or review unavailable, invalid or expired. No attestation handoff established.";
+   const input=$("compliance-proof");if(input)input.value="";
+  }finally{if(token===epoch){busy=false;id.disabled=false;lookup.disabled=false;}}
+ }
+ async function request(command,ref,write=false){
+  if(token!==epoch||busy||(write&&loaded?.ref!==ref))return;
+  busy=true;id.disabled=true;lookup.disabled=true;controls.replaceChildren();result.textContent="Retrieving review record for "+ref;
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCompliance,location.href),signal,command,"onboarding-compliance");
+   if(token!==epoch)return;render(parseCompliance(raw,session.identity.scope,ref),ref);
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Compliance access denied or scope mismatch.");return;}
+   loaded=null;result.textContent="Review outcome unavailable. Look up the original case before taking another action.";
+  }finally{if(token===epoch){busy=false;id.disabled=false;lookup.disabled=false;}}
+ }
+ id.addEventListener("input",()=>{loaded=null;controls.replaceChildren();result.replaceChildren();});
+ lookup.addEventListener("click",()=>{try{const ref=reference(id.value.trim());request("lookup|"+ref,ref);}catch{result.textContent="Enter a canonical case UUID.";}});
+}
+function buildTracking(token,signal){
+ if(!session.actions.onboardingTracking)return;
+ const p=el("article",undefined,"panel"),input=el("input"),button=el("button","Retrieve independent evidence","secondary"),output=el("div");
+ input.id="tracking-case";input.maxLength=36;input.autocomplete="off";
+ const label=el("label","Original case UUID");label.htmlFor=input.id;
+ p.append(el("h2","Provisioning and credential tracking"),el("p","Credential attestation and reported registry lifecycle are separate observations. Neither proves current TLS enrollment, key revocation status, routability or payment readiness.","muted"),label,input,button,output);
+ output.setAttribute("role","status");$("content").append(p);
+ let generation=0;
+ input.addEventListener("input",()=>{generation++;button.disabled=false;output.replaceChildren();});
+ button.addEventListener("click",async()=>{
+  if(token!==epoch||button.disabled)return;
+  let ref;try{ref=reference(input.value.trim());}catch{output.textContent="Enter a canonical case UUID.";return;}
+  const run=++generation;button.disabled=true;output.replaceChildren();
+  try{
+   for(const [kind,title] of [["attestation","Scheme credential attestation"],["lifecycle","Signed registry observation"]]){
+    if(token!==epoch||run!==generation)return;
+    const section=el("section",undefined,"inquiry"),result=el("div","Retrieving evidence…");section.append(el("h3",title),result);output.append(section);
+    try{
+     const raw=await readJson(sameOriginPath(session.actions.onboardingTracking,location.href),signal,kind+"|"+ref,"onboarding-tracking");
+     if(token!==epoch||run!==generation)return;
+     const fields=parseTracking(raw,session.identity.scope,ref,kind),dl=el("dl",undefined,"evidence");
+     for(const [l,v] of fields)dl.append(el("dt",l),el("dd",v));
+     result.replaceChildren(dl);
+    }catch(e){
+     if(token!==epoch||run!==generation)return;
+     if(e instanceof AccessError||e instanceof ScopeError){invalidate("Tracking access denied or scope mismatch.");return;}
+     result.textContent="Evidence missing, invalid or stale. Status not established.";
+    }
+   }
+  }finally{if(token===epoch&&run===generation)button.disabled=false;}
+ });
+}
+function buildOnboarding(token,signal){
+ if(!session.actions.onboarding)return;
+ const panel=el("article",undefined,"panel");
+ panel.append(el("h2","Verify institutional credential package"),el("p","Use only the public signed request generated by the institution's onboarding command. The challenge must already be in the registrar's independently controlled records. Never upload private keys or HSM credentials.","muted"));
+ const id=el("input"),file=el("input"),button=el("button","Verify proof of possession","secondary"),result=el("div");
+ id.id="onboarding-id";id.maxLength=36;id.autocomplete="off";id.spellcheck=false;
+ file.id="onboarding-file";file.type="file";
+ const idLabel=el("label","Original challenge UUID"),fileLabel=el("label","Signed public request file");idLabel.htmlFor=id.id;fileLabel.htmlFor=file.id;
+ result.setAttribute("role","status");panel.append(idLabel,id,fileLabel,file,button,result);
+ let generation=0;
+ const clear=()=>{generation++;result.replaceChildren();button.disabled=false;};
+ id.addEventListener("input",clear);file.addEventListener("change",clear);
+ button.addEventListener("click",async()=>{
+  if(token!==epoch||button.disabled)return;
+  let challenge;try{challenge=reference(id.value.trim());}catch{result.textContent="Enter the original canonical challenge UUID.";return;}
+  const upload=file.files?.[0];
+  if(!upload||upload.size<1||upload.size>32768){result.textContent="Select a signed request no larger than 32 KiB.";return;}
+  const run=++generation;button.disabled=true;result.textContent="Verifying both signatures against registrar records…";
+  try{
+   const bytes=new Uint8Array(await upload.arrayBuffer());
+   if(bytes.length!==upload.size||bytes.some(b=>b===0||b>127))throw new Error("Invalid ASCII proof");
+   const proof=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+   if(token!==epoch||run!==generation||signal.aborted)return;
+   const raw=await readJson(sameOriginPath(session.actions.onboarding,location.href),signal,challenge+"\n"+proof,"onboarding-proof");
+   if(token!==epoch)return;
+   const fields=parseOnboardingResult(raw,session.identity.scope,challenge,digest);
+   if(run!==generation)return;
+   const list=el("dl",undefined,"evidence");for(const [name,value] of fields)list.append(el("dt",name),el("dd",value));
+   result.replaceChildren(el("p","Both signatures verified against the original challenge."),list,el("p","Proof only. TLS certificate ownership, institutional eligibility, independent approval, attestation and activation remain separate.","muted"));
+  }catch(e){
+   if(token!==epoch||signal.aborted)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Registrar access denied or scope mismatch.");return;}
+   if(run===generation)result.textContent="Verification unavailable or proof invalid. No onboarding decision has been made.";
+  }finally{if(token===epoch&&run===generation){file.value="";button.disabled=false;}}
+ });
+ $("content").append(panel);
+}
+function buildDeveloper(token,signal){
+ if(!session.actions.developerCheck)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Native integration contract"),el("p","The catalogue below is generated from the Java participant client's supported operations. It is not an inventory of every gateway feature. Native operations require TLS 1.3 mutual authentication and both ML-DSA-65 and ECDSA signatures. Never sign in the browser."));
+ const list=el("dl",undefined,"evidence");
+ for(const [l,v] of [["Transport","HTTPS POST; exact binary body; no redirects"],["Request headers","X-IPN-Operation, X-IPN-Key, X-IPN-Request, X-IPN-Time, X-IPN-PQ, X-IPN-EC"],["Response headers","X-IPN-Response-Key, X-IPN-Response-Time, X-IPN-Response-PQ, X-IPN-Response-EC"],["Signing","Use HybridVerifier.signingInput and the independently provisioned SigningDomain; verify both response signatures"],["Ambiguous submission","Persist the exact envelope; retry only while fresh, otherwise inquire on the original UUID. Admission is not settlement."],["Settlement evidence","Verify with independent scheme/core trust and original payment binding; never credit twice"]])list.append(el("dt",l),el("dd",v));
+ p.append(list,el("h2","Connection and configured credential diagnostics"),el("p","Only a fixed native directory read can be submitted. Configured trust metadata is not live certificate enrollment or revocation evidence. A successful read is not certification or payment readiness.","muted"));
+ const tools=el("div",undefined,"table-tools"),connection=el("button","Check signed connection","secondary"),credentials=el("button","Inspect configured credentials","secondary"),result=el("div");
+ result.setAttribute("role","status");tools.append(connection,credentials);p.append(tools,result);$("content").append(p);
+ let busy=false;
+ async function check(kind){
+  if(busy||token!==epoch)return;
+  busy=true;connection.disabled=true;credentials.disabled=true;const id=crypto.randomUUID();
+  result.textContent="Checking "+kind+"…";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.developerCheck,location.href),signal,kind+"|"+id,"developer-check");
+   if(token!==epoch)return;
+   const fields=parseDeveloperCheck(raw,session.identity.scope,id,kind),dl=el("dl",undefined,"evidence");
+   for(const [l,v] of fields)dl.append(el("dt",l),el("dd",v));
+   result.replaceChildren(dl,el("p","Independent integration certification, payment conformance and live operational acceptance are not established.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Developer access denied or scope mismatch.");return;}
+   result.textContent="Diagnostic unavailable or unverified. No connection or readiness conclusion.";
+  }finally{if(token===epoch){busy=false;connection.disabled=false;credentials.disabled=false;}}
+ }
+ connection.addEventListener("click",()=>check("connection"));credentials.addEventListener("click",()=>check("credentials"));
+}
+async function buildCertification(token,signal){
+ if(token!==epoch)return;
+ const p=el("article",undefined,"panel"),body=el("div","Verifying independently published test evidence…");
+ p.append(el("h2","Institutional integration evidence"),el("p","Original test reports and both issuer signatures are checked by the server. Evidence is from a designated test network; it does not grant production certification or approval.","muted"),body);
+ $("content").append(p);
+ try{
+  const raw=await readJson(sameOriginPath(session.endpoints.developer.certification,location.href),signal);
+  if(token!==epoch)return;
+  const data=parseIntegrationEvidence(raw,session.identity.scope),dl=el("dl",undefined,"evidence");
+  for(const [l,v] of [["Participant",data.participant],["Test network",data.testNetwork],["Build SHA",data.build],["Run UUID",data.run],["Independent publisher key",data.issuer],["Published at",data.publishedAt]])dl.append(el("dt",l),el("dd",v));
+  const table=el("table"),head=el("thead"),tr=el("tr");
+  for(const name of ["Test category","Tests","Failures","Errors","Skipped","Reported outcome","Report SHA-256"]){const th=el("th",name);th.scope="col";tr.append(th);}
+  head.append(tr);table.append(head);const tbody=el("tbody");
+  for(const row of data.checks){const r=el("tr");for(const v of [row.check,row.tests,row.failures,row.errors,row.skipped,row.result,row.sha256])r.append(el("td",String(v)));tbody.append(r);}
+  table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);
+  body.replaceChildren(dl,wrap,el("p","No-failure reports do not prove suite completeness or live readiness. Independent runner provenance and formal approval remain separate.","muted"));
+ }catch(e){
+  if(token!==epoch)return;
+  if(e instanceof AccessError||e instanceof ScopeError){invalidate("Certification evidence access denied or scope mismatch.");return;}
+  body.textContent="No current, verified evidence bundle available. Integration readiness is not established.";
+ }
+}
+async function buildNetworkTelemetry(token,signal){
+ const p=el("article",undefined,"panel"),body=el("div","Verifying published telemetry…");
+ p.append(el("h2","Network operational telemetry"),el("p","Signed collector observations of configured private role endpoints. Receipt throughput is completed messages per second, not settled-payment TPS. Percentiles are histogram upper bounds, not exact timings. Do not sum duplicated participant windows across workers.","muted"),body);
+ $("content").append(p);
+ try{
+  const raw=await readJson(sameOriginPath(session.endpoints.operator.network,location.href),signal);
+  if(token!==epoch)return;
+  const data=parseNetworkTelemetry(raw,session.identity.scope);
+  body.replaceChildren(el("p","Publication: "+data.asOf));
+  for(const s of data.sources){
+   const section=el("section",undefined,"inquiry"),dl=el("dl",undefined,"evidence");
+   section.append(el("h3",s.source+" · "+s.role));
+   for(const [l,v] of [["Health observation",s.health],["Sampled at",s.observedAt],["Pool active / capacity",s.pool?s.pool.active+" / "+s.pool.capacity:"Unavailable"],["Pool idle",s.pool?.idle??"Unavailable"],["Waiting for pool connection",s.pool?.pending??"Unavailable"],["Process-lifetime samples",s.process?.count??"Unavailable"]])dl.append(el("dt",l),el("dd",v));
+   if(s.process)for(const [i,l] of ["p50","p95","p99","p99.9"].entries())dl.append(el("dt","Process lifetime "+l),el("dd",s.process.latency[i]));
+   if(s.lanes){
+    dl.append(el("dt","Active clearing lanes / configured"),el("dd",s.lanes.active+" / "+s.lanes.configured),
+     el("dt","Lifetime lane occupancy (includes DB waits and empty polls)"),el("dd",s.lanes.occupancy));
+   }
+   if(s.authorityWait){
+    dl.append(el("dt","Authority executor wait samples"),el("dd",s.authorityWait.count));
+    for(const [i,l] of ["p50","p95","p99","p99.9"].entries())dl.append(el("dt","Local authority executor wait "+l),el("dd",s.authorityWait.latency[i]));
+   }
+   section.append(dl);
+   if(s.receipts.length){
+    section.append(el("p","Durable admission-to-result window: "+s.window+" seconds"));
+    const table=el("table"),head=el("thead"),tr=el("tr");
+    for(const l of ["Operation","Completed","Failed","Messages/s","p50","p95","p99","p99.9"]){const th=el("th",l);th.scope="col";tr.append(th);}
+    head.append(tr);table.append(head);const rows=el("tbody");
+    for(const r of s.receipts){const row=el("tr");for(const v of [r.operation,r.completed,r.failed,r.rate,...r.latency])row.append(el("td",v));rows.append(row);}
+    table.append(rows);const wrap=el("div",undefined,"table-wrap");wrap.append(table);section.append(wrap);
+   }else section.append(el("p","Receipt-window telemetry unavailable for this source.","muted"));
+   body.append(section);
+  }
+  body.append(el("p","This process-only panel does not measure ledger settlement throughput, full admission-to-authority wait, exact database lock contention or settlement backlog; consult the separate durable financial panel when configured. Lane occupancy is not CPU utilization; authority wait excludes the durable queue before submission. Health is a point observation, not an availability SLA.","muted"));
+ }catch(e){
+  if(token!==epoch)return;
+  if(e instanceof AccessError||e instanceof ScopeError){invalidate("Telemetry access denied or scope mismatch.");return;}
+  body.textContent="Current signed telemetry unavailable or invalid. No network status established.";
+ }
+}
+async function buildDurableTelemetry(token,signal){
+ const p=el("article",undefined,"panel"),body=el("div","Verifying durable financial observations…");
+ p.append(el("h2","Durable financial performance"),el("p","Committed ledger settlement postings, bounded backlog observations and sampled PostgreSQL lock waits. Counts exclude non-ledger activity; no customer data or balances.","muted"),body);$("content").append(p);
+ try{
+  const raw=await readJson(sameOriginPath(session.endpoints.operator.durableTelemetry,location.href),signal);
+  if(token!==epoch)return;
+  const d=parseDurableTelemetry(raw,session.identity.scope),dl=el("dl",undefined,"evidence");
+  for(const [l,v] of [["Measurement interval",d.from+" — "+d.until],["Committed settlement postings",d.delta],["Settlement postings / second",d.rate],
+   ["Authority queue (including leased work)",d.authority.count],["Oldest sampled authority admission age",d.authority.age],
+   ["Dispatch queue (including leased work)",d.dispatch.count],["Oldest sampled dispatch admission age",d.dispatch.age],
+   ["Outstanding ledger transfers",d.outstanding.count],["Oldest sampled outstanding transfer age",d.outstanding.age],
+   ["Lock-waiting backends at observation",d.locks],["Longest observed lock wait age",d.lockAge],["Published",d.asOf]])dl.append(el("dt",l),el("dd",v));
+  body.replaceChildren(dl,el("p","Truncated counts and ages are lower bounds. Queue ages are not first-worker-start latency. Lock waits are point samples, not cumulative wait time. Posting rate is not all platform payment TPS; claims or other non-ledger activity are not counted.","muted"));
+ }catch(e){
+  if(token!==epoch)return;
+  if(e instanceof AccessError||e instanceof ScopeError){invalidate("Durable telemetry access denied or scope mismatch.");return;}
+  body.textContent="Verified durable financial observations unavailable.";
+ }
+}
+function buildPlatform(token,signal){
+ if(!session.actions.platformStatus)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Platform payment monitoring"),el("p","Look up original references only. This workspace cannot create a payout, quote or batch, resend a webhook or release funds. Observations come from the existing platform API over mutual TLS; they are not independent settlement proofs.","muted"));
+ for(const [kind,title,description] of [["payout","Single payout","Original platform business reference UUID"],["batch","Payout batch","Original batch UUID"],["fx","FX quote","Original quote UUID"],["webhook","Webhook delivery","Original event UUID"]]){
+  const section=el("section",undefined,"inquiry"),input=el("input"),button=el("button","Check status","secondary"),result=el("div"),label=el("label",title);
+  input.id="platform-"+kind;input.maxLength=36;input.autocomplete="off";input.spellcheck=false;label.htmlFor=input.id;input.placeholder=description;
+  const group=el("div",undefined,"table-tools");group.append(input,button);section.append(label,el("p",description,"muted"),group,result);p.append(section);result.setAttribute("role","status");
+  let generation=0;
+  input.addEventListener("input",()=>{generation++;button.disabled=false;result.replaceChildren();});
+  async function check(){
+   if(token!==epoch||button.disabled)return;
+   let id;try{id=reference(input.value.trim());}catch{result.textContent="Enter the original canonical UUID.";return;}
+   const run=++generation;button.disabled=true;result.textContent="Retrieving status…";
+   try{
+    const raw=await readJson(sameOriginPath(session.actions.platformStatus,location.href),signal,kind+"|"+id,"platform-status");
+    if(token!==epoch||run!==generation)return;
+    const data=parsePlatformStatus(raw,session.identity.scope,id,kind);
+    result.replaceChildren(el("p","Observed at "+data.asOf,"muted"));
+    if(data.absent)result.append(el("p","No matching record. Outcome not established."));
+    else{
+     const dl=el("dl",undefined,"evidence");for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));result.append(dl);
+     if(data.rows.length){
+      const table=el("table"),thead=el("thead"),tr=el("tr");
+      for(const l of ["Item","Reference","Claim","Amount","State","Meaning","Expiry"]){const th=el("th",l);th.scope="col";tr.append(th);}
+      thead.append(tr);table.append(thead);const tbody=el("tbody");
+      for(const fields of data.rows){const row=el("tr");for(const v of fields)row.append(el("td",v));tbody.append(row);}
+      table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);result.append(wrap);
+     }
+     if(kind==="fx")result.append(el("p","Quote or binding is not proof of conversion or allocation.","muted"));
+     if(kind==="webhook")result.append(el("p","Acknowledgement is callback transport evidence only, not beneficiary credit.","muted"));
+    }
+   }catch(e){
+    if(token!==epoch||run!==generation)return;
+    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Platform access denied or scope mismatch.");return;}
+    result.textContent="Status unavailable. No financial outcome established.";
+   }finally{if(token===epoch&&run===generation)button.disabled=false;}
+  }
+  button.addEventListener("click",check);input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();check();}});
+ }
+ $("content").append(p);
+}
 async function openView(key){
  if(!session?.views.includes(key))return;
  const token=++epoch;aborter?.abort();aborter=new AbortController();const signal=aborter.signal;view=key;reset();
@@ -227,7 +566,17 @@ async function openView(key){
  }
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
- const work=spec.sections.map(section=>[section,buildPanel(section)]);
+ if(key==="developer")buildDeveloper(token,signal);
+ if(key==="platform")buildPlatform(token,signal);
+ if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
+ if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
+ if(token!==epoch)return;
+ const signedNetwork=key==="operator"&&session.endpoints.operator?.network==="/read/network-telemetry";
+ if(signedNetwork)await buildNetworkTelemetry(token,signal);
+ if(token!==epoch)return;
+ if(key==="operator"&&session.endpoints.operator?.durableTelemetry)await buildDurableTelemetry(token,signal);
+ if(token!==epoch)return;
+ const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||!signedNetwork)&&section!=="durableTelemetry").map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
  if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");

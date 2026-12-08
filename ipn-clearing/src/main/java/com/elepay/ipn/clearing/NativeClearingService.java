@@ -39,12 +39,13 @@ public final class NativeClearingService {
     /** Internal loop. Production caller enforces production preflight, mode and pool budgets. */
     static void runWorker(String actor,DataSource db,int workers)throws Exception{
         var alive=new java.util.concurrent.atomic.AtomicInteger();
+        var laneTelemetry=new com.elepay.ipn.kernel.WorkerTelemetry.Lanes(workers+1);
         var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("clearing",java.util.Map.of(
             "workers",()->{if(alive.get()!=workers+1)throw new IllegalStateException("clearing worker unavailable");},
             "database",com.elepay.ipn.kernel.HealthServer.database(db),
             "privileges",()->RuntimeIsolation.check(db),
             "journal",()->{try(var c=db.getConnection();var p=c.prepareStatement("SELECT seq FROM chain_head WHERE singleton")){
-                p.setQueryTimeout(Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){if(!r.next())throw new IllegalStateException("journal head");}}}),()->Database.poolMetrics(db)+ClearingReceiptMetrics.export(db,actor));
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){if(!r.next())throw new IllegalStateException("journal head");}}}),()->Database.poolMetrics(db)+laneTelemetry.export()+ClearingReceiptMetrics.export(db,actor));
         var dispatch=new NativeDispatch(db,new IsoProfile());
         var cop=new VerifiedCopDispatch(db);
         var ledger=new JdbcClearingStore(db);
@@ -86,13 +87,13 @@ public final class NativeClearingService {
             },0,Settings.get(Settings.Key.LIQUIDITY_ALERT_CHECK_MS),TimeUnit.MILLISECONDS);
             var running=new java.util.concurrent.atomic.AtomicBoolean(true);
             var loops=new java.util.ArrayList<Thread>();
-            loops.add(startLane("control",actor,pass,running,alive,wakeups,stop));
+            loops.add(startLane("control",actor,pass,running,alive,wakeups,stop,laneTelemetry,0));
             for(int i=0;i<workers;i++){
                 var paymentDispatch=new NativeDispatch(db,new IsoProfile());
                 loops.add(startLane("payment-"+i,actor,()->{
                     try{return paymentDispatch.runOnce(actor);}
                     catch(Exception failure){System.err.println("Payment dispatch deferred: "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));return false;}
-                },running,alive,wakeups,stop));
+                },running,alive,wakeups,stop,laneTelemetry,i+1));
             }
             try{stop.await();}finally{
                 deadlines.shutdownNow();running.set(false);
@@ -103,13 +104,16 @@ public final class NativeClearingService {
     }
     private static Thread startLane(String lane,String actor,java.util.function.BooleanSupplier pass,
             java.util.concurrent.atomic.AtomicBoolean running,java.util.concurrent.atomic.AtomicInteger alive,
-            DatabaseWakeups wakeups,CountDownLatch stop){
+            DatabaseWakeups wakeups,CountDownLatch stop,com.elepay.ipn.kernel.WorkerTelemetry.Lanes telemetry,int index){
         return Thread.ofPlatform().name("ipn-clearing-"+actor+"-"+lane).start(()->{
             alive.incrementAndGet();
             try{
                 while(running.get()){
                     long seen=wakeups.generation();
-                    if(pass.getAsBoolean())continue;
+                    boolean progressed;
+                    telemetry.begin(index);
+                    try{progressed=pass.getAsBoolean();}finally{telemetry.end(index);}
+                    if(progressed)continue;
                     wakeups.awaitAfter(seen,Settings.get(Settings.Key.CLEARING_POLL_MS));
                 }
             }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}

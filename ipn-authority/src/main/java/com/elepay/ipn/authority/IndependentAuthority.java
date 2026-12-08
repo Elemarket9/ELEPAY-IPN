@@ -181,8 +181,9 @@ public final class IndependentAuthority {
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
         // Share only the precompiled, pinned schemas. Each validation still creates its own hardened
         // parser and each verification opens its own database transaction.
+        var executorWait=new com.elepay.ipn.kernel.WorkerTelemetry.ExecutorWait();
         try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
-            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady),()->Database.poolMetrics(db))){
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady),()->Database.poolMetrics(db)+executorWait.export())){
         if(health!=null)System.out.println("Authority health endpoint active on port "+health.port());
         // V062: admitted financial messages notify the authority's private channel, so it starts at once; the
         // poll interval is only a fallback for a lost notification. Notifications carry no data: work is still
@@ -198,13 +199,15 @@ public final class IndependentAuthority {
             }
             var progressed=new java.util.concurrent.atomic.AtomicBoolean();var failed=new java.util.concurrent.atomic.AtomicBoolean();
             var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
-            for(var next:pending)jobs.add(pool.submit(()->{
-                long started=System.nanoTime();
+            for(var next:pending){
+                long submitted=System.nanoTime();
+                jobs.add(pool.submit(()->{
+                long started=System.nanoTime();executorWait.record(started-submitted);
                 try{service.verify(next.getKey(),next.getValue());progressed.set(true);
                     com.elepay.ipn.kernel.AuditLog.event("authority.verify",next.getKey(),next.getValue(),null,"VERIFIED",started,null);}
                 catch(SQLException e){failed.set(true);System.err.println("Authority deferred: "+e.getSQLState());}
                 catch(RuntimeException e){failed.set(true);System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
-            }));
+            }));}
             for(var job:jobs)try{job.get();}catch(java.util.concurrent.ExecutionException e){failed.set(true);}
             // A full batch may have more behind it: go again at once. Otherwise wait for a wake-up or the fallback poll.
             if(progressed.get()&&!failed.get())continue;
