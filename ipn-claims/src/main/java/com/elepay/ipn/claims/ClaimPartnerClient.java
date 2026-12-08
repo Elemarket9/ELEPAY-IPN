@@ -28,12 +28,14 @@ public final class ClaimPartnerClient {
     public record AttemptStatus(AttemptReference reference,Route route,State state,Instant usableUntil,Instant paidAt){
         public boolean beneficiaryCreditConfirmed(){return state==State.PAID&&paidAt!=null;}
     }
-    /** Partner implements this as an atomic durable insert-if-absent, keyed by participant and transport UUID,
-     * storing the exact prepared envelope in protected storage BEFORE returning true. It must survive restart.
-     * Never return true again for that UUID, even if the earlier transport outcome is unknown.
+    public record SubmissionKey(String participant,Operation operation,UUID evidenceOrAttempt){}
+    /** Partner implements this as an atomic durable insert-if-absent with unique constraints on BOTH
+     * (participant, transport UUID) and SubmissionKey, storing the exact prepared envelope in protected storage
+     * BEFORE returning true. It must survive restart. A freshly prepared transport UUID for the same evidence
+     * or attempt cannot bypass this guard. Reconciliation is required before any independent recovery workflow.
      * No in-memory or no-op implementation is suitable for production. */
     @FunctionalInterface public interface SubmissionJournal {
-        boolean reserveOnce(ParticipantClient.Prepared prepared)throws IOException;
+        boolean reserveOnce(SubmissionKey key,ParticipantClient.Prepared prepared)throws IOException;
     }
     private final ParticipantClient transport;
     private final SubmissionJournal journal;
@@ -70,12 +72,24 @@ public final class ClaimPartnerClient {
         Objects.requireNonNull(prepared);
         if(!ParticipantProtocol.CLAIM_SUBMISSIONS.contains(prepared.operation().code()))
             throw new IllegalArgumentException("claim submission only");
-        ParticipantProtocol.validateBody(prepared.operation().code(),prepared.message().body());
-        if(!journal.reserveOnce(prepared))return Admission.UNKNOWN;
+        if(!journal.reserveOnce(submissionKey(prepared),prepared))return Admission.UNKNOWN;
         // Failures after reservation are ambiguous. Preserve interruption, never resubmit.
         try{return admission(transport.send(prepared),prepared.message().requestId());}
         catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
         catch(IOException|GeneralSecurityException uncertain){return Admission.UNKNOWN;}
+    }
+    static SubmissionKey submissionKey(ParticipantClient.Prepared prepared){
+        Operation op=prepared.operation();
+        if(!ParticipantProtocol.CLAIM_SUBMISSIONS.contains(op.code()))throw new IllegalArgumentException("claim submission only");
+        byte[] body=prepared.message().body();
+        try{
+            ParticipantProtocol.validateBody(op.code(),body);
+            String[] f=new String(body,StandardCharsets.US_ASCII).split("\\|",-1);
+            String ref=f[op==Operation.CLAIM_CREDIT?2:0];
+            UUID id=UUID.fromString(ref);
+            if(!id.toString().equals(ref))throw new IllegalArgumentException("canonical evidence or attempt required");
+            return new SubmissionKey(prepared.message().participant(),op,id);
+        }finally{Arrays.fill(body,(byte)0);}
     }
     public static Admission admission(ParticipantClient.VerifiedResponse reply,UUID request){
         String expected="{\"processing\":\"QUEUED\",\"requestId\":\""+Objects.requireNonNull(request)+"\"}";
