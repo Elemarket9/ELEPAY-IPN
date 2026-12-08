@@ -145,7 +145,8 @@ public final class ParticipantClient {
         return values.getFirst();
     }
     /** Deadline covers the entire response, not only headers. Never retries an ambiguous request. */
-    static HttpResponse<byte[]> sendBounded(HttpClient client,HttpRequest request,Duration timeout)
+    /** Shared bounded response transport; callers still enforce TLS, endpoint and response authentication. */
+    public static HttpResponse<byte[]> sendBounded(HttpClient client,HttpRequest request,Duration timeout)
             throws java.io.IOException,InterruptedException{
         return awaitResponse(client.sendAsync(request,info->boundedReply()),timeout);
     }
