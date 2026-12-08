@@ -344,3 +344,22 @@ test("FX intake validates exact terms and exclusive session scope",async()=>{
  for(const bad of [{...native,claimId:ref},{...native,sourceAmount:"100.02"},{...native,sourceCurrency:"EUR"}])assert.throws(()=>parseFxRequestReceipt(envelope(bad),"TEST-A",command));
  assert.throws(()=>parseFxRequestReceipt(envelope(native),"TEST-B",command),ScopeError);
 });
+
+test("single payout validates exact terms and receipt without identity disclosure",async()=>{
+ const {payoutInstruction,parsePayoutReceipt}=await import("./portal-model.mjs");
+ const claim="12345678-1234-1234-1234-123456789abc",ref="12345678-1234-1234-1234-123456789abd",expiry="2035-01-01T00:00:00Z";
+ const card="GHA-000000000-0";
+ assert.equal(payoutInstruction(claim,ref,card,"100.01","REMITTANCE",expiry,""),[claim,ref,card,"100.01","REMITTANCE",expiry,"-"].join("|"));
+ for(const amount of ["0","1e3","-1","1.00001"])assert.throws(()=>payoutInstruction(claim,ref,card,amount,"REMITTANCE",expiry,""));
+ assert.throws(()=>payoutInstruction(claim,ref,"TEST","100","REMITTANCE",expiry,""));
+ assert.throws(()=>payoutInstruction(claim,ref,card,"100","REMITTANCE","2035-02-30T00:00:00Z",""));
+ const f={...fixture(),views:["platform"],endpoints:{platform:{}},actions:{platformPayoutSubmit:"/platform/payout/submit"}};
+ assert.equal(parseSession(f,base).actions.platformPayoutSubmit,"/platform/payout/submit");
+ for(const action of ["platformStatus","platformFxRequest"])assert.throws(()=>parseSession({...f,actions:{...f.actions,[action]:"/other"}},base));
+ const native={claimId:claim,amount:"100.0100",currency:"GHS",expiresAt:expiry,status:"PENDING_FUNDING"};
+ const envelope=d=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference:ref,kind:"payout",asOf:"2026-12-08T10:00:00Z",outcome:"found",bodyBase64:btoa(JSON.stringify(d))});
+ const result=parsePayoutReceipt(envelope(native),"TEST-A",claim,ref,"100.01",expiry);
+ assert.equal(result.absent,false);assert.ok(!JSON.stringify(result).includes(card));
+ for(const bad of [{...native,claimId:ref},{...native,amount:"100.02"},{...native,expiresAt:"2035-01-02T00:00:00Z"}])assert.throws(()=>parsePayoutReceipt(envelope(bad),"TEST-A",claim,ref,"100.01",expiry));
+ assert.throws(()=>parsePayoutReceipt(envelope(native),"TEST-B",claim,ref,"100.01",expiry),ScopeError);
+});
