@@ -41,7 +41,8 @@ public final class PortalReads {
         REQUEST("request",ParticipantClient.Operation.STATUS,"ipn.status"),
         REVIEW("review",ParticipantClient.Operation.REVIEW_STATUS,"ipn.customer.review.status"),
         FINALITY("finality",ParticipantClient.Operation.FINALITY,"ipn.finality"),
-        CLAIM_STATUS("claimStatus",ParticipantClient.Operation.CLAIM_STATUS,"ipn.claim.status");
+        CLAIM_STATUS("claimStatus",ParticipantClient.Operation.CLAIM_STATUS,"ipn.claim.status"),
+        CLAIM_RESULT("claimResult",ParticipantClient.Operation.CLAIM_RESULT,"ipn.claim.result");
         private final String kind,protocol;
         private final ParticipantClient.Operation operation;
         Inquiry(String kind,ParticipantClient.Operation operation,String protocol){
