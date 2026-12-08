@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -481,11 +481,30 @@ async function buildNetworkTelemetry(token,signal){
    }else section.append(el("p","Receipt-window telemetry unavailable for this source.","muted"));
    body.append(section);
   }
-  body.append(el("p","Settlement TPS, full admission-to-authority wait, exact database lock contention and settlement backlog are not measured by these sources. Lane occupancy is not CPU utilization; authority wait excludes the durable queue before submission. Health is a point observation, not an availability SLA.","muted"));
+  body.append(el("p","This process-only panel does not measure ledger settlement throughput, full admission-to-authority wait, exact database lock contention or settlement backlog; consult the separate durable financial panel when configured. Lane occupancy is not CPU utilization; authority wait excludes the durable queue before submission. Health is a point observation, not an availability SLA.","muted"));
  }catch(e){
   if(token!==epoch)return;
   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Telemetry access denied or scope mismatch.");return;}
   body.textContent="Current signed telemetry unavailable or invalid. No network status established.";
+ }
+}
+async function buildDurableTelemetry(token,signal){
+ const p=el("article",undefined,"panel"),body=el("div","Verifying durable financial observations…");
+ p.append(el("h2","Durable financial performance"),el("p","Committed ledger settlement postings, bounded backlog observations and sampled PostgreSQL lock waits. Counts exclude non-ledger activity; no customer data or balances.","muted"),body);$("content").append(p);
+ try{
+  const raw=await readJson(sameOriginPath(session.endpoints.operator.durableTelemetry,location.href),signal);
+  if(token!==epoch)return;
+  const d=parseDurableTelemetry(raw,session.identity.scope),dl=el("dl",undefined,"evidence");
+  for(const [l,v] of [["Measurement interval",d.from+" — "+d.until],["Committed settlement postings",d.delta],["Settlement postings / second",d.rate],
+   ["Authority queue (including leased work)",d.authority.count],["Oldest sampled authority admission age",d.authority.age],
+   ["Dispatch queue (including leased work)",d.dispatch.count],["Oldest sampled dispatch admission age",d.dispatch.age],
+   ["Outstanding ledger transfers",d.outstanding.count],["Oldest sampled outstanding transfer age",d.outstanding.age],
+   ["Lock-waiting backends at observation",d.locks],["Longest observed lock wait age",d.lockAge],["Published",d.asOf]])dl.append(el("dt",l),el("dd",v));
+  body.replaceChildren(dl,el("p","Truncated counts and ages are lower bounds. Queue ages are not first-worker-start latency. Lock waits are point samples, not cumulative wait time. Posting rate is not all platform payment TPS; claims or other non-ledger activity are not counted.","muted"));
+ }catch(e){
+  if(token!==epoch)return;
+  if(e instanceof AccessError||e instanceof ScopeError){invalidate("Durable telemetry access denied or scope mismatch.");return;}
+  body.textContent="Verified durable financial observations unavailable.";
  }
 }
 async function openView(key){
@@ -510,7 +529,9 @@ async function openView(key){
  const signedNetwork=key==="operator"&&session.endpoints.operator?.network==="/read/network-telemetry";
  if(signedNetwork)await buildNetworkTelemetry(token,signal);
  if(token!==epoch)return;
- const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||!signedNetwork)).map(section=>[section,buildPanel(section)]);
+ if(key==="operator"&&session.endpoints.operator?.durableTelemetry)await buildDurableTelemetry(token,signal);
+ if(token!==epoch)return;
+ const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||!signedNetwork)&&section!=="durableTelemetry").map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
  if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");

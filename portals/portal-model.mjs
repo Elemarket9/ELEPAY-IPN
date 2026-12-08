@@ -2,7 +2,7 @@
 export const VIEWS = Object.freeze({
  registrar:{title:"Institutional onboarding",description:"Verify a public credential proof against an independently issued challenge.",sections:[]},
  participant:{title:"Institution overview",description:"Monitor your institution's authorized transactions, liquidity and risk alerts.",sections:["liquidity","events","risk","liquidityAlerts","directory","statements","certificates"]},
- operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","participants","settlements","incidents","governance","reconciliation","certificates"]},
+ operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","durableTelemetry","participants","settlements","incidents","governance","reconciliation","certificates"]},
  oversight:{title:"Regulatory oversight",description:"Review authorized financial, governance and reconciliation evidence.",sections:["network","statistics","reconciliation","governance","incidents"]},
  developer:{title:"Developer integration",description:"Review the native Java client contract and independently authenticated connection diagnostics.",sections:["api","certification"]}
 });
@@ -504,4 +504,26 @@ export function parseNetworkTelemetry(payload,scope){
   return {source:s.source,role:s.role,observedAt:s.observedAt,health:s.health,pool:s.pool,process,lanes,authorityWait,window,receipts};
  });
  return {asOf:payload.asOf,sources};
+}
+
+export function parseDurableTelemetry(payload,scope){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-observation-v1"||payload.section!=="durable-telemetry"||
+    typeof payload.dataBase64!=="string"||payload.dataBase64.length>16384||!Number.isFinite(Date.parse(payload.asOf)))throw new Error("Invalid durable telemetry envelope");
+ const r=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.dataBase64),c=>c.charCodeAt(0))));
+ const integer=v=>typeof v==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
+ if(!object(r)||r.schema!=="ipn-durable-telemetry-v1"||![r.intervalMs,r.postingsBefore,r.postingsAfter,r.rowCap,r.lockBackends].every(integer)||
+    !Number.isFinite(Date.parse(r.from))||!Number.isFinite(Date.parse(r.until))||Date.parse(r.until)>Date.parse(payload.asOf)||
+    Math.abs(Date.parse(r.until)-Date.parse(r.from)-Number(r.intervalMs))>1||
+    BigInt(r.intervalMs)<1000n||BigInt(r.intervalMs)>120000n||BigInt(r.rowCap)<1n||BigInt(r.rowCap)>100000n||
+    BigInt(r.postingsAfter)<BigInt(r.postingsBefore))throw new Error("Invalid durable observation");
+ function queue(q){
+  if(!object(q)||!integer(q.count)||BigInt(q.count)>BigInt(r.rowCap)+1n||q.truncated!==(BigInt(q.count)>BigInt(r.rowCap))||
+     (q.count==="0"?q.sampleAgeMs!==null:!integer(q.sampleAgeMs)))throw new Error("Invalid queue observation");
+  return {count:(q.truncated?"≥ ":"")+q.count,age:q.sampleAgeMs===null?"Unavailable":(q.truncated?"≥ ":"")+q.sampleAgeMs+" ms"};
+ }
+ if(r.lockBackends==="0"?r.lockSampleAgeMs!==null:!integer(r.lockSampleAgeMs))throw new Error("Invalid lock observation");
+ const delta=BigInt(r.postingsAfter)-BigInt(r.postingsBefore),rate=delta*100000n/BigInt(r.intervalMs);
+ return {from:r.from,until:r.until,asOf:payload.asOf,delta:String(delta),rate:String(rate/100n)+"."+String(rate%100n).padStart(2,"0"),
+  authority:queue(r.authority),dispatch:queue(r.dispatch),outstanding:queue(r.outstanding),locks:r.lockBackends,lockAge:r.lockSampleAgeMs===null?"Unavailable":r.lockSampleAgeMs+" ms"};
 }

@@ -274,3 +274,14 @@ test("worker telemetry distinguishes clearing occupancy and local authority exec
  assert.equal(parseNetworkTelemetry(envelope(authority),"TEST-A").sources[0].authorityWait.latency[2],"≤ 50 ms");
  assert.throws(()=>parseNetworkTelemetry(envelope({...authority,role:"gateway"}),"TEST-A"));
 });
+
+test("durable observations compute committed posting rate and preserve capped backlog bounds",async()=>{
+ const {parseDurableTelemetry}=await import("./portal-model.mjs");
+ const from="2026-01-01T00:00:00Z",until="2026-01-01T00:00:10Z",q={count:"11",truncated:true,sampleAgeMs:"4000"};
+ const data={schema:"ipn-durable-telemetry-v1",from,until,intervalMs:"10000",postingsBefore:"100",postingsAfter:"125",rowCap:"10",authority:q,dispatch:q,outstanding:{count:"0",truncated:false,sampleAgeMs:null},lockBackends:"2",lockSampleAgeMs:"50"};
+ const envelope=r=>({schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"durable-telemetry",asOf:until,dataBase64:btoa(JSON.stringify(r))});
+ const v=parseDurableTelemetry(envelope(data),"TEST-A");assert.equal(v.rate,"2.50");assert.equal(v.authority.count,"≥ 11");assert.equal(v.outstanding.age,"Unavailable");
+ assert.throws(()=>parseDurableTelemetry(envelope(data),"OTHER"),ScopeError);
+ assert.throws(()=>parseDurableTelemetry(envelope({...data,postingsAfter:"99"}),"TEST-A"));
+ assert.throws(()=>parseDurableTelemetry(envelope({...data,authority:{...q,truncated:false}}),"TEST-A"));
+});
