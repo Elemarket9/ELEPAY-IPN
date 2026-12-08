@@ -618,12 +618,37 @@ public final class PortalService {
     private static void forward(HttpExchange x,HttpClient client,URI target,Duration timeout,String path,String value)throws Exception{
         var req=HttpRequest.newBuilder(target.resolve(path)).timeout(timeout).header("Content-Type","text/plain")
             .POST(HttpRequest.BodyPublishers.ofString(value,StandardCharsets.US_ASCII)).build();
-        var r=client.send(req,HttpResponse.BodyHandlers.ofInputStream());
-        try(var input=r.body()){
+
+        var future=client.sendAsync(req,info->boundedPortalReply());
+        try{
+            var r=future.get(timeout.toMillis(),TimeUnit.MILLISECONDS);
             if(r.statusCode()!=200||!r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"))throw new Denied(503);
-            byte[] bytes=input.readNBytes(MAX_REPLY+1);if(bytes.length==0||bytes.length>MAX_REPLY)throw new Denied(503);
+            byte[] bytes=r.body();if(bytes.length==0||bytes.length>MAX_REPLY)throw new Denied(503);
             send(x,200,"application/json",bytes);
-        }
+        }finally{if(!future.isDone())future.cancel(true);}
+    }
+    /** Bound the complete body, including responses that stall after sending headers. */
+    static HttpResponse.BodySubscriber<byte[]> boundedPortalReply(){
+        var delegate=HttpResponse.BodySubscribers.ofByteArray();
+        return new HttpResponse.BodySubscriber<>(){
+            private Flow.Subscription subscription;
+            private long received;
+            private boolean failed;
+            public CompletionStage<byte[]> getBody(){return delegate.getBody();}
+            public void onSubscribe(Flow.Subscription s){subscription=s;delegate.onSubscribe(s);}
+            public void onNext(List<java.nio.ByteBuffer> buffers){
+                if(failed)return;
+                for(var b:buffers){
+                    received+=b.remaining();
+                    if(received>MAX_REPLY){
+                        failed=true;subscription.cancel();delegate.onError(new IOException("portal response exceeds size limit"));return;
+                    }
+                }
+                delegate.onNext(buffers);
+            }
+            public void onError(Throwable t){if(!failed)delegate.onError(t);}
+            public void onComplete(){if(!failed)delegate.onComplete();}
+        };
     }
     private static HttpClient client(SSLContext tls,Duration timeout){
         var p=new SSLParameters();p.setProtocols(new String[]{"TLSv1.3"});p.setEndpointIdentificationAlgorithm("HTTPS");

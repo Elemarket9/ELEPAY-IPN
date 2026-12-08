@@ -53,7 +53,8 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
         assertEquals(0,reserved(BANK).signum());
         assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
         verifyBatch(a,b,aDb,r);
-        String readCert="c".repeat(64);
+        String readCert=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(UUID.randomUUID().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
         var readDb=login("test_platform_read","disposable-platform-read-password",A,readCert,true,false,"ipn_claim_platform_reader");
         var monitor=PlatformClaims.monitoring(readDb,domain);
         assertEquals(claim,monitor.status(readCert,ref).orElseThrow().claim());
