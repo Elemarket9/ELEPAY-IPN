@@ -9,6 +9,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.List;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -85,6 +88,52 @@ public final class PlatformPayoutClient {
         var reply=post("/v1/payouts",instruction.wire());
         if(reply.statusCode()!=202)throw unavailable(reply.statusCode());
         return parse(reply.body(),instruction.reference());
+    }
+    public static final int MAX_BATCH_ITEMS=100;
+    public record BatchReceipt(UUID batchId,List<Receipt> items){
+        public BatchReceipt{items=List.copyOf(items);}
+    }
+    /** Same atomic native batch operation; never decompose into individual submissions. */
+    public BatchReceipt submitBatch(UUID batch,List<Instruction> instructions)throws IOException,InterruptedException{
+        if(monitoring)throw new IllegalStateException("monitoring client cannot submit batches");
+        Objects.requireNonNull(batch);
+        var items=List.copyOf(instructions);
+        validateBatch(items);
+        var body=new StringBuilder(batch.toString());
+        for(var item:items){
+            byte[] wire=item.wire();
+            try{body.append('\n').append(new String(wire,StandardCharsets.US_ASCII).replace('\n','|'));}
+            finally{java.util.Arrays.fill(wire,(byte)0);}
+        }
+        var reply=post("/v1/payouts/batches",body.toString().getBytes(StandardCharsets.US_ASCII));
+        if(reply.statusCode()!=202)throw unavailable(reply.statusCode());
+        return parseBatchReceipt(reply.body(),batch,items.stream().map(Instruction::reference).toList());
+    }
+    static void validateBatch(List<Instruction> items){
+        if(items.isEmpty()||items.size()>MAX_BATCH_ITEMS)throw new IllegalArgumentException("batch size");
+        var claims=new HashSet<UUID>();var refs=new HashSet<UUID>();var quotes=new HashSet<UUID>();
+        for(var item:items)if(!claims.add(item.reference().claimId())||!refs.add(item.reference().platformReference())||
+            (item.quoteId()!=null&&!quotes.add(item.quoteId())))throw new IllegalArgumentException("duplicate batch reference");
+    }
+    static BatchReceipt parseBatchReceipt(byte[] bytes,UUID batch,List<Reference> expected)throws IOException{
+        if(bytes.length>65536||expected.isEmpty()||expected.size()>MAX_BATCH_ITEMS)throw new IOException("invalid batch receipt");
+        String text=new String(bytes,StandardCharsets.US_ASCII);
+        String prefix="{\"batchId\":\""+batch+"\",\"items\":[";
+        if(!text.startsWith(prefix)||!text.endsWith("]}"))throw new IOException("batch correlation mismatch");
+        String rest=text.substring(prefix.length(),text.length()-2);
+        var receipts=new ArrayList<Receipt>();
+        for(int i=0;i<expected.size();i++){
+            var ref=expected.get(i);
+            String item=(i==0?"":",")+"{\"ordinal\":"+(i+1)+",\"reference\":\""+ref.platformReference()+"\",\"payout\":";
+            if(!rest.startsWith(item))throw new IOException("batch item correlation mismatch");
+            rest=rest.substring(item.length());
+            int end=rest.indexOf('}');
+            if(end<0||end+1>=rest.length()||rest.charAt(end+1)!='}')throw new IOException("invalid batch item");
+            receipts.add(parse(rest.substring(0,end+1).getBytes(StandardCharsets.US_ASCII),ref));
+            rest=rest.substring(end+2);
+        }
+        if(!rest.isEmpty())throw new IOException("unexpected batch items");
+        return new BatchReceipt(batch,receipts);
     }
     public Optional<Receipt> status(Reference reference)throws IOException,InterruptedException{
         if(!monitoring)throw new IllegalStateException("separate monitoring client required");

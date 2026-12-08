@@ -363,3 +363,23 @@ test("single payout validates exact terms and receipt without identity disclosur
  for(const bad of [{...native,claimId:ref},{...native,amount:"100.02"},{...native,expiresAt:"2035-01-02T00:00:00Z"}])assert.throws(()=>parsePayoutReceipt(envelope(bad),"TEST-A",claim,ref,"100.01",expiry));
  assert.throws(()=>parsePayoutReceipt(envelope(native),"TEST-B",claim,ref,"100.01",expiry),ScopeError);
 });
+
+test("batch intake requires unique references and correlates every returned item",async()=>{
+ const {batchInstruction,parseBatchSubmitReceipt}=await import("./portal-model.mjs");
+ const id=n=>"12345678-1234-1234-1234-"+String(n).padStart(12,"0"),batch=id(1),expiry="2035-01-01T00:00:00Z";
+ const row=(claim,ref)=>[claim,ref,"GHA-000000000-0","100.01","REMITTANCE",expiry,"-"].join("|");
+ const first=row(id(2),id(3)),second=row(id(4),id(5));
+ const parsed=batchInstruction(batch,first+"\n"+second);
+ assert.equal(parsed.expected.length,2);assert.ok(!JSON.stringify(parsed.expected).includes("GHA-"));
+ assert.throws(()=>batchInstruction(batch,first+"\n"+first));
+ assert.throws(()=>batchInstruction(batch,first+"\n"+row(id(6),id(3))));
+ assert.throws(()=>batchInstruction(batch,first+"\n".repeat(101)+second));
+ const native={batchId:batch,items:parsed.expected.map((e,i)=>({ordinal:i+1,reference:e.ref,payout:{claimId:e.claim,amount:"100.0100",currency:"GHS",expiresAt:expiry,status:"PENDING_FUNDING"}}))};
+ const envelope=d=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference:batch,kind:"batch",asOf:"2026-12-08T10:00:00Z",outcome:"found",bodyBase64:btoa(JSON.stringify(d))});
+ assert.equal(parseBatchSubmitReceipt(envelope(native),"TEST-A",batch,parsed.expected).rows.length,2);
+ assert.throws(()=>parseBatchSubmitReceipt(envelope({...native,items:native.items.slice(0,1)}),"TEST-A",batch,parsed.expected));
+ native.items[1].payout.amount="100.02";assert.throws(()=>parseBatchSubmitReceipt(envelope(native),"TEST-A",batch,parsed.expected));
+ const f={...fixture(),views:["platform"],endpoints:{platform:{}},actions:{platformBatchSubmit:"/platform/batch/submit"}};
+ assert.equal(parseSession(f,base).actions.platformBatchSubmit,"/platform/batch/submit");
+ for(const action of ["platformStatus","platformFxRequest","platformPayoutSubmit"])assert.throws(()=>parseSession({...f,actions:{...f.actions,[action]:"/other"}},base));
+});

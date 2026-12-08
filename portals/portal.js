@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus,fxRequest,parseFxRequestReceipt,PAYOUT_PURPOSES,payoutInstruction,parsePayoutReceipt} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus,fxRequest,parseFxRequestReceipt,PAYOUT_PURPOSES,payoutInstruction,parsePayoutReceipt,batchInstruction,parseBatchSubmitReceipt,MAX_BATCH_ITEMS} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,9 +12,9 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
+ const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit","platform-batch-submit"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
  if(session)headers["X-IPN-Portal-Scope"]=session.identity.scope;
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit","platform-batch-submit"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -559,6 +559,43 @@ async function buildDurableTelemetry(token,signal){
   body.textContent="Verified durable financial observations unavailable.";
  }
 }
+function buildBatchSubmit(token,signal){
+ if(!session.actions.platformBatchSubmit)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Create a claimable payout batch"),el("p","Submit up to "+MAX_BATCH_ITEMS+" payouts atomically using your original recorded references. A batch receipt confirms intake, not settlement or recipient credit.","muted"));
+ const batch=el("input"),batchLabel=el("label","Original batch UUID");batch.id="batch-intake-id";batch.maxLength=36;batch.autocomplete="off";batch.spellcheck=false;batchLabel.htmlFor=batch.id;
+ const rows=el("textarea"),rowsLabel=el("label","Payout instructions");rows.id="batch-intake-rows";rows.maxLength=65536;rows.rows=6;rows.autocomplete="off";rows.spellcheck=false;rowsLabel.htmlFor=rows.id;
+ p.append(batchLabel,batch,rowsLabel,el("p","One row per payout: claim UUID | business UUID | Ghana Card | net GHS amount | purpose | UTC expiry | FX quote UUID (or -). Use the existing approved purpose codes.","muted"),rows);
+ const confirmed=el("input");confirmed.type="checkbox";confirmed.id="batch-intake-confirm";
+ const label=el("label","I have recorded the original batch and payout references and am authorized to submit all these instructions.");label.htmlFor=confirmed.id;
+ const submit=el("button","Submit authorized batch","secondary"),result=el("div");result.setAttribute("role","status");
+ const row=el("div",undefined,"table-tools");row.append(confirmed,label,submit);p.append(row,result);
+ for(const input of [batch,rows])input.addEventListener("input",()=>{confirmed.checked=false;result.replaceChildren();});
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  let parsed;try{parsed=batchInstruction(batch.value.trim(),rows.value);}catch{result.textContent="Check the batch UUID, row format, exact amounts and unique claim, business and FX quote references.";return;}
+  if(!confirmed.checked){parsed=null;result.textContent="Confirm authorization and record the original references before submission.";return;}
+  const id=batch.value.trim(),expected=parsed.expected;
+  rows.value="";batch.disabled=true;rows.disabled=true;confirmed.disabled=true;submit.disabled=true;
+  result.textContent="Submitting "+expected.length+" payout instructions under batch "+id+" — awaiting authenticated receipt.";
+  try{
+   const pending=readJson(sameOriginPath(session.actions.platformBatchSubmit,location.href),signal,parsed.command,"platform-batch-submit");parsed=null;
+   const raw=await pending;if(token!==epoch)return;
+   const data=parseBatchSubmitReceipt(raw,session.identity.scope,id,expected);
+   const table=el("table"),thead=el("thead"),tr=el("tr");
+   for(const l of ["Item","Business reference","Claim","Amount","State","Meaning","Expiry"]){const th=el("th",l);th.scope="col";tr.append(th);}
+   thead.append(tr);table.append(thead);const tbody=el("tbody");
+   for(const fields of data.rows){const row=el("tr");for(const v of fields)row.append(el("td",v));tbody.append(row);}
+   table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);
+   result.replaceChildren(el("p","Batch intake receipt · "+data.asOf),el("p","Original batch: "+id+" · "+data.rows.length+" correlated items"),wrap,el("p","Check the original batch in the separate monitoring workspace. Intake is not settlement.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Batch access denied or scope mismatch. Reconcile the original batch reference.");return;}
+   result.textContent="Batch "+id+" — outcome unknown. Reconcile the original batch reference before taking another action.";
+  }finally{parsed=null;rows.value="";}
+ });
+ $("content").append(p);
+}
 function buildPayoutSubmit(token,signal){
  if(!session.actions.platformPayoutSubmit)return;
  const p=el("article",undefined,"panel");
@@ -707,7 +744,7 @@ async function openView(key){
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
  if(key==="developer")buildDeveloper(token,signal);
- if(key==="platform"){buildPayoutSubmit(token,signal);buildFxRequest(token,signal);buildPlatform(token,signal);}
+ if(key==="platform"){buildBatchSubmit(token,signal);buildPayoutSubmit(token,signal);buildFxRequest(token,signal);buildPlatform(token,signal);}
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
  if(token!==epoch)return;
@@ -719,7 +756,7 @@ async function openView(key){
  const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||!signedNetwork)&&section!=="durableTelemetry").map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
- if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":key==="registrar"&&Object.keys(session.actions).length?"Authorized onboarding workspace":key==="platform"&&session.actions.platformFxRequest?"Authorized FX intake workspace":key==="platform"&&session.actions.platformPayoutSubmit?"Authorized payout intake workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
+ if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":key==="registrar"&&Object.keys(session.actions).length?"Authorized onboarding workspace":key==="platform"&&session.actions.platformFxRequest?"Authorized FX intake workspace":key==="platform"&&session.actions.platformPayoutSubmit?"Authorized payout intake workspace":key==="platform"&&session.actions.platformBatchSubmit?"Authorized batch intake workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
 }
 async function connect(preferred=null){
  invalidate("Connecting to your institutional session…");const token=epoch;aborter=new AbortController();
