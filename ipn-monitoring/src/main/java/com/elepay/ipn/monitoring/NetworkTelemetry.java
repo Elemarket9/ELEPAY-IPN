@@ -18,6 +18,27 @@ public final class NetworkTelemetry {
     private static final Pattern WAIT_HIST=Pattern.compile(HIST.pattern().replace("ipn_request_latency_seconds_bucket","ipn_authority_executor_wait_seconds_bucket"));
     private static final List<String> BOUNDS=List.of("0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf");
     private static final Set<String> COUNTERS=Set.of("ipn_gateway_requests_total","ipn_reservation_requests_total","ipn_decision_requests_total","ipn_failed_requests_total","ipn_request_latency_seconds_count");
+    private static final Pattern HEALTH=Pattern.compile("\\{\"role\":\"([a-z][a-z0-9-]{0,31})\",\"checks\":\\{((?:\"[A-Za-z0-9_.-]+\":\"(?:UP|DOWN)\"(?:,\"[A-Za-z0-9_.-]+\":\"(?:UP|DOWN)\")*)?)\\},\"status\":\"(UP|DOWN)\"\\}");
+    static int healthStatus(String role,int status,String body)throws IOException{
+        if(body==null||body.length()>16384)throw new IOException("health response size");
+        var match=HEALTH.matcher(body);
+        if(!match.matches()||!role.equals(match.group(1))||!Set.of(200,503).contains(status))
+            throw new IOException("health role or response mismatch");
+        var names=new HashSet<String>();boolean down=false;
+        if(!match.group(2).isEmpty())for(String field:match.group(2).split(",")){
+            String[] parts=field.split(":",-1);
+            if(!names.add(parts[0]))throw new IOException("duplicate health check");
+            if(parts[1].equals("\"DOWN\""))down=true;
+        }
+        if(down!=(status==503)||down!=match.group(3).equals("DOWN"))throw new IOException("inconsistent health result");
+        return status;
+    }
+    static String unavailable(String source,String role,Instant at){
+        if(!source.matches("[A-Za-z0-9_-]{1,64}")||!role.matches("[a-z][a-z0-9-]{0,31}"))
+            throw new IllegalArgumentException("source identity");
+        return "{\"source\":\""+source+"\",\"role\":\""+role+"\",\"observedAt\":\""+at+
+            "\",\"health\":\"UNAVAILABLE\",\"pool\":null,\"processHistogram\":null,\"clearingLanes\":null,\"authorityExecutorWait\":null,\"receiptWindowSeconds\":null,\"receipts\":[]}";
+    }
     public static String sample(String source,String role,Instant at,int health,String metrics)throws IOException{
         if(!source.matches("[A-Za-z0-9_-]{1,64}")||!role.matches("[a-z][a-z0-9-]{0,31}")||!Set.of(200,503).contains(health)||metrics.length()>262144)
             throw new IllegalArgumentException("sample identity or length");

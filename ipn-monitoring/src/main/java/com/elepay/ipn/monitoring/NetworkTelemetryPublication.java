@@ -30,20 +30,30 @@ public final class NetworkTelemetryPublication {
             if(!HealthServer.isPrivateBind(address))throw new IllegalArgumentException("private source required");
             int port=Integer.parseInt(p.getProperty(prefix+"port"));if(port<1||port>65535)throw new IllegalArgumentException("port");
             Instant observed=Instant.now();
-            try{
-                var health=fetch(address,port,"/health",timeout);
-                var metrics=fetch(address,port,"/metrics",timeout);
-                if(metrics.status!=200)throw new IOException("metrics unavailable");
-                rows.add(NetworkTelemetry.sample(source,role,observed,health.status,metrics.body));
-            }catch(IOException|RuntimeException unavailable){
-                rows.add("{\"source\":\""+source+"\",\"role\":\""+role+"\",\"observedAt\":\""+observed+
-                    "\",\"health\":\"UNAVAILABLE\",\"pool\":null,\"processHistogram\":null,\"receiptWindowSeconds\":null,\"receipts\":[]}");
-            }
+            rows.add(observe(source,role,observed,path->fetch(address,port,path,timeout)));
         }
         var writer=EvidencePublication.writer("network-telemetry",config);
         writer.publish("{\"schema\":\"ipn-network-telemetry-v1\",\"startedAt\":\""+started+"\",\"sources\":"+rows+"}",Instant.now());
     }
-    private record Reply(int status,String body){}
+    record Reply(int status,String body){}
+    @FunctionalInterface interface Probe{Reply read(String path)throws Exception;}
+    static String observe(String source,String role,Instant observed,Probe probe)throws Exception{
+        final int status;
+        try{
+            var health=probe.read("/health");
+            status=NetworkTelemetry.healthStatus(role,health.status,health.body);
+        }catch(IOException|RuntimeException unavailable){
+            return NetworkTelemetry.unavailable(source,role,observed);
+        }
+        try{
+            var metrics=probe.read("/metrics");
+            if(metrics.status!=200)throw new IOException("metrics unavailable");
+            return NetworkTelemetry.sample(source,role,observed,status,metrics.body);
+        }catch(IOException|RuntimeException unavailable){
+            // A failed metrics scrape must not erase a known failed health check.
+            return NetworkTelemetry.sample(source,role,observed,status,"");
+        }
+    }
     private static Reply fetch(InetAddress address,int port,String path,int timeout)throws Exception{
         var url=new URI("http",null,address.getHostAddress(),port,path,null,null).toURL();
         var c=(HttpURLConnection)url.openConnection(Proxy.NO_PROXY);

@@ -52,7 +52,9 @@ public final class OnboardingReview {
         if(p.length<2)throw new IllegalArgumentException("review reference required");
         String ref=uuid(p[1]),digest=OnboardingCases.digest(cases,ref);
         Path makerPath=reviews.resolve(ref+".maker"),checkerPath=reviews.resolve(ref+".checker");
-        Entry maker=optional(makerPath),checker=optional(checkerPath);
+        // The checker is published only after the immutable maker record exists. Read in that order
+        // to avoid an impossible snapshot when a maker/checker pair is concurrently published.
+        Entry checker=optional(checkerPath),maker=optional(makerPath);
         validate(ref,digest,maker,checker);
         if(("proof".equals(p[0])||"handoff".equals(p[0]))&&p.length==2){
             var proof=proofs.load(ref);
@@ -82,7 +84,7 @@ public final class OnboardingReview {
     public static OnboardingRequest.Verified reviewedProof(Path cases,Path reviews,Path artifacts,String ref,SigningDomain domain,Instant now)throws Exception{
         OnboardingCases.requireDirectory(reviews);uuid(ref);
         String digest=OnboardingCases.digest(cases,ref);
-        Entry maker=optional(reviews.resolve(ref+".maker")),checker=optional(reviews.resolve(ref+".checker"));
+        Entry checker=optional(reviews.resolve(ref+".checker")),maker=optional(reviews.resolve(ref+".maker"));
         validate(ref,digest,maker,checker);
         var proof=OnboardingHandoff.verify(cases,artifacts,ref,domain,now);
         requireReviewed(maker,checker,proof.digest());
@@ -92,7 +94,7 @@ public final class OnboardingReview {
     static OnboardingRequest.Verified historicalProof(Path cases,Path reviews,Path artifacts,String ref,SigningDomain domain,Instant now)throws Exception{
         OnboardingCases.requireDirectory(reviews);uuid(ref);
         String digest=OnboardingCases.digest(cases,ref);
-        Entry maker=optional(reviews.resolve(ref+".maker")),checker=optional(reviews.resolve(ref+".checker"));
+        Entry checker=optional(reviews.resolve(ref+".checker")),maker=optional(reviews.resolve(ref+".maker"));
         validate(ref,digest,maker,checker);
         if(checker==null||checker.at.isAfter(now))throw new IllegalArgumentException("valid recorded review time required");
         var proof=OnboardingHandoff.verify(cases,artifacts,ref,domain,checker.at);
