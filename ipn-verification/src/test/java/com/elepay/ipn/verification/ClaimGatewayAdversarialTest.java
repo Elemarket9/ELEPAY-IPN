@@ -14,7 +14,6 @@ import java.security.*;
 import java.security.spec.ECGenParameterSpec;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
-import java.util.Base64;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -26,7 +25,6 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ClaimGatewayAdversarialTest extends AdversarialFixture {
     private static final String SPONSOR="GW-SPONSOR",MOMO="GW-MOMO",OTHER="GW-OTHER";
     private final SigningDomain domain=SigningDomain.development();
-    private static final Base64.Encoder B64=Base64.getEncoder();
 
     @Test void partnerFindsRedeemsFollowsAndConfirmsAClaimThroughTheGateway()throws Exception{
         participant(SPONSOR,"1000");participant(MOMO,"1000");participant(OTHER,"1000");
@@ -61,9 +59,21 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         refused(owner,"23514","UPDATE claim_ivsp_keys SET operated_by='"+OTHER+"' WHERE provider='"+identity.participant()+"'");
 
         var intake=new ClaimIntake(intakeDb,domain);var funding=new ClaimFundingAuthority(authorityDb,domain,anchor);var money=new ClaimReservations(runtime);
-        var tag=new ClaimIdentity.Tag(1,"b".repeat(64));
+        String card="GHA-000000001-0";
+        var tagger=new ClaimIdentity(1,javax.crypto.KeyGenerator.getInstance("HmacSHA256").generateKey(),null,domain);
+        var tag=tagger.tag(card);
         var claim=intent("60",tag);var second=intent("15",tag);
-        for(var i:new ClaimIntent[]{claim,second}){intake.submit(i);funding.authorize(funding(i,sponsor));assertEquals(ClaimReservations.State.RESERVED,money.reserve(i.id()));}
+        String platformCert=java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+            .digest(UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII)));
+        exec(owner,"INSERT INTO claim_platform_principals(login,platform,sponsor,certificate,allow_domestic,allow_foreign,valid_from,valid_until) VALUES"
+            +"('test_gw_intake','PLATFORM-GW','GW-SPONSOR','"+platformCert+"',true,false,now()-interval '1 hour',now()+interval '1 hour')");
+        var platform=new PlatformClaims(intakeDb,domain,tagger);
+        var submitted=platform.submit(platformCert,new PlatformClaims.Instruction(claim.id(),claim.platformReference(),card,
+            claim.amount(),claim.purpose(),claim.expiresAt(),null));
+        assertEquals("PENDING_FUNDING",submitted.state());
+        assertEquals(claim.id(),submitted.claim());
+        intake.submit(second);
+        for(var i:new ClaimIntent[]{claim,second}){funding.authorize(funding(i,sponsor));assertEquals(ClaimReservations.State.RESERVED,money.reserve(i.id()));}
         var worker=new ClaimGatewayWorker(authorityDb,domain,anchor);worker.checkReady();
 
         // Step 1-2: find the payment by its claim reference, for the biometrically verified person only.
@@ -110,6 +120,7 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         UUID accept=admit(momo,"pacs.002","IPN",reply,decided,statusXml(attempt.id(),msg,end,tx,reply,decided,MOMO));
         assertEquals("ACSC",processor.process(MOMO,accept).status());
         assertStatus(MOMO,attempt.id(),"PROCESSING");
+        assertEquals("INTERBANK_SETTLED",platform.status(platformCert,claim.platformReference()).orElseThrow().state());
         String paymentHash,journalHash;Instant credited;
         try(var c=owner.getConnection();var p=c.prepareStatement("SELECT t.payload_hash,encode(j.entry_hash,'hex'),t.decided_at FROM transfers t JOIN journal j ON j.transfer=t.id WHERE t.id=?")){
             p.setObject(1,attempt.id());
@@ -120,9 +131,8 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         var receipt=new ClaimCreditReceipt(claim.id(),attempt.id(),MOMO,momo.keyId(),UUID.randomUUID(),UUID.randomUUID(),
             claim.digest(domain),attempt.accountDigest(),claim.amount(),paymentHash,journalHash,credited,signed);
         var proof=TestMandates.sign(momo,receipt.message(domain).operation(),receipt.reference(),signed,receipt.message(domain).body());
-        String creditBody=String.join("|","INTERBANK",claim.id().toString(),attempt.id().toString(),momo.keyId(),receipt.reference().toString(),
-            receipt.postingReference().toString(),receipt.intentDigest(),receipt.accountDigest(),receipt.amount().toPlainString(),paymentHash,journalHash,
-            credited.toString(),signed.toString(),B64.encodeToString(proof.pq()),B64.encodeToString(proof.ec()));
+        String creditBody=new String(ClaimPartnerBodies.credit(receipt,
+            new RedemptionEvidence.Signed(receipt.reference(),signed,proof.pq(),proof.ec())),StandardCharsets.US_ASCII);
         UUID wrongAmount=submit(momo,"ipn.claim.credit.submit",creditBody.replace("|"+receipt.amount().toPlainString()+"|","|61|"));
         worker.runOnce(10);assertRejected(MOMO,wrongAmount,"evidence_rejected");
         assertStatus(MOMO,attempt.id(),"PROCESSING");
@@ -131,6 +141,7 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         assertTrue(read(MOMO,"ipn.claim.result",confirm).json().contains("BENEFICIARY_CREDIT_ATTESTED"));
         var paid=assertStatus(MOMO,attempt.id(),"PAID");assertTrue(paid.contains("\"paidAt\":\""+credited));
         assertStatus(SPONSOR,attempt.id(),"PAID");
+        assertEquals("BENEFICIARY_CREDIT_ATTESTED",platform.status(platformCert,claim.platformReference()).orElseThrow().state());
         assertEquals(0,total(MOMO).compareTo(new BigDecimal("1060")));
         assertEquals(0,total(SPONSOR).compareTo(new BigDecimal("940")));
         assertTrue(store.reconcile());
@@ -197,17 +208,14 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
             tag,null,only,now,now,UUID.randomUUID(),UUID.randomUUID());
         var i=sign(identity,r.message(ClaimDiscoveryProof.Role.IDENTITY_PROVIDER,domain));
         var b=sign(bank,r.message(ClaimDiscoveryProof.Role.REQUESTING_INSTITUTION,domain));
-        return String.join("|",r.request().toString(),bank.keyId(),identity.participant(),identity.keyId(),"1",tag.digest(),"START",
-            only==null?"ANY":only.toString(),now.toString(),now.toString(),r.identityReference().toString(),r.bankReference().toString(),
-            B64.encodeToString(i.pq()),B64.encodeToString(i.ec()),B64.encodeToString(b.pq()),B64.encodeToString(b.ec()));
+        return new String(ClaimPartnerBodies.lookup(r,
+            new RedemptionEvidence.Signed(r.identityReference(),now,i.pq(),i.ec()),
+            new RedemptionEvidence.Signed(r.bankReference(),now,b.pq(),b.ec())),StandardCharsets.US_ASCII);
     }
     private String redeemBody(RedemptionEvidence.Attempt a,TestMandates.Signer identity,TestMandates.Signer owner,String receiverKey,Instant from,Instant until)throws Exception{
         var i=evidence(a,identity,RedemptionEvidence.Role.IDENTITY_PROVIDER,from,until);
         var o=evidence(a,owner,RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,from,until);
-        return String.join("|",a.id().toString(),a.claim().toString(),a.claimDigest(),Integer.toString(a.subject().version()),a.subject().digest(),
-            a.accountDigest(),identity.participant(),identity.keyId(),receiverKey,
-            i.reference().toString(),i.issued().toString(),B64.encodeToString(i.pq()),B64.encodeToString(i.ec()),
-            o.reference().toString(),o.issued().toString(),B64.encodeToString(o.pq()),B64.encodeToString(o.ec()));
+        return new String(ClaimPartnerBodies.redeem(a,identity.participant(),identity.keyId(),receiverKey,i,o),StandardCharsets.US_ASCII);
     }
     private RedemptionEvidence.Signed evidence(RedemptionEvidence.Attempt a,TestMandates.Signer k,RedemptionEvidence.Role role,Instant from,Instant until)throws Exception{
         UUID reference=UUID.randomUUID();Instant issued=Instant.now().truncatedTo(ChronoUnit.MICROS);
