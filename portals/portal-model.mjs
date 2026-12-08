@@ -89,10 +89,11 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(key==="platformStatus"&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
+ if(actions.platformStatus&&actions.platformFxRequest)throw new Error("Separate platform intake and monitoring roles required");
  if(has(value,"governanceOperations")){
    if(!actions.governance||!Array.isArray(value.governanceOperations)||new Set(value.governanceOperations).size!==value.governanceOperations.length||
       value.governanceOperations.some(op=>!has(GOVERNANCE,op)))throw new Error("Invalid governance permissions");
@@ -621,4 +622,24 @@ export function parsePlatformStatus(p,scope,id,kind){
    ["Occurred",data.occurredAt],["Delivery state",data.status],["Attempts",data.attempts],["Acknowledged",data.acknowledgedAt??"Unavailable"]];
  }
  return {asOf:p.asOf,absent:false,fields,rows};
+}
+
+/** The platform must retain the original non-identity business references before submission. */
+export function fxRequest(quote,claim,platformReference,currency,amount){
+ for(const id of [quote,claim,platformReference])reference(id);
+ if(typeof currency!=="string"||!/^[A-Z]{3}$/.test(currency)||currency==="GHS"||
+    typeof amount!=="string"||!/^\d{1,16}(?:\.\d{1,4})?$/.test(amount)||!/[1-9]/.test(amount))throw new Error("Invalid FX request");
+ return [quote,claim,platformReference,currency,amount].join("|");
+}
+export function parseFxRequestReceipt(payload,scope,command){
+ const [quote,claim,platformReference,currency,amount]=command.split("|");
+ fxRequest(quote,claim,platformReference,currency,amount);
+ const result=parsePlatformStatus(payload,scope,quote,"fx");
+ const fields=new Map(result.fields);
+ const canonical=v=>{const [whole,fraction=""]=v.split(".");return BigInt(whole)*10000n+BigInt(fraction.padEnd(4,"0"));};
+ const source=fields.get("Source amount")?.split(" ");
+ if(result.absent||fields.get("Claim")!==claim||fields.get("Platform reference")!==platformReference||!source||
+    source.length!==2||source[0]!==currency||!/^\d{1,20}(?:\.\d{1,4})?$/.test(source[1])||
+    canonical(source[1])!==canonical(amount))throw new Error("FX receipt correlation mismatch");
+ return result;
 }
