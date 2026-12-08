@@ -53,6 +53,13 @@ final class ClaimFundingAdversarialTest {
             keys.validFrom(),keys.validUntil(),true),attestation,anchor,d,now));
         assertFalse(ClaimFundingAuthorization.verify(claim,req,keys,attestation,new TrustAnchor("scheme-1",pq.getPublic(),ec.getPublic()),d,now));
     }
+    @Test void sponsorStatusOnlyAcceptsTwoCanonicalReferences(){
+        UUID claim=UUID.randomUUID(),request=UUID.randomUUID();
+        String wire=claim+"|"+request;
+        assertArrayEquals(new UUID[]{claim,request},SponsorFundingService.parseStatus(wire.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        for(String bad:new String[]{wire+"\n",wire+"|X",claim.toString(),wire.toUpperCase(java.util.Locale.ROOT),wire.replace('|','/')})
+            assertThrows(IllegalArgumentException.class,()->SponsorFundingService.parseStatus(bad.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+    }
     private static byte[] sign(String algorithm,KeyPair key,byte[] input)throws Exception{
         var s=Signature.getInstance(algorithm);s.initSign(key.getPrivate());s.update(input);return s.sign();
     }
