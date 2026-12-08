@@ -35,7 +35,7 @@ java -cp "$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources" com.el
 # Adversarial JUnit 5 tests: minting or redirecting money as the runtime role, a process killed between reserve
 # and decide, and a compromised gateway login reaching another participant.
 export IPN_TEST_CLASSPATH="$workspace/classes:$PGJDBC_JAR:ipn-iso20022/src/main/resources"
-# Run ordinary regressions as well as the separate adversarial suite below.
+# Run ordinary regression tests separately, without dropping the adversarial suite.
 java -jar "$JUNIT_JAR" execute --class-path "$IPN_TEST_CLASSPATH" --select-package com.elepay.ipn --include-classname '.*Test' --exclude-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree
 java -jar "$JUNIT_JAR" execute --class-path "$IPN_TEST_CLASSPATH" --select-package com.elepay.ipn.verification \
   --include-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree

@@ -37,6 +37,8 @@ export const INQUIRIES=Object.freeze({
  request:{title:"Request receipt lookup",parameter:"requestId",description:"Look up the original transport request. A receipt is not settlement finality.",fields:[["processing","Processing"],["transferId","Transfer reference"],["status","Receipt state"],["error","Error code"]]},
  finality:{title:"Settlement evidence lookup",parameter:"transferId",description:"Check evidence availability. Missing evidence does not mean a transfer was rejected.",fields:[["evidenceState","Evidence availability"],["keyId","Core evidence key"],["verificationState","Institution-reported verification state"]]},
  review:{title:"Fraud review receipt lookup",parameter:"requestId",description:"Check the sending bank's recorded review request. Acceptance does not mean settlement.",fields:[["processing","Processing"]]},
+ claimResult:{title:"Claim request result",parameter:"requestId",description:"Enter the original institutional lookup, redemption or credit submission UUID. No customer identifiers or proof material are needed here.",fields:[]},
+ claimLocalDispatch:{title:"Local payout dispatch evidence",parameter:"attemptId",description:"Check the original same-institution redemption attempt. Read-only evidence, never an instruction to post or retry a customer credit.",fields:[]},
  claimStatus:{title:"Ghana Card redemption status",parameter:"attemptId",description:"Enter the original redemption attempt UUID, not the Ghana Card number or claim UUID. Only the funding sponsor or receiving institution can retrieve a matching attempt. Never retry or release funds based on an uncertain outcome.",fields:[]}
 });
 export function object(value){return value!==null&&typeof value==="object"&&!Array.isArray(value);}
@@ -89,10 +91,11 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(key==="platformStatus"&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((["review","claimSubmit"].includes(key)&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest","platformPayoutSubmit","platformBatchSubmit"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
+ if(["platformStatus","platformFxRequest","platformPayoutSubmit","platformBatchSubmit"].filter(k=>actions[k]).length>1)throw new Error("Separate platform intake and monitoring roles required");
  if(has(value,"governanceOperations")){
    if(!actions.governance||!Array.isArray(value.governanceOperations)||new Set(value.governanceOperations).size!==value.governanceOperations.length||
       value.governanceOperations.some(op=>!has(GOVERNANCE,op)))throw new Error("Invalid governance permissions");
@@ -190,6 +193,7 @@ export function parseInquiry(kind,payload,scope,id){
  requireScope(payload,scope);
  if(object(payload)&&payload.schema==="ipn-portal-native-inquiry-v1"){
    if(kind==="claimStatus")return parseClaimStatus(payload,scope,id);
+   if(kind==="claimResult")return parseClaimResult(payload,scope,id);
    if(!["request","review"].includes(kind)||payload.kind!==kind||payload.reference!==reference(id)||
     ![200,202].includes(payload.nativeStatus)||typeof payload.nativeBodyBase64!=="string"||
     payload.nativeBodyBase64.length>1398104)throw new Error("Invalid native inquiry");
@@ -206,7 +210,8 @@ export function parseInquiry(kind,payload,scope,id){
  !object(payload.data))throw new Error("Invalid inquiry correlation");
  // The interface reports an absent receipt or proof explicitly. Absence never maps to rejected.
  if(!["found","absent"].includes(payload.outcome))throw new Error("Invalid inquiry outcome");
- if(kind==="claimStatus"&&payload.outcome!=="absent")throw new Error("Claim status requires a verified native response");
+ if(["claimStatus","claimResult"].includes(kind)&&payload.outcome!=="absent")throw new Error("Claim status requires a verified native response");
+ if(kind==="claimLocalDispatch"&&payload.outcome==="found")return parseLocalDispatch(payload,id);
  const fields=INQUIRIES[kind].fields;
  return {asOf:payload.asOf,outcome:payload.outcome,fields:payload.outcome==="found"?
  fields.map(([key,label])=>[label,display(payload.data[key])]):[]};
@@ -532,6 +537,74 @@ export function parseDurableTelemetry(payload,scope){
   authority:queue(r.authority),dispatch:queue(r.dispatch),outstanding:queue(r.outstanding),locks:r.lockBackends,lockAge:r.lockSampleAgeMs===null?"Unavailable":r.lockSampleAgeMs+" ms"};
 }
 
+function parseLocalDispatch(p,id){
+ const d=p.data,instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(d)||reference(d.attemptId)!==id||typeof d.receiver!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(d.receiver)||
+    typeof d.amount!=="string"||!/^\d{1,16}\.\d{4}$/.test(d.amount)||BigInt(d.amount.replace(".",""))<=0n||
+    d.currency!=="GHS"||!instant(d.dispatchedAt)||!["LOCAL_PENDING","LOCAL_CREDIT_ATTESTED","LOCAL_COMPLETED"].includes(d.state)||
+    !["INQUIRY_ONLY","POST_ONCE_IF_VERIFIED"].includes(d.action)||
+    (d.action==="POST_ONCE_IF_VERIFIED"?(d.state!=="LOCAL_PENDING"||!instant(d.postUntil)||Date.parse(d.postUntil)<Date.parse(d.dispatchedAt)):d.postUntil!==null))
+    throw new Error("Invalid local dispatch summary");
+ const meaning={LOCAL_PENDING:"Local dispatch recorded; beneficiary credit not established",LOCAL_CREDIT_ATTESTED:"Customer credit attested; release completion not established",LOCAL_COMPLETED:"Local completion recorded"}[d.state];
+ return {asOf:p.asOf,outcome:"found",attempt:id,fields:[
+  ["Claim reference",reference(d.claimId)],["Attempt reference",id],["Receiving institution",d.receiver],
+  ["Amount",display(d.amount,"money","GHS")],["Recorded state",d.state],["Meaning",meaning],["Dispatched at",d.dispatchedAt],
+  ["Recorded posting window",d.postUntil??"No active posting window"],["Institution action",d.action],
+  ["Control","Historical observation only. Verify independently using the institution's posting system; do not post or retry from this screen."]
+ ]};
+}
+function parseClaimResult(p,scope,id){
+ requireScope(p,scope);
+ const instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(p)||p.schema!=="ipn-portal-native-inquiry-v1"||p.kind!=="claimResult"||p.reference!==reference(id)||
+    ![200,202].includes(p.nativeStatus)||!instant(p.asOf)||typeof p.nativeBodyBase64!=="string"||p.nativeBodyBase64.length>1398104)throw new Error("Invalid claim result envelope");
+ const d=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(p.nativeBodyBase64),c=>c.charCodeAt(0))));
+ if(!object(d)||reference(d.requestId)!==id)throw new Error("Claim result correlation mismatch");
+ const fields=[["Original request",id]];
+ const response={asOf:p.asOf,outcome:"found",fields};
+ if(p.nativeStatus===202){
+  if(d.processing!=="QUEUED")throw new Error("Invalid queued claim result");
+  fields.push(["Processing","QUEUED"],["Meaning","Awaiting independent evidence verification; no payment established"]);
+  return response;
+ }
+ if(d.processing!=="COMPLETE"||!["ipn.claim.lookup","ipn.claim.redeem","ipn.claim.credit.submit"].includes(d.operation)||!["COMPLETED","REJECTED"].includes(d.outcome))throw new Error("Invalid claim result");
+ fields.push(["Operation",d.operation],["Outcome",d.outcome]);
+ if(d.outcome==="REJECTED"){
+  if(d.result!==null||!["evidence_rejected","evidence_expired","malformed","conflict","claim_busy","unavailable","not_permitted","rejected","signature_invalid","operation_mismatch"].includes(d.error))throw new Error("Invalid rejection");
+  fields.push(["Reason",d.error],["Meaning","Request rejected; no beneficiary credit established by this result"]);
+  return response;
+ }
+ if(d.error!==null||!object(d.result))throw new Error("Invalid completed result");
+ const v=d.result;
+ if(d.operation==="ipn.claim.lookup"){
+  fields.push(["Discovery reference",reference(v.lookupId)]);
+  if(!Array.isArray(v.claims)||v.claims.length>100)throw new Error("Invalid discovery page");
+  const seen=new Set();
+  response.claims=v.claims.map(item=>{
+   if(!object(item)||typeof item.platform!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(item.platform)||
+      typeof item.amount!=="string"||!/^\d{1,16}\.\d{4}$/.test(item.amount)||BigInt(item.amount.replace(".",""))<=0n||
+      item.currency!=="GHS"||!PAYOUT_PURPOSES.includes(item.purpose)||!instant(item.expiresAt)||
+      typeof item.intentDigest!=="string"||!/^[0-9a-f]{64}$/.test(item.intentDigest))throw new Error("Invalid discovered claim");
+   const claim=reference(item.claimId);if(seen.has(claim))throw new Error("Duplicate discovered claim");seen.add(claim);
+   return [claim,item.platform,display(item.amount,"money","GHS"),item.purpose,item.expiresAt];
+  });
+  if(v.nextAfter!==null&&(reference(v.nextAfter)!==response.claims.at(-1)?.[0]))throw new Error("Invalid discovery cursor");
+  fields.push(["Claims on this page",String(response.claims.length)],["Next discovery cursor",v.nextAfter??"None"],["Meaning","Historical verified discovery result; current availability and redemption require fresh evidence"]);
+ }else{
+  const claim=reference(v.claimId),attempt=reference(v.attemptId);
+  fields.push(["Claim reference",claim],["Attempt reference",attempt]);
+  response.attempt=attempt;
+  if(d.operation==="ipn.claim.redeem"){
+   if(v.state!=="AUTHORIZED_NOT_PAID"||!instant(v.usableUntil))throw new Error("Invalid redemption authorization");
+   fields.push(["State",v.state],["Usable until",v.usableUntil],["Meaning","Authorized destination; not paid"]);
+  }else{
+   if(!["BENEFICIARY_CREDIT_ATTESTED","LOCAL_CREDIT_ATTESTED"].includes(v.state))throw new Error("Invalid credit receipt");
+   fields.push(["State",v.state],["Evidence reference",reference(v.evidence)],["Meaning","Credit evidence recorded; check current attempt status"]);
+  }
+ }
+ return response;
+}
+
 const CLAIM_STATES=Object.freeze({
  AUTHORIZED:"Identity and ownership authorization recorded; not paid",
  AUTHORIZATION_EXPIRED:"Authorization expired; do not infer a release or retry",
@@ -621,4 +694,88 @@ export function parsePlatformStatus(p,scope,id,kind){
    ["Occurred",data.occurredAt],["Delivery state",data.status],["Attempts",data.attempts],["Acknowledged",data.acknowledgedAt??"Unavailable"]];
  }
  return {asOf:p.asOf,absent:false,fields,rows};
+}
+
+/** The platform must retain the original non-identity business references before submission. */
+export function fxRequest(quote,claim,platformReference,currency,amount){
+ for(const id of [quote,claim,platformReference])reference(id);
+ if(typeof currency!=="string"||!/^[A-Z]{3}$/.test(currency)||currency==="GHS"||
+    typeof amount!=="string"||!/^\d{1,16}(?:\.\d{1,4})?$/.test(amount)||!/[1-9]/.test(amount))throw new Error("Invalid FX request");
+ return [quote,claim,platformReference,currency,amount].join("|");
+}
+export function parseFxRequestReceipt(payload,scope,command){
+ const [quote,claim,platformReference,currency,amount]=command.split("|");
+ fxRequest(quote,claim,platformReference,currency,amount);
+ const result=parsePlatformStatus(payload,scope,quote,"fx");
+ const fields=new Map(result.fields);
+ const canonical=v=>{const [whole,fraction=""]=v.split(".");return BigInt(whole)*10000n+BigInt(fraction.padEnd(4,"0"));};
+ const source=fields.get("Source amount")?.split(" ");
+ if(result.absent||fields.get("Claim")!==claim||fields.get("Platform reference")!==platformReference||!source||
+    source.length!==2||source[0]!==currency||!/^\d{1,20}(?:\.\d{1,4})?$/.test(source[1])||
+    canonical(source[1])!==canonical(amount))throw new Error("FX receipt correlation mismatch");
+ return result;
+}
+
+export const PAYOUT_PURPOSES=Object.freeze(["REMITTANCE","CREATOR_EARNINGS","FREELANCER_EARNINGS","SALARY","MERCHANT_SETTLEMENT","GOVERNMENT_DISBURSEMENT","OTHER_APPROVED_PAYOUT"]);
+export function payoutInstruction(claim,ref,card,amount,purpose,expiry,quote){
+ reference(claim);reference(ref);
+ if(typeof card!=="string"||!/^GHA-\d{9}-\d$/.test(card)||
+    typeof amount!=="string"||!/^\d{1,16}(?:\.\d{1,4})?$/.test(amount)||!/[1-9]/.test(amount)||
+    !PAYOUT_PURPOSES.includes(purpose))throw new Error("Invalid payout terms");
+ if(typeof expiry!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3}(?:\d{3})?)?Z$/.test(expiry))throw new Error("Invalid payout expiry");
+ const millis=new Date(expiry);
+ if(!Number.isFinite(millis.getTime())||millis.toISOString().slice(0,19)!==expiry.slice(0,19)||
+    /\.000Z$|\.\d{3}000Z$/.test(expiry))throw new Error("Canonical UTC expiry required");
+ if(quote!=="")reference(quote);
+ return [claim,ref,card,amount,purpose,expiry,quote||"-"].join("|");
+}
+export function parsePayoutReceipt(payload,scope,claim,ref,amount,expiry){
+ reference(claim);reference(ref);
+ const result=parsePlatformStatus(payload,scope,ref,"payout"),fields=new Map(result.fields);
+ const exact=v=>{if(!/^\d{1,16}(?:\.\d{1,4})?$/.test(v))throw new Error("Invalid receipt amount");const [w,f=""]=v.split(".");return BigInt(w)*10000n+BigInt(f.padEnd(4,"0"));};
+ if(result.absent||fields.get("Claim")!==claim||fields.get("Expiry")!==expiry||
+    !fields.get("Amount")?.startsWith("GHS ")||exact(fields.get("Amount").slice(4))!==exact(amount))throw new Error("Payout receipt correlation mismatch");
+ return result;
+}
+
+export const MAX_BATCH_ITEMS=100;
+/** Accept native seven-field rows separated by pipes, one payout per line. Never persist identity. */
+export function batchInstruction(batch,raw){
+ reference(batch);
+ if(typeof raw!=="string"||raw.length>65536)throw new Error("Invalid batch");
+ const lines=raw.replaceAll("\r\n","\n").trim().split("\n");
+ if(lines.length<1||lines.length>MAX_BATCH_ITEMS)throw new Error("Batch size");
+ const claims=new Set(),refs=new Set(),quotes=new Set(),commands=[],expected=[];
+ for(const line of lines){
+  const f=line.split("|").map(v=>v.trim());
+  if(f.length!==7)throw new Error("Invalid batch row");
+  const [claim,ref,card,amount,purpose,expiry,quote]=f;
+  const command=payoutInstruction(claim,ref,card,amount,purpose,expiry,quote==="-"?"":quote);
+  if(claims.has(claim)||refs.has(ref)||(quote&&quote!=="-"&&quotes.has(quote)))throw new Error("Duplicate batch reference");
+  claims.add(claim);refs.add(ref);if(quote&&quote!=="-")quotes.add(quote);
+  commands.push(command);expected.push({claim,ref,amount,expiry});
+ }
+ return {command:[batch,...commands].join("\n"),expected};
+}
+export function parseBatchSubmitReceipt(payload,scope,batch,expected){
+ reference(batch);
+ const result=parsePlatformStatus(payload,scope,batch,"batch");
+ if(result.absent||result.rows.length!==expected.length)throw new Error("Batch receipt count mismatch");
+ const exact=v=>{if(!/^\d{1,16}(?:\.\d{1,4})?$/.test(v))throw new Error("Invalid amount");const [w,f=""]=v.split(".");return BigInt(w)*10000n+BigInt(f.padEnd(4,"0"));};
+ for(let i=0;i<expected.length;i++){
+  const [ordinal,ref,claim,amount,,,expiry]=result.rows[i],e=expected[i];
+  if(ordinal!==String(i+1)||ref!==e.ref||claim!==e.claim||expiry!==e.expiry||!amount.startsWith("GHS ")||exact(amount.slice(4))!==exact(e.amount))throw new Error("Batch receipt correlation mismatch");
+ }
+ return result;
+}
+
+export function claimSubmissionCommand(action,id){
+ if(!["lookup","redeem","credit"].includes(action))throw new Error("Invalid claim action");
+ return action+"|"+reference(id);
+}
+export function parseClaimSubmissionReceipt(payload,scope,action,id){
+ requireScope(payload,scope);claimSubmissionCommand(action,id);
+ if(!object(payload)||payload.schema!=="ipn-portal-claim-submission-v1"||payload.action!==action||payload.requestId!==id||
+    !["QUEUED","UNKNOWN"].includes(payload.state))throw new Error("Invalid claim submission receipt");
+ return payload.state;
 }

@@ -36,7 +36,7 @@ public final class PortalService {
         "events",PortalReads.Read.EVENTS,"risk",PortalReads.Read.RISK,"liquidityAlerts",PortalReads.Read.LIQUIDITY_ALERTS,
         "directory",PortalReads.Read.DIRECTORY);
     private static final Map<String,PortalReads.Inquiry> INQUIRIES=Map.of("request",PortalReads.Inquiry.REQUEST,
-        "review",PortalReads.Inquiry.REVIEW,"finality",PortalReads.Inquiry.FINALITY,"claimStatus",PortalReads.Inquiry.CLAIM_STATUS);
+        "review",PortalReads.Inquiry.REVIEW,"finality",PortalReads.Inquiry.FINALITY,"claimStatus",PortalReads.Inquiry.CLAIM_STATUS,"claimResult",PortalReads.Inquiry.CLAIM_RESULT,"claimLocalDispatch",PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH);
     private static final Pattern REQUEST=Pattern.compile("\\{\"kind\":\"([a-zA-Z]+)\",\"reference\":\"([0-9a-f-]{36})\"\\}");
     private static final Pattern REVIEW_REQUEST=Pattern.compile("\\{\"transferId\":\"([0-9a-f-]{36})\",\"decision\":\"(APPROVE|DENY)\",\"grantId\":\"([0-9a-f-]{36})\"\\}");
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
@@ -55,8 +55,8 @@ public final class PortalService {
             }finally{if(password!=null)Arrays.fill(password,'\0');}
             return;
         }
-        if(args.length!=2||!Set.of("portal","connector","review-connector","developer-connector","platform-connector").contains(args[0]))
-            throw new IllegalArgumentException("Usage: PortalService portal|connector|review-connector|developer-connector|platform-connector PRIVATE_CONFIG_FILE, or password-hash");
+        if(args.length!=2||!Set.of("portal","connector","review-connector","claim-submission-connector","developer-connector","platform-connector","platform-fx-connector","platform-payout-connector","platform-batch-connector").contains(args[0]))
+            throw new IllegalArgumentException("Usage: PortalService portal|connector|review-connector|claim-submission-connector|developer-connector|platform-connector|platform-fx-connector|platform-payout-connector|platform-batch-connector PRIVATE_CONFIG_FILE, or password-hash");
         RuntimeMode.require(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
         var config=new Config(Path.of(args[1]));
@@ -64,28 +64,31 @@ public final class PortalService {
         for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_USER")||key.endsWith("_DB_PASSWORD")||
             key.endsWith("_DB_PASSWORD_FILE")||key.startsWith("IPN_OWNER_"))
             throw new IllegalStateException("database credentials forbidden in presentation role");
-        if("portal".equals(args[0]))startPortal(config);else if("platform-connector".equals(args[0]))startPlatformConnector(config);else startConnector(config,"review-connector".equals(args[0]),"developer-connector".equals(args[0]));
+        if("portal".equals(args[0]))startPortal(config);else if("platform-connector".equals(args[0]))startPlatformConnector(config);else if("platform-fx-connector".equals(args[0]))startPlatformFxConnector(config);else if("platform-payout-connector".equals(args[0]))startPlatformPayoutConnector(config);else if("platform-batch-connector".equals(args[0]))startPlatformBatchConnector(config);else startConnector(config,"review-connector".equals(args[0]),"developer-connector".equals(args[0]),"claim-submission-connector".equals(args[0]));
     }
     /** Reject inactive or conflicting mode-specific configuration before loading credentials or listening. */
     static void validatePortalMode(Properties p){
         var modeKeys=List.of("connector.origin","operator.connector.origin","publication.file",
-            "onboarding.challenge.directory","developer.connector.origin","platform.connector.origin");
+            "onboarding.challenge.directory","developer.connector.origin","platform.connector.origin","platform.fx.connector.origin","platform.payout.connector.origin","platform.batch.connector.origin");
         if(modeKeys.stream().filter(p::containsKey).count()!=1)
             throw new IllegalArgumentException("exactly one portal deployment mode required");
         var allowed=new HashSet<String>();
-        if(p.containsKey("connector.origin"))allowed.addAll(List.of("connector.","review.connector."));
+        if(p.containsKey("connector.origin"))allowed.addAll(List.of("connector.","review.connector.","claim.connector."));
         if(p.containsKey("operator.connector.origin"))allowed.addAll(List.of("operator.connector.","network-telemetry.","durable-telemetry.","reconciliation.","incidents."));
         if(p.containsKey("publication.file"))allowed.addAll(List.of("publication.","reconciliation.","incidents."));
         if(p.containsKey("onboarding.challenge.directory"))allowed.add("onboarding.");
         if(p.containsKey("developer.connector.origin"))allowed.add("developer.");
         if(p.containsKey("platform.connector.origin"))allowed.add("platform.connector.");
-        var prefixes=List.of("connector.","review.connector.","operator.connector.","publication.","onboarding.","developer.",
+        if(p.containsKey("platform.fx.connector.origin"))allowed.add("platform.fx.connector.");
+        if(p.containsKey("platform.payout.connector.origin"))allowed.add("platform.payout.connector.");
+        if(p.containsKey("platform.batch.connector.origin"))allowed.add("platform.batch.connector.");
+        var prefixes=List.of("connector.","review.connector.","claim.connector.","operator.connector.","publication.","onboarding.","developer.",
             "platform.","network-telemetry.","durable-telemetry.","reconciliation.","incidents.");
         for(String key:p.stringPropertyNames())
             if(prefixes.stream().anyMatch(key::startsWith)&&allowed.stream().noneMatch(key::startsWith))
                 throw new IllegalArgumentException("inactive portal configuration: "+key);
         // These optional blocks must not silently ignore settings because their enabling key is absent.
-        Map<String,String> optional=Map.of("review.connector.","review.connector.origin","network-telemetry.","network-telemetry.file",
+        Map<String,String> optional=Map.of("review.connector.","review.connector.origin","claim.connector.","claim.connector.origin","network-telemetry.","network-telemetry.file",
             "durable-telemetry.","durable-telemetry.file","reconciliation.","reconciliation.file","incidents.","incidents.file",
             "developer.certification.","developer.certification.directory","onboarding.review.","onboarding.review.directory",
             "onboarding.tracking.","onboarding.tracking.directory");
@@ -100,12 +103,16 @@ public final class PortalService {
         boolean oversight=c.p.containsKey("publication.file");
         boolean registrar=c.p.containsKey("onboarding.challenge.directory");
         boolean developer=c.p.containsKey("developer.connector.origin");
-        boolean platform=c.p.containsKey("platform.connector.origin");
+        boolean platformFx=c.p.containsKey("platform.fx.connector.origin");
+        boolean platformPayout=c.p.containsKey("platform.payout.connector.origin");
+        boolean platformBatch=c.p.containsKey("platform.batch.connector.origin");
+        boolean platform=platformFx||platformPayout||platformBatch||c.p.containsKey("platform.connector.origin");
+        String platformPrefix=platformBatch?"platform.batch.connector":platformPayout?"platform.payout.connector":platformFx?"platform.fx.connector":"platform.connector";
         if(platform&&(operator||oversight||registrar||developer||c.p.containsKey("connector.origin")||c.p.containsKey("review.connector.origin")))
             throw new IllegalArgumentException("separate platform portal required");
-        URI platformOrigin=platform?origin(c.get("platform.connector.origin")):null;
-        Duration platformTimeout=platform?c.duration("platform.connector.timeout.seconds"):null;
-        HttpClient platformClient=platform?client(c.tls("platform.connector.client"),platformTimeout):null;
+        URI platformOrigin=platform?origin(c.get(platformPrefix+".origin")):null;
+        Duration platformTimeout=platform?c.duration(platformPrefix+".timeout.seconds"):null;
+        HttpClient platformClient=platform?client(c.tls(platformPrefix+".client"),platformTimeout):null;
         boolean certification=c.p.containsKey("developer.certification.directory");
         if(certification){
             if(!developer)throw new IllegalArgumentException("developer evidence requires separate developer portal");
@@ -166,6 +173,11 @@ public final class PortalService {
         URI reviewOrigin=reviewEnabled?origin(c.get("review.connector.origin")):null;
         Duration reviewTimeout=reviewEnabled?c.duration("review.connector.timeout.seconds"):null;
         HttpClient reviewClient=reviewEnabled?client(c.tls("review.connector.client"),reviewTimeout):null;
+        boolean claimEnabled=!operator&&!oversight&&!registrar&&!developer&&!platform&&c.p.containsKey("claim.connector.origin");
+        URI claimOrigin=claimEnabled?origin(c.get("claim.connector.origin")):null;
+        Duration claimTimeout=claimEnabled?c.duration("claim.connector.timeout.seconds"):null;
+        HttpClient claimClient=claimEnabled?client(c.tls("claim.connector.client"),claimTimeout):null;
+        if(claimEnabled&&(claimOrigin.equals(connector)||claimOrigin.equals(reviewOrigin)))throw new IllegalArgumentException("separate claim submission connector required");
         Path staffFile=c.path("staff.file");
         var staff=new StaffPolicy(staffFile,c.number("staff.failed.attempts",1,100),c.duration("staff.lockout.seconds"));
         safeLabel(c.get("environment.label"));
@@ -180,7 +192,7 @@ public final class PortalService {
             String fingerprint=peer(x);
             Staff account=staff.current(fingerprint);
             if(account==null||!Instant.now().isBefore(account.validUntil)||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator."))||
-                oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.stream().anyMatch(PortalService::registrarPermission)||developer!=account.sections.contains("developer.integration")||platform!=account.sections.contains("platform.monitor"))throw new Denied(403);
+                oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.stream().anyMatch(PortalService::registrarPermission)||developer!=account.sections.contains("developer.integration")||platform!=(account.sections.contains("platform.monitor")||account.sections.contains("platform.fx.request")||account.sections.contains("platform.payout.submit")||account.sections.contains("platform.batch.submit"))||platformBatch!=account.sections.contains("platform.batch.submit")||platformFx!=account.sections.contains("platform.fx.request")||platformPayout!=account.sections.contains("platform.payout.submit"))throw new Denied(403);
             var authorizationHeaders=x.getRequestHeaders().get("Authorization");
             if(authorizationHeaders!=null&&authorizationHeaders.size()!=1)throw new Denied(403);
             String authorization=x.getRequestHeaders().getFirst("Authorization");
@@ -201,7 +213,7 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,platform?platformManifest(account,c.get("environment.label")):developer?developerManifest(account,c.get("environment.label"),certification):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents,telemetry,durableTelemetry):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,platform?platformManifest(account,c.get("environment.label"),platformFx,platformPayout,platformBatch):developer?developerManifest(account,c.get("environment.label"),certification):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents,telemetry,durableTelemetry):manifest(account,c.get("environment.label"),reviewEnabled,claimEnabled));return;
             }
             // A scope is a policy generation, not a bearer credential. Authentication remains mandatory.
             if(!scopeMatches(account.scope,x.getRequestHeaders().get("X-IPN-Portal-Scope"))){
@@ -222,6 +234,33 @@ public final class PortalService {
             if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
                 json(x,200,readObservation(c,kind,account.scope));return;
+            }
+            if(platformBatch){
+                if(!"POST".equals(method)||!"/platform/batch/submit".equals(path)||query!=null)throw new Denied(404);
+                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                    !"platform-batch-submit".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                String command=batchBody(x,65536);parseBatchInstruction(command);
+                audit(account.user,"platform.batch.submit");
+                forward(x,platformClient,platformOrigin,platformTimeout,path,account.scope+"|"+command);return;
+            }
+            if(platformPayout){
+                if(!"POST".equals(method)||!"/platform/payout/submit".equals(path)||query!=null)throw new Denied(404);
+                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                    !"platform-payout-submit".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                String command=body(x);parsePayoutInstruction(command);
+                audit(account.user,"platform.payout.submit");
+                forward(x,platformClient,platformOrigin,platformTimeout,path,account.scope+"|"+command);return;
+            }
+            if(platformFx){
+                if(!"POST".equals(method)||!"/platform/fx/request".equals(path)||query!=null)throw new Denied(404);
+                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                    !"platform-fx-request".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                String command=validateFxRequest(body(x));
+                audit(account.user,"platform.fx.request");
+                forward(x,platformClient,platformOrigin,platformTimeout,path,account.scope+"|"+command);return;
             }
             if(platform){
                 if(!"POST".equals(method)||!"/platform/status".equals(path)||query!=null)throw new Denied(404);
@@ -345,6 +384,17 @@ public final class PortalService {
                 audit(account.user,"read."+section);
                 forward(x,client,connector,c.duration("connector.timeout.seconds"),"/read/"+section,account.scope+"|"+cursor);return;
             }
+            if("POST".equals(method)&&"/action/claim-submit".equals(path)&&query==null){
+                if(!claimEnabled||!account.sections.contains("claim.submit"))throw new Denied(403);
+                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                    !"claim-submit".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                String[] fields=body(x).split("\\|",-1);
+                if(fields.length!=2)throw new Denied(400);
+                ClaimSubmission.operation(fields[0]);String id=uuid(fields[1]);
+                audit(account.user,"claim.submit."+fields[0]);
+                forward(x,claimClient,claimOrigin,claimTimeout,path,account.scope+"|"+account.user+"|"+fingerprint+"|"+fields[0]+"|"+id);return;
+            }
             if("POST".equals(method)&&"/action/review".equals(path)&&query==null){
                 if(!reviewEnabled||!account.sections.contains("review.submit"))throw new Denied(403);
                 if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
@@ -369,6 +419,124 @@ public final class PortalService {
                 forward(x,client,connector,c.duration("connector.timeout.seconds"),"/inquiry/"+kind,account.scope+"|"+id);return;
             }
             throw new Denied(404);
+        });
+    }
+    /** Fixed non-identity request only; no rate, markup or financial result supplied by browser. */
+    static String validateFxRequest(String command){
+        String[] f=command.split("\\|",-1);
+        if(f.length!=5)throw new IllegalArgumentException("FX request format");
+        for(int i=0;i<3;i++)uuid(f[i]);
+        if(!f[3].matches("[A-Z]{3}")||"GHS".equals(f[3])||!f[4].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?")||
+            new java.math.BigDecimal(f[4]).signum()<=0)throw new IllegalArgumentException("FX request terms");
+        return command;
+    }
+    /** Validated once at each trust boundary; no identity or credentials in audit messages or receipts. */
+    static PlatformPayoutClient.Instruction parsePayoutInstruction(String command){
+        String[] f=command.split("\\|",-1);
+        if(f.length!=7||!f[3].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?"))throw new IllegalArgumentException("payout request format");
+        Instant expiry;
+        try{expiry=Instant.parse(f[5]);}catch(java.time.DateTimeException invalid){throw new IllegalArgumentException("expiry format");}
+        if(!expiry.toString().equals(f[5]))throw new IllegalArgumentException("canonical expiry required");
+        var ref=new PlatformPayoutClient.Reference(UUID.fromString(uuid(f[0])),UUID.fromString(uuid(f[1])),
+            new java.math.BigDecimal(f[3]),expiry);
+        return new PlatformPayoutClient.Instruction(ref,f[2],PlatformPayoutClient.Purpose.valueOf(f[4]),
+            f[6].equals("-")?null:UUID.fromString(uuid(f[6])));
+    }
+    record BatchInstruction(UUID batch,List<PlatformPayoutClient.Instruction> items){
+        BatchInstruction{items=List.copyOf(items);}
+        @Override public String toString(){return "BatchInstruction[redacted]";}
+    }
+    static BatchInstruction parseBatchInstruction(String command){
+        if(command.length()>65536)throw new IllegalArgumentException("batch size");
+        String[] lines=command.split("\\n",-1);
+        if(lines.length<2||lines.length>PlatformPayoutClient.MAX_BATCH_ITEMS+1)throw new IllegalArgumentException("batch size");
+        UUID batch=UUID.fromString(uuid(lines[0]));var items=new ArrayList<PlatformPayoutClient.Instruction>();
+        for(int i=1;i<lines.length;i++)items.add(parsePayoutInstruction(lines[i]));
+        PlatformPayoutClient.validateBatch(items);
+        return new BatchInstruction(batch,items);
+    }
+    private static String batchBody(HttpExchange x,int bound)throws IOException{
+        byte[] bytes=x.getRequestBody().readNBytes(bound+1);
+        try{
+            if(bytes.length>bound)throw new Denied(400);
+            for(byte b:bytes)if(b!=10&&(b<32||b>126))throw new Denied(400);
+            return new String(bytes,StandardCharsets.US_ASCII);
+        }finally{Arrays.fill(bytes,(byte)0);}
+    }
+    private static void startPlatformBatchConnector(Config c)throws Exception{
+        URI own=origin(c.get("connector.origin")),target=origin(c.get("platform.api.origin"));
+        var intake=PlatformPayoutClient.intake(target,c.tls("platform.api.client"),c.duration("platform.api.timeout.seconds"));
+        String fingerprint=c.get("portal.client.fingerprint");
+        if(!FINGERPRINT.matcher(fingerprint).matches())throw new IllegalArgumentException("invalid portal certificate fingerprint");
+        start(c,"connector.server",x->{
+            requireHost(x,own);
+            if(!fingerprint.equals(peer(x)))throw new Denied(403);
+            if(!"POST".equals(x.getRequestMethod())||!"/platform/batch/submit".equals(x.getRequestURI().getRawPath())||
+                x.getRequestURI().getRawQuery()!=null||!"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(404);
+            String[] parts=batchBody(x,65536+37).split("\\|",2);
+            if(parts.length!=2)throw new Denied(400);
+            String scope=uuid(parts[0]);var command=parseBatchInstruction(parts[1]);
+            var batch=intake.submitBatch(command.batch(),command.items());
+            var items=new StringJoiner(",","[","]");
+            int ordinal=0;
+            for(var receipt:batch.items()){
+                var ref=receipt.reference();
+                items.add("{\"ordinal\":"+(++ordinal)+",\"reference\":\""+ref.platformReference()+"\",\"payout\":{\"claimId\":\""+ref.claimId()+
+                    "\",\"amount\":\""+ref.amount().toPlainString()+"\",\"currency\":\"GHS\",\"expiresAt\":\""+ref.expiresAt()+"\",\"status\":\""+receipt.status().name()+"\"}}");
+            }
+            String nativeBody="{\"batchId\":\""+batch.batchId()+"\",\"items\":"+items+"}";
+            json(x,200,"{\"schema\":\"ipn-platform-status-v1\",\"scope\":\""+scope+"\",\"reference\":\""+batch.batchId()+
+                "\",\"kind\":\"batch\",\"asOf\":\""+Instant.now()+"\",\"outcome\":\"found\",\"bodyBase64\":\""+
+                Base64.getEncoder().encodeToString(nativeBody.getBytes(StandardCharsets.US_ASCII))+"\"}");
+        });
+    }
+    private static void startPlatformPayoutConnector(Config c)throws Exception{
+        URI own=origin(c.get("connector.origin")),target=origin(c.get("platform.api.origin"));
+        var intake=PlatformPayoutClient.intake(target,c.tls("platform.api.client"),c.duration("platform.api.timeout.seconds"));
+        String fingerprint=c.get("portal.client.fingerprint");
+        if(!FINGERPRINT.matcher(fingerprint).matches())throw new IllegalArgumentException("invalid portal certificate fingerprint");
+        start(c,"connector.server",x->{
+            requireHost(x,own);
+            if(!fingerprint.equals(peer(x)))throw new Denied(403);
+            if(!"POST".equals(x.getRequestMethod())||!"/platform/payout/submit".equals(x.getRequestURI().getRawPath())||
+                x.getRequestURI().getRawQuery()!=null||!"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(404);
+            String[] parts=body(x).split("\\|",2);
+            if(parts.length!=2)throw new Denied(400);
+            String scope=uuid(parts[0]);
+            var receipt=intake.submit(parsePayoutInstruction(parts[1]));
+            var ref=receipt.reference();
+            String nativeBody="{\"claimId\":\""+ref.claimId()+"\",\"amount\":\""+ref.amount().toPlainString()+
+                "\",\"currency\":\"GHS\",\"expiresAt\":\""+ref.expiresAt()+"\",\"status\":\""+receipt.status().name()+"\"}";
+            json(x,200,"{\"schema\":\"ipn-platform-status-v1\",\"scope\":\""+scope+
+                "\",\"reference\":\""+ref.platformReference()+"\",\"kind\":\"payout\",\"asOf\":\""+Instant.now()+
+                "\",\"outcome\":\"found\",\"bodyBase64\":\""+Base64.getEncoder().encodeToString(nativeBody.getBytes(StandardCharsets.US_ASCII))+"\"}");
+        });
+    }
+    private static void startPlatformFxConnector(Config c)throws Exception{
+        URI own=origin(c.get("connector.origin")),target=origin(c.get("platform.api.origin"));
+        Duration timeout=c.duration("platform.api.timeout.seconds");
+        var http=client(c.tls("platform.api.client"),timeout);
+        String fingerprint=c.get("portal.client.fingerprint");
+        if(!FINGERPRINT.matcher(fingerprint).matches())throw new IllegalArgumentException("invalid portal certificate fingerprint");
+        start(c,"connector.server",x->{
+            requireHost(x,own);
+            if(!fingerprint.equals(peer(x)))throw new Denied(403);
+            if(!"POST".equals(x.getRequestMethod())||!"/platform/fx/request".equals(x.getRequestURI().getRawPath())||
+                x.getRequestURI().getRawQuery()!=null||!"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(404);
+            String[] parts=body(x).split("\\|",2);
+            if(parts.length!=2)throw new Denied(400);
+            String scope=uuid(parts[0]),command=validateFxRequest(parts[1]);
+            String quote=command.split("\\|",-1)[0];
+            var req=HttpRequest.newBuilder(target.resolve("/v1/fx/quotes")).timeout(timeout)
+                .header("Content-Type","text/plain; charset=us-ascii")
+                .POST(HttpRequest.BodyPublishers.ofString(command.replace('|','\n'),StandardCharsets.US_ASCII)).build();
+            var response=ParticipantClient.sendBounded(http,req,timeout);
+            byte[] bytes=response.body();
+            if(response.statusCode()!=202||!response.headers().firstValue("Content-Type").orElse("").startsWith("application/json")||
+                bytes.length==0||bytes.length>262144)throw new Denied(503);
+            json(x,200,"{\"schema\":\"ipn-platform-status-v1\",\"scope\":\""+scope+
+                "\",\"reference\":\""+quote+"\",\"kind\":\"fx\",\"asOf\":\""+Instant.now()+
+                "\",\"outcome\":\"found\",\"bodyBase64\":\""+Base64.getEncoder().encodeToString(bytes)+"\"}");
         });
     }
     private static void startPlatformConnector(Config c)throws Exception{
@@ -396,7 +564,7 @@ public final class PortalService {
             json(x,200,reads.lookup(PlatformPortalReads.Kind.parse(parts[1]),uuid(parts[0]),uuid(parts[2])));
         });
     }
-    private static void startConnector(Config c,boolean reviewOnly,boolean developerOnly)throws Exception{
+    private static void startConnector(Config c,boolean reviewOnly,boolean developerOnly,boolean claimOnly)throws Exception{
         String actor=c.get("participant.id");ParticipantProtocol.validateActor(actor);
         var signing=ResponseSigningBackend.provider(c.get("signer.provider"),c.get("signer.keystore.type"),
             SecretFiles.readChars(c.path("signer.pin.file")),c.get("signer.pq.alias"),c.get("signer.ec.alias"));
@@ -409,6 +577,8 @@ public final class PortalService {
             },key->responseKey(c.path("response.trust.file"),key),c.duration("gateway.timeout.seconds"));
         var reads=PortalReads.forClient(nativeClient,Clock.systemUTC());
         var reviews=reviewOnly?new ReviewSubmission(nativeClient,actor,c.path("review.grants.directory"),c.path("review.journal.directory"),Clock.systemUTC()):null;
+        var claims=claimOnly?new ClaimSubmission((op,id,bytes)->nativeClient.send(nativeClient.prepareClaimSubmission(op,id,bytes)),actor,
+            c.path("claim.grants.directory"),c.path("claim.journal.directory"),Clock.systemUTC()):null;
         URI own=origin(c.get("connector.origin"));
         String portalFingerprint=c.get("portal.client.fingerprint");
         if(!FINGERPRINT.matcher(portalFingerprint).matches())throw new IllegalArgumentException("invalid portal certificate fingerprint");
@@ -418,6 +588,10 @@ public final class PortalService {
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null||
                 !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(400);
             String[] fields=body(x).split("\\|",-1);
+            if(claimOnly){
+                if(!"/action/claim-submit".equals(x.getRequestURI().getRawPath())||fields.length!=5)throw new Denied(400);
+                json(x,200,claims.submit(fields[0],fields[1],fields[2],fields[3],fields[4]));return;
+            }
             if(reviewOnly){
                 if(!"/action/review".equals(x.getRequestURI().getRawPath())||fields.length!=6)throw new Denied(400);
                 json(x,200,reviews.submit(fields[0],fields[1],fields[2],fields[3],fields[4],fields[5]));return;
@@ -485,10 +659,10 @@ public final class PortalService {
         if(incidents)routes.add("\"incidents\":\"/read/incidents\"");
         return routes.toString();
     }
-    private static String platformManifest(Staff a,String environment){
+    private static String platformManifest(Staff a,String environment,boolean fx,boolean payout,boolean batch){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"platform\"],\"endpoints\":{\"platform\":{}},\"actions\":{\"platformStatus\":\"/platform/status\"}}";
+            "\",\"views\":[\"platform\"],\"endpoints\":{\"platform\":{}},\"actions\":"+(batch?"{\"platformBatchSubmit\":\"/platform/batch/submit\"}":payout?"{\"platformPayoutSubmit\":\"/platform/payout/submit\"}":fx?"{\"platformFxRequest\":\"/platform/fx/request\"}":"{\"platformStatus\":\"/platform/status\"}")+"}";
     }
     private static String developerManifest(Staff a,String environment,boolean certification){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
@@ -527,15 +701,17 @@ public final class PortalService {
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
             "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":"+routes+"},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+"}";
     }
-    private static String manifest(Staff a,String environment,boolean reviewEnabled){
-        var endpoints=new StringJoiner(",","{","}");var inquiries=new StringJoiner(",","{","}");
+    private static String manifest(Staff a,String environment,boolean reviewEnabled,boolean claimEnabled){
+        var endpoints=new StringJoiner(",","{","}");var inquiries=new StringJoiner(",","{","}");var actions=new StringJoiner(",","{","}");
+        if(reviewEnabled&&a.sections.contains("review.submit"))actions.add("\"review\":\"/action/review\"");
+        if(claimEnabled&&a.sections.contains("claim.submit"))actions.add("\"claimSubmit\":\"/action/claim-submit\"");
         for(String section:a.sections){
             if(READS.containsKey(section))endpoints.add("\""+section+"\":\"/read/"+section+"\"");
             if(section.startsWith("inquiry.")){String kind=section.substring(8);inquiries.add("\""+kind+"\":\"/inquiry/"+kind+"\"");}
         }
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"participant\"],\"endpoints\":{\"participant\":"+endpoints+"},\"inquiries\":"+inquiries+(reviewEnabled&&a.sections.contains("review.submit")?",\"actions\":{\"review\":\"/action/review\"}":"")+"}";
+            "\",\"views\":[\"participant\"],\"endpoints\":{\"participant\":"+endpoints+"},\"inquiries\":"+inquiries+(actions.length()>2?",\"actions\":"+actions:"")+"}";
     }
     private static String safeLabel(String s){
         if(!s.matches("[A-Za-z0-9 ._-]{1,80}"))throw new IllegalArgumentException("invalid environment label");return s;
@@ -616,9 +792,9 @@ public final class PortalService {
                 if(iterations<MIN_KDF||iterations>2_000_000||salt.length<16||salt.length>64||hash.length!=32)
                     throw new IllegalArgumentException("invalid password verifier");
                 Set<String> permissions=Set.of(f[4].split(","));
-                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!"oversight.statistics".equals(p)&&!registrarPermission(p)&&!"developer.integration".equals(p)&&!"platform.monitor".equals(p)&&!OPERATOR.containsKey(p)&&
+                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!"claim.submit".equals(p)&&!"oversight.statistics".equals(p)&&!registrarPermission(p)&&!"developer.integration".equals(p)&&!"platform.monitor".equals(p)&&!"platform.fx.request".equals(p)&&!"platform.payout.submit".equals(p)&&!"platform.batch.submit".equals(p)&&!OPERATOR.containsKey(p)&&
                     !(p.startsWith("inquiry.")&&INQUIRIES.containsKey(p.substring(8)))))throw new IllegalArgumentException("unknown staff permission");
-                if(permissions.contains("platform.monitor")&&permissions.size()!=1)throw new IllegalArgumentException("exclusive platform monitoring role required");
+                if((permissions.contains("platform.monitor")||permissions.contains("platform.fx.request")||permissions.contains("platform.payout.submit")||permissions.contains("platform.batch.submit"))&&permissions.size()!=1)throw new IllegalArgumentException("exclusive platform monitoring role required");
                 if(permissions.contains("developer.integration")&&permissions.size()!=1)throw new IllegalArgumentException("exclusive developer role required");
                 if(permissions.contains("oversight.statistics")&&permissions.size()!=1)throw new IllegalArgumentException("exclusive oversight account required");
                 if(permissions.stream().anyMatch(PortalService::registrarPermission)&&permissions.size()!=1)

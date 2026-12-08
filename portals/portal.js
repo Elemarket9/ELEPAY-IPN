@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus,fxRequest,parseFxRequestReceipt,PAYOUT_PURPOSES,payoutInstruction,parsePayoutReceipt,batchInstruction,parseBatchSubmitReceipt,MAX_BATCH_ITEMS ,claimSubmissionCommand,parseClaimSubmissionReceipt} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,9 +12,9 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
+ const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit","platform-batch-submit","claim-submit"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
  if(session)headers["X-IPN-Portal-Scope"]=session.identity.scope;
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit","platform-batch-submit","claim-submit"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -28,6 +28,10 @@ function buildPanel(key){
  head.append(el("h2",spec.title),stamp);p.append(head,body);
  const state={p,body,stamp,busy:false,history:[]};panels.set(key,state);$("content").append(p);return state;
 }
+function populateAuthorizedField(input,id){
+ if(!input||input.disabled)return false;
+ input.value=id;input.dispatchEvent(new Event("input"));input.focus();input.scrollIntoView({block:"center"});return true;
+}
 function openDetail(key,item,data,trigger){
  closeDetail();
  const dialog=el("dialog",undefined,"record-detail");detail=dialog;
@@ -40,8 +44,31 @@ function openDetail(key,item,data,trigger){
   const lookup=el("button","Check settlement evidence","secondary");
   lookup.addEventListener("click",()=>{
    const input=$("inquiry-finality");if(!input)return;
-   closeDetail();input.value=id;input.dispatchEvent(new Event("input"));input.focus();input.scrollIntoView({block:"center"});
+   closeDetail();populateAuthorizedField(input,id);
   });dialog.append(lookup,el("p","Checking evidence is a separate read-only inquiry. A record or its status is not independent proof of settlement.","muted"));
+ }
+ if(id&&key==="risk"&&view==="participant"&&session.actions.review){
+  const transfer=$("review-transfer");
+  if(transfer&&!transfer.disabled){
+   const review=el("button","Prepare sending-bank review","secondary");
+   review.addEventListener("click",()=>{
+    closeDetail();populateAuthorizedField(transfer,id);
+   });
+   dialog.append(review,el("p","Only the transfer reference is copied. An independently issued grant and explicit decision remain required.","muted"));
+  }
+ }
+ if(view==="operator"&&session.actions.governance&&session.governanceOperations.includes("pause")&&["incidents","participants"].includes(key)){
+  const participant=key==="incidents"?item.participant:item.id;
+  const operation=$("gov-operation");
+  if(typeof participant==="string"&&/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(participant)&&operation&&!operation.disabled){
+   const prepare=el("button","Prepare participant pause","secondary");
+   prepare.addEventListener("click",()=>{
+    if(operation.disabled)return;
+    closeDetail();operation.value="pause";operation.dispatchEvent(new Event("change"));
+    populateAuthorizedField($("gov-field-1"),participant);
+   });
+   dialog.append(prepare,el("p","This only prepares the selected participant. An incident ticket and explicit confirmation are required.","muted"));
+  }
  }
  function dismiss(){if(detail!==dialog)return;closeDetail();if(trigger.isConnected)trigger.focus();}
  close.addEventListener("click",dismiss);dialog.addEventListener("cancel",event=>{event.preventDefault();dismiss();});
@@ -97,6 +124,38 @@ async function loadSection(key,state,cursor,token,signal){
  const retry=el("button","Retry","secondary");retry.addEventListener("click",()=>loadSection(key,state,cursor,epoch,aborter.signal));state.body.append(retry);
  }finally{state.busy=false;}
 }
+function buildClaimSubmission(token,signal){
+ if(!session.actions.claimSubmit)return;
+ const p=el("article",undefined,"panel");p.append(el("h2","Submit independently verified claim evidence"),el("p","Use only a request prepared and authorized by your institution's approved identity, ownership or customer-credit system. This screen accepts no Ghana Card, account number or proof material.","muted"));
+ const action=el("select"),id=el("input"),confirm=el("input"),submit=el("button","Submit authorized claim request","secondary"),result=el("div");
+ action.id="claim-action";id.id="claim-request";id.maxLength=36;id.autocomplete="off";id.spellcheck=false;
+ for(const [value,label] of [["","Select operation"],["lookup","Discover available claims"],["redeem","Authorize redemption"],["credit","Submit committed customer credit"]]){const option=el("option",label);option.value=value;action.append(option);}
+ for(const [input,title] of [[action,"Claim operation"],[id,"Original authorized request UUID"]]){const label=el("label",title);label.htmlFor=input.id;p.append(label,input);}
+ confirm.type="checkbox";confirm.id="claim-submit-confirm";
+ const label=el("label","I confirm that the independent institution evidence request is authorized for this operation.");label.htmlFor=confirm.id;
+ const row=el("div",undefined,"table-tools");row.append(confirm,label,submit);p.append(row,result);result.setAttribute("role","status");
+ for(const input of [action,id]){const clear=()=>{confirm.checked=false;result.replaceChildren();};input.addEventListener("input",clear);input.addEventListener("change",clear);}
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  const kind=action.value,request=id.value.trim();let command;
+  try{command=claimSubmissionCommand(kind,request);}catch{result.textContent="Select an operation and enter the original canonical request UUID.";return;}
+  if(!confirm.checked){result.textContent="Confirm independent institution authorization before submitting.";return;}
+  submit.disabled=true;action.disabled=true;id.disabled=true;confirm.disabled=true;
+  result.textContent="Submitting original request "+request+" — awaiting authenticated receipt.";
+  function offerInquiry(){if(!session.inquiries.claimResult)return;const jump=el("button","Check original claim request result","secondary");jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimResult"),request));result.append(jump);}
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.claimSubmit,location.href),signal,command,"claim-submit");
+   if(token!==epoch)return;
+   const state=parseClaimSubmissionReceipt(raw,session.identity.scope,kind,request);
+   result.textContent=(state==="QUEUED"?"Request queued for independent verification; not paid.":"Outcome unknown; do not resubmit.")+" Original request: "+request;offerInquiry();
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Claim submission access denied or scope mismatch. Reconcile the original request.");return;}
+   result.textContent="Outcome unknown. Check the original request "+request+" before taking another action.";offerInquiry();
+  }
+ });
+ $("content").append(p);
+}
 function buildReview(token,signal){
  if(!session.actions.review)return;
  const panel=el("article",undefined,"panel");panel.append(el("h2","Sending-bank fraud decision"),el("p","Use only an independently authorized bank review grant. Approval requires actual customer confirmation and the original payment digest. A queued review is not settlement.","muted"));
@@ -107,6 +166,11 @@ function buildReview(token,signal){
  }
  for(const [value,label] of [["","Select decision"],["APPROVE","Approve"],["DENY","Deny"]]){const o=el("option",label);o.value=value;decision.append(o);}
  decision.setAttribute("aria-label","Bank review decision");confirm.type="checkbox";confirm.id="review-confirm";
+ transfer.addEventListener("input",()=>{
+  grant.value="";decision.value="";confirm.checked=false;result.textContent="";
+ });
+ grant.addEventListener("input",()=>{confirm.checked=false;result.textContent="";});
+ decision.addEventListener("change",()=>{confirm.checked=false;result.textContent="";});
  const label=el("label","I have checked this transfer and its independently issued review grant.");label.htmlFor=confirm.id;
  const row=el("div",undefined,"table-tools");row.append(decision,confirm,label,submit);panel.append(row,result);result.setAttribute("role","status");
  submit.addEventListener("click",async()=>{
@@ -120,13 +184,18 @@ function buildReview(token,signal){
    const raw=await readJson(sameOriginPath(session.actions.review,location.href),signal,{transferId,decision:choice,grantId},"bank-review");
    if(token!==epoch)return;
    const state=parseReviewResult(raw,session.identity.scope,transferId,grantId);
-   result.textContent=(state==="QUEUED"?"Review queued; not settlement.":"Outcome unknown; do not resubmit.")+" Original request reference: "+grantId+". Check fraud review receipt.";
+   result.textContent=(state==="QUEUED"?"Review queued; not settlement.":"Outcome unknown; do not resubmit.")+" Original request reference: "+grantId+". Check fraud review receipt.";offerReceipt(grantId);
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Review access denied or scope mismatch. Use the original grant reference to reconcile.");return;}
-   result.textContent="No verified outcome. Do not resubmit. Check fraud review receipt with original request reference: "+grantId;
+   result.textContent="No verified outcome. Do not resubmit. Check fraud review receipt with original request reference: "+grantId;offerReceipt(grantId);
   }
  });
+ function offerReceipt(grantId){
+  if(!session.inquiries.review)return;
+  const jump=el("button","Open original review receipt inquiry","secondary");
+  jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-review"),grantId));result.append(document.createTextNode(" "),jump);
+ }
  panel.append(el("p","A review grant is single-use. Never issue another grant to resolve an ambiguous request.","muted"));$("content").append(panel);
 }
 function buildGovernance(token,signal){
@@ -136,7 +205,7 @@ function buildGovernance(token,signal){
   input.id="gov-field-"+i;input.maxLength=128;input.autocomplete="off";input.spellcheck=false;labels[i].htmlFor=input.id;
   const row=el("div",undefined,"table-tools");row.append(labels[i],input);return row;
  });
- select.setAttribute("aria-label","Governance operation");
+ select.id="gov-operation";select.setAttribute("aria-label","Governance operation");
  for(const op of session.governanceOperations){const o=el("option",GOVERNANCE[op][0]);o.value=op;select.append(o);}
  const confirmation=el("input");confirmation.id="gov-confirm";confirmation.maxLength=160;confirmation.autocomplete="off";
  const confirmLabel=el("label");confirmLabel.htmlFor=confirmation.id;
@@ -145,15 +214,21 @@ function buildGovernance(token,signal){
  const toolbar=el("div",undefined,"table-tools");toolbar.append(select);panel.append(toolbar,...rows,confirmRow,button,result);
  function update(){
   const spec=GOVERNANCE[select.value];inputs.forEach((input,i)=>{input.value="";rows[i].hidden=!spec[i+1];labels[i].textContent=spec[i+1]||"";});
-  confirmation.value="";confirmRow.hidden=!spec[4];confirmLabel.textContent="Type "+select.value+" to confirm";
+  confirmation.value="";confirmRow.hidden=!spec[4];updateConfirmationLabel();
   button.disabled=false;result.textContent="";
  }
+ function confirmationPhrase(){
+  return select.value==="pause"?(inputs[1].value.trim()==="*"?"pause ALL PARTICIPANTS":"pause "+inputs[1].value.trim()):select.value;
+ }
+ function updateConfirmationLabel(){confirmLabel.textContent="Type "+confirmationPhrase()+" to confirm";}
+ inputs.forEach(input=>input.addEventListener("input",()=>{confirmation.value="";updateConfirmationLabel();}));
  select.addEventListener("change",update);update();
  button.addEventListener("click",async()=>{
   if(token!==epoch||button.disabled)return;
   const op=select.value,spec=GOVERNANCE[op],values=inputs.map((input,i)=>spec[i+1]?input.value.trim():"");
   if(values.some((value,i)=>spec[i+1]&&!value)||values.some(value=>!/^[A-Za-z0-9.*_:@-]{0,128}$/.test(value))){result.textContent="Complete the required fields with valid identifiers.";return;}
-  if(spec[4]&&confirmation.value!==op){result.textContent="Type the exact operation to confirm.";return;}
+  if(op==="pause"&&values[1]!=="*"&&!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(values[1])){result.textContent="Enter a valid participant ID or explicit global scope (*).";return;}
+  if(spec[4]&&confirmation.value!==confirmationPhrase()){result.textContent="Type the exact confirmation phrase.";return;}
   const id=crypto.randomUUID();
   button.disabled=true;select.disabled=true;inputs.forEach(i=>i.disabled=true);confirmation.disabled=true;
   result.textContent="Request "+id+" — waiting for verified result.";
@@ -203,6 +278,28 @@ function buildInquiries(token,signal){
     result.replaceChildren(el("p","Source timestamp: "+data.asOf,"muted"));
     if(data.outcome==="absent")result.append(el("p","No matching evidence returned. The financial outcome is not established."));
     else{const list=el("dl",undefined,"evidence");for(const [name,value] of data.fields)list.append(el("dt",name),el("dd",value));result.append(list);}
+    if(kind==="claimResult"&&Array.isArray(data.claims)){
+     if(!data.claims.length)result.append(el("p","No claims were returned by this verified discovery request."));
+     else{
+      const table=el("table"),head=el("thead"),header=el("tr"),body=el("tbody"),wrap=el("div",undefined,"table-wrap");
+      for(const label of ["Claim reference","Platform","Amount","Purpose","Expiry"]){const th=el("th",label);th.scope="col";header.append(th);}
+      head.append(header);
+      for(const fields of data.claims){const row=el("tr");for(const value of fields)row.append(el("td",value));body.append(row);}
+      table.append(head,body);wrap.append(table);result.append(wrap);
+     }
+    }
+    if(kind==="claimResult"&&data.attempt&&session.inquiries.claimStatus){
+     const jump=el("button","Check redemption attempt status","secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));result.append(jump);
+    }
+    if(kind==="claimStatus"&&data.outcome==="found"&&session.inquiries.claimLocalDispatch&&data.fields.some(([l,v])=>l==="Route"&&v==="LOCAL")){
+     const jump=el("button","Inspect local dispatch evidence","secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimLocalDispatch"),id));result.append(jump);
+    }
+    if(kind==="claimLocalDispatch"&&data.attempt&&session.inquiries.claimStatus){
+     const jump=el("button","Check current redemption status","secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));result.append(jump);
+    }
     result.append(el("p","This view does not independently verify settlement or authorize a payment.","muted"));
    }catch(e){
     if(token!==epoch||signal.aborted)return;
@@ -245,6 +342,12 @@ function buildCases(token,signal){
    const fields=parseCaseResult(raw,session.identity.scope,id,create?command:null);
    const list=el("dl",undefined,"evidence");for(const [name,value] of fields)list.append(el("dt",name),el("dd",value));
    result.replaceChildren(list,el("p","Independent compliance review must take place in the authorized case system. This record cannot activate a participant.","muted"));
+   for(const [action,field,title] of [["onboardingCompliance","compliance-case","Open case compliance review"],["onboardingTracking","tracking-case","Open provisioning tracking"]]){
+    if(session.actions[action]){
+     const jump=el("button",title,"secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($(field),id));result.append(jump);
+    }
+   }
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Registrar access denied or scope mismatch. Reconcile case "+id+" independently.");return;}
@@ -349,14 +452,15 @@ function buildTracking(token,signal){
     const section=el("section",undefined,"inquiry"),result=el("div","Retrieving evidence…");section.append(el("h3",title),result);output.append(section);
     try{
      const raw=await readJson(sameOriginPath(session.actions.onboardingTracking,location.href),signal,kind+"|"+ref,"onboarding-tracking");
-     if(token!==epoch||run!==generation)return;
-     const fields=parseTracking(raw,session.identity.scope,ref,kind),dl=el("dl",undefined,"evidence");
+     if(token!==epoch)return;
+     const fields=parseTracking(raw,session.identity.scope,ref,kind);if(run!==generation)return;
+     const dl=el("dl",undefined,"evidence");
      for(const [l,v] of fields)dl.append(el("dt",l),el("dd",v));
      result.replaceChildren(dl);
     }catch(e){
-     if(token!==epoch||run!==generation)return;
+     if(token!==epoch||signal.aborted)return;
      if(e instanceof AccessError||e instanceof ScopeError){invalidate("Tracking access denied or scope mismatch.");return;}
-     result.textContent="Evidence missing, invalid or stale. Status not established.";
+     if(run===generation)result.textContent="Evidence missing, invalid or stale. Status not established.";
     }
    }
   }finally{if(token===epoch&&run===generation)button.disabled=false;}
@@ -509,6 +613,120 @@ async function buildDurableTelemetry(token,signal){
   body.textContent="Verified durable financial observations unavailable.";
  }
 }
+function buildBatchSubmit(token,signal){
+ if(!session.actions.platformBatchSubmit)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Create a claimable payout batch"),el("p","Submit up to "+MAX_BATCH_ITEMS+" payouts atomically using your original recorded references. A batch receipt confirms intake, not settlement or recipient credit.","muted"));
+ const batch=el("input"),batchLabel=el("label","Original batch UUID");batch.id="batch-intake-id";batch.maxLength=36;batch.autocomplete="off";batch.spellcheck=false;batchLabel.htmlFor=batch.id;
+ const rows=el("textarea"),rowsLabel=el("label","Payout instructions");rows.id="batch-intake-rows";rows.maxLength=65536;rows.rows=6;rows.autocomplete="off";rows.spellcheck=false;rowsLabel.htmlFor=rows.id;
+ p.append(batchLabel,batch,rowsLabel,el("p","One row per payout: claim UUID | business UUID | Ghana Card | net GHS amount | purpose | UTC expiry | FX quote UUID (or -). Use the existing approved purpose codes.","muted"),rows);
+ const confirmed=el("input");confirmed.type="checkbox";confirmed.id="batch-intake-confirm";
+ const label=el("label","I have recorded the original batch and payout references and am authorized to submit all these instructions.");label.htmlFor=confirmed.id;
+ const submit=el("button","Submit authorized batch","secondary"),result=el("div");result.setAttribute("role","status");
+ const row=el("div",undefined,"table-tools");row.append(confirmed,label,submit);p.append(row,result);
+ for(const input of [batch,rows])input.addEventListener("input",()=>{confirmed.checked=false;result.replaceChildren();});
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  let parsed;try{parsed=batchInstruction(batch.value.trim(),rows.value);}catch{result.textContent="Check the batch UUID, row format, exact amounts and unique claim, business and FX quote references.";return;}
+  if(!confirmed.checked){parsed=null;result.textContent="Confirm authorization and record the original references before submission.";return;}
+  const id=batch.value.trim(),expected=parsed.expected;
+  rows.value="";batch.disabled=true;rows.disabled=true;confirmed.disabled=true;submit.disabled=true;
+  result.textContent="Submitting "+expected.length+" payout instructions under batch "+id+" — awaiting authenticated receipt.";
+  try{
+   const pending=readJson(sameOriginPath(session.actions.platformBatchSubmit,location.href),signal,parsed.command,"platform-batch-submit");parsed=null;
+   const raw=await pending;if(token!==epoch)return;
+   const data=parseBatchSubmitReceipt(raw,session.identity.scope,id,expected);
+   const table=el("table"),thead=el("thead"),tr=el("tr");
+   for(const l of ["Item","Business reference","Claim","Amount","State","Meaning","Expiry"]){const th=el("th",l);th.scope="col";tr.append(th);}
+   thead.append(tr);table.append(thead);const tbody=el("tbody");
+   for(const fields of data.rows){const row=el("tr");for(const v of fields)row.append(el("td",v));tbody.append(row);}
+   table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);
+   result.replaceChildren(el("p","Batch intake receipt · "+data.asOf),el("p","Original batch: "+id+" · "+data.rows.length+" correlated items"),wrap,el("p","Check the original batch in the separate monitoring workspace. Intake is not settlement.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Batch access denied or scope mismatch. Reconcile the original batch reference.");return;}
+   result.textContent="Batch "+id+" — outcome unknown. Reconcile the original batch reference before taking another action.";
+  }finally{parsed=null;rows.value="";}
+ });
+ $("content").append(p);
+}
+function buildPayoutSubmit(token,signal){
+ if(!session.actions.platformPayoutSubmit)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Create a claimable payout"),el("p","Use the original references from your platform. Identity-based delivery requires recipient verification and funding authorization through the existing network. Intake is not settlement.","muted"));
+ const inputs=[];
+ for(const [id,title,max] of [["payout-claim-id","Claim UUID",36],["payout-business-id","Platform business reference UUID",36],["payout-card","Recipient Ghana Card number",15],["payout-amount","Net amount (GHS)",21],["payout-purpose","Payment purpose",0],["payout-expiry","Claim expiry (UTC, e.g. YYYY-MM-DDTHH:MM:SSZ)",27],["payout-quote-id","Original FX quote UUID (foreign payouts only)",36]]){
+  const input=el(id==="payout-purpose"?"select":"input"),label=el("label",title);
+  input.id=id;label.htmlFor=id;
+  if(id==="payout-purpose"){input.append(el("option","Select purpose"));input.firstChild.value="";for(const purpose of PAYOUT_PURPOSES){const option=el("option",purpose.replaceAll("_"," "));option.value=purpose;input.append(option);}}
+  else{input.maxLength=max;input.autocomplete="off";input.spellcheck=false;if(id==="payout-card"){input.type="password";input.autocomplete="new-password";}if(id==="payout-amount")input.inputMode="decimal";}
+  inputs.push(input);p.append(label,input);
+ }
+ const confirmed=el("input");confirmed.type="checkbox";confirmed.id="payout-retained";
+ const label=el("label","I have recorded the original non-identity references and terms, and am authorized to initiate this payout.");label.htmlFor=confirmed.id;
+ const submit=el("button","Submit authorized payout","secondary"),result=el("div");result.setAttribute("role","status");
+ const row=el("div",undefined,"table-tools");row.append(confirmed,label,submit);p.append(row,result);
+ for(const input of inputs){const clear=()=>{confirmed.checked=false;result.replaceChildren();};input.addEventListener("input",clear);input.addEventListener("change",clear);}
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  let command;
+  try{command=payoutInstruction(...inputs.map(i=>i.value.trim()));}catch{result.textContent="Check the original UUIDs, Ghana Card format, positive amount, purpose and canonical UTC expiry.";return;}
+  if(!confirmed.checked){command=null;result.textContent="Confirm authorization and record the original references before submission.";return;}
+  const [claim,ref,,amount,,expiry]=inputs.map(i=>i.value.trim());
+  inputs[2].value="";submit.disabled=true;confirmed.disabled=true;inputs.forEach(i=>i.disabled=true);
+  result.textContent="Submitting original payout reference "+ref+" — awaiting authenticated intake receipt.";
+  try{
+   const pending=readJson(sameOriginPath(session.actions.platformPayoutSubmit,location.href),signal,command,"platform-payout-submit");
+   command=null;
+   const raw=await pending;if(token!==epoch)return;
+   const data=parsePayoutReceipt(raw,session.identity.scope,claim,ref,amount,expiry),dl=el("dl",undefined,"evidence");
+   for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));
+   result.replaceChildren(el("p","Payout intake receipt · "+data.asOf),dl,el("p","Check the original reference in the separate monitoring workspace. Intake acknowledgement is not beneficiary credit.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Payout access denied or scope mismatch. Reconcile the original reference in the monitoring workspace.");return;}
+   result.textContent="Payout "+ref+" — outcome unknown. Check the original reference before taking another action.";
+  }finally{command=null;inputs[2].value="";}
+ });
+ $("content").append(p);
+}
+function buildFxRequest(token,signal){
+ if(!session.actions.platformFxRequest)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Request an FX quote"),el("p","Use the references already recorded by your platform. The licensed FX partner supplies the rate and the network determines applicable terms. This request does not initiate a payout.","muted"));
+ const inputs=[];
+ for(const [id,title,max] of [["fx-quote-id","Original quote UUID",36],["fx-claim-id","Claim UUID",36],["fx-business-id","Platform business reference UUID",36],["fx-currency","Source currency (ISO code)",3],["fx-amount","Source amount",21]]){
+  const input=el("input"),label=el("label",title);
+  input.id=id;input.maxLength=max;input.autocomplete="off";input.spellcheck=false;label.htmlFor=id;
+  if(id==="fx-amount")input.inputMode="decimal";
+  inputs.push(input);p.append(label,input);
+ }
+ const confirmed=el("input");confirmed.type="checkbox";confirmed.id="fx-retained";
+ const label=el("label","These references and terms have been recorded in our platform's durable records.");label.htmlFor=confirmed.id;
+ const submit=el("button","Request authorized quote","secondary"),result=el("div");result.setAttribute("role","status");
+ const row=el("div",undefined,"table-tools");row.append(confirmed,label,submit);p.append(row,result);
+ for(const input of inputs)input.addEventListener("input",()=>{confirmed.checked=false;result.replaceChildren();});
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  let command;try{command=fxRequest(...inputs.map(i=>i.value.trim()));}catch{result.textContent="Enter canonical UUIDs, a non-GHS currency code and a positive decimal amount.";return;}
+  if(!confirmed.checked){result.textContent="Record the original references and terms before submitting.";return;}
+  const quote=inputs[0].value.trim();
+  submit.disabled=true;confirmed.disabled=true;inputs.forEach(i=>i.disabled=true);
+  result.textContent="Requesting quote "+quote+" — awaiting authenticated intake receipt.";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.platformFxRequest,location.href),signal,command,"platform-fx-request");
+   if(token!==epoch)return;
+   const data=parseFxRequestReceipt(raw,session.identity.scope,command),dl=el("dl",undefined,"evidence");
+   for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));
+   result.replaceChildren(el("p","FX request receipt · "+data.asOf),dl,el("p","Use the separate monitoring workspace to check the original quote. A quote is not conversion, funding or settlement.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("FX request access denied or scope mismatch. Reconcile the original quote in the monitoring workspace.");return;}
+   result.textContent="Quote "+quote+" — outcome unknown. Check the original reference in the separate monitoring workspace before taking another action.";
+  }
+ });
+ $("content").append(p);
+}
 function buildPlatform(token,signal){
  if(!session.actions.platformStatus)return;
  const p=el("article",undefined,"panel");
@@ -525,26 +743,39 @@ function buildPlatform(token,signal){
    const run=++generation;button.disabled=true;result.textContent="Retrieving status…";
    try{
     const raw=await readJson(sameOriginPath(session.actions.platformStatus,location.href),signal,kind+"|"+id,"platform-status");
-    if(token!==epoch||run!==generation)return;
-    const data=parsePlatformStatus(raw,session.identity.scope,id,kind);
+    if(token!==epoch)return;
+    const data=parsePlatformStatus(raw,session.identity.scope,id,kind);if(run!==generation)return;
     result.replaceChildren(el("p","Observed at "+data.asOf,"muted"));
     if(data.absent)result.append(el("p","No matching record. Outcome not established."));
     else{
      const dl=el("dl",undefined,"evidence");for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));result.append(dl);
      if(data.rows.length){
       const table=el("table"),thead=el("thead"),tr=el("tr");
-      for(const l of ["Item","Reference","Claim","Amount","State","Meaning","Expiry"]){const th=el("th",l);th.scope="col";tr.append(th);}
+      for(const l of ["Item","Reference","Claim","Amount","State","Meaning","Expiry","Details"]){const th=el("th",l);th.scope="col";tr.append(th);}
       thead.append(tr);table.append(thead);const tbody=el("tbody");
-      for(const fields of data.rows){const row=el("tr");for(const v of fields)row.append(el("td",v));tbody.append(row);}
+      for(const fields of data.rows){
+       const row=el("tr");for(const v of fields)row.append(el("td",v));
+       const cell=el("td"),open=el("button","Inspect payout","secondary");
+       open.addEventListener("click",()=>populateAuthorizedField($("platform-payout"),reference(fields[1])));
+       cell.append(open);row.append(cell);tbody.append(row);
+      }
       table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);result.append(wrap);
+     }
+     if(kind==="fx"||kind==="webhook"){
+      const correlated=data.fields.find(([label])=>label==="Platform reference")?.[1];
+      if(correlated){
+       const open=el("button","Inspect related payout","secondary");
+       open.addEventListener("click",()=>populateAuthorizedField($("platform-payout"),reference(correlated)));
+       result.append(open);
+      }
      }
      if(kind==="fx")result.append(el("p","Quote or binding is not proof of conversion or allocation.","muted"));
      if(kind==="webhook")result.append(el("p","Acknowledgement is callback transport evidence only, not beneficiary credit.","muted"));
     }
    }catch(e){
-    if(token!==epoch||run!==generation)return;
+    if(token!==epoch||signal.aborted)return;
     if(e instanceof AccessError||e instanceof ScopeError){invalidate("Platform access denied or scope mismatch.");return;}
-    result.textContent="Status unavailable. No financial outcome established.";
+    if(run===generation)result.textContent="Status unavailable. No financial outcome established.";
    }finally{if(token===epoch&&run===generation)button.disabled=false;}
   }
   button.addEventListener("click",check);input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();check();}});
@@ -564,10 +795,10 @@ async function openView(key){
   for(const [id,path] of Object.entries(links)){const a=el("a",WORKFLOWS[key][id],"secondary workflow");a.href=sameOriginPath(path,location.href).href;group.append(a);}
   p.append(group);$("content").append(p);
  }
- if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
+ if(key==="participant"){buildClaimSubmission(token,signal);buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
  if(key==="developer")buildDeveloper(token,signal);
- if(key==="platform")buildPlatform(token,signal);
+ if(key==="platform"){buildBatchSubmit(token,signal);buildPayoutSubmit(token,signal);buildFxRequest(token,signal);buildPlatform(token,signal);}
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
  if(token!==epoch)return;
@@ -579,7 +810,7 @@ async function openView(key){
  const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||!signedNetwork)&&section!=="durableTelemetry").map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
- if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
+ if(token===epoch)notice((session.actions.claimSubmit&&key==="participant"?"Authorized claim submission workspace":session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":key==="registrar"&&Object.keys(session.actions).length?"Authorized onboarding workspace":key==="platform"&&session.actions.platformFxRequest?"Authorized FX intake workspace":key==="platform"&&session.actions.platformPayoutSubmit?"Authorized payout intake workspace":key==="platform"&&session.actions.platformBatchSubmit?"Authorized batch intake workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
 }
 async function connect(preferred=null){
  invalidate("Connecting to your institutional session…");const token=epoch;aborter=new AbortController();

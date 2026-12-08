@@ -17,16 +17,41 @@ import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 
 /**
- * Verifies that authority queue claims are exclusive across authority processes.
+ * V063: the authority reads only its backlog, and several authority processes never take the same message.
+ * Before V063 authority_pending() walked every request a bank had ever sent (14-17 s per call over 2 million).
  */
-@DisplayName("authority queue: exclusive claims")
+@DisplayName("authority queue: backlog-only reads and exclusive claims")
 class AuthorityQueueAdversarialTest extends AdversarialFixture {
+    private static final int HISTORY = 100_000;
     private PGSimpleDataSource authority;
 
     @BeforeEach void setUp() throws Exception {
         participant("ADV-AQ1", "500"); participant("ADV-AQ2", "500");
         authority = new PGSimpleDataSource(); authority.setURL(owner.getURL());
         authority.setUser("test_independent_authority"); authority.setPassword("disposable-authority-password");
+    }
+
+    @Test @DisplayName("a large verified history does not slow the authority's work query")
+    void historyDoesNotMatter() throws Exception {
+        UUID seed = admit("ADV-AQ1");
+        mandates.verify("ADV-AQ1", seed);                         // one real, verified request to copy
+        copyVerifiedHistory("ADV-AQ1", seed, HISTORY);
+        var waiting = new ArrayList<UUID>();
+        for (int i = 0; i < 3; i++) waiting.add(admit("ADV-AQ2"));
+        try {
+            claim(authority);                                     // warm the plan
+            release(waiting);
+            long started = System.nanoTime();
+            var got = claim(authority);
+            long ms = (System.nanoTime() - started) / 1_000_000;
+            assertTrue(got.containsAll(waiting), "the new messages are found");
+            assertTrue(ms < 250, "work query took " + ms + " ms with " + HISTORY + " verified requests behind it");
+            assertEquals(0L, scalar(owner, "SELECT count(*) FROM authority_queue q JOIN financial_authorizations f USING(participant,request_id)").longValue(),
+                "verified requests never stay queued");
+        } finally {
+            for (UUID id : waiting) mandates.verify("ADV-AQ2", id);
+            removeHistory();
+        }
     }
 
     @Test @DisplayName("two authority processes never claim the same message; release and lease expiry hand it back")
@@ -90,5 +115,47 @@ class AuthorityQueueAdversarialTest extends AdversarialFixture {
         var signed = TestMandates.sign(key, "pacs.002", id, Instant.now(), ("queue-" + id).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         assertTrue(mandates.gateway(actor, DebitMandates.none()).authenticateTrustedFingerprint(actor, key.cert(), signed.message(), signed.pq(), signed.ec()));
         return id;
+    }
+
+    /** Removes the copied history so later suites (backup checkpoint, witness) see the usual database size. */
+    private void removeHistory() throws SQLException {
+        try (var c = owner.getConnection(); var s = c.createStatement()) {
+            c.setAutoCommit(false);
+            s.execute("SET LOCAL session_replication_role=replica");     // append-only triggers bypassed for the fixture only
+            for (String table : new String[]{"financial_authorizations", "ingress_inbox", "authenticated_requests"})
+                s.execute("DELETE FROM " + table + " WHERE request_id IN (SELECT id FROM adv_history)");
+            s.execute("DROP TABLE adv_history");
+            c.commit();
+        }
+    }
+
+    /**
+     * Copies one verified request {@code n} times as history (owner fixture; triggers and keys bypassed). The copy
+     * runs as one fixed PL/pgSQL block that quotes every identifier; values arrive through a bound statement.
+     */
+    private void copyVerifiedHistory(String participant, UUID seed, int n) throws SQLException {
+        try (var c = owner.getConnection(); var s = c.createStatement()) {
+            c.setAutoCommit(false);
+            s.execute("SET LOCAL session_replication_role=replica");
+            s.execute("DROP TABLE IF EXISTS adv_history");
+            s.execute("CREATE TABLE adv_history(id uuid PRIMARY KEY, participant text NOT NULL, seed uuid NOT NULL)");
+            try (var p = c.prepareStatement("INSERT INTO adv_history SELECT gen_random_uuid(),?,? FROM generate_series(1,?)")) {
+                p.setString(1, participant); p.setObject(2, seed); p.setInt(3, n); p.executeUpdate();
+            }
+            s.execute("""
+                DO $$
+                DECLARE t text; cols text; sel text;
+                BEGIN
+                  FOREACH t IN ARRAY ARRAY['authenticated_requests','ingress_inbox','financial_authorizations'] LOOP
+                    SELECT string_agg(format('%I',column_name),',' ORDER BY ordinal_position),
+                           string_agg(CASE WHEN column_name='request_id' THEN 'h.id' ELSE format('t.%I',column_name) END,',' ORDER BY ordinal_position)
+                      INTO cols,sel FROM information_schema.columns
+                     WHERE table_schema='public' AND table_name=t AND is_generated='NEVER';
+                    EXECUTE format('INSERT INTO %I(%s) SELECT %s FROM %I t JOIN adv_history h ON t.participant=h.participant AND t.request_id=h.seed',t,cols,sel,t);
+                  END LOOP;
+                END $$""");
+            c.commit();
+        }
+        exec(owner, "ANALYZE authenticated_requests"); exec(owner, "ANALYZE authority_queue");
     }
 }

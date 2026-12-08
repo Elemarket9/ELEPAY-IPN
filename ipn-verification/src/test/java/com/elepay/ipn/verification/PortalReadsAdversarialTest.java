@@ -88,4 +88,39 @@ final class PortalReadsAdversarialTest {
         assertThrows(IOException.class,()->reads.section(PortalReads.Read.LIQUIDITY,scope,"0"));
         assertEquals(1,calls.get());
     }
+    @Test void claimResultUsesOriginalScopedRequestAndVerifiedRead()throws Exception{
+        String scope=UUID.randomUUID().toString(),request=UUID.randomUUID().toString();
+        byte[] original=("{\"processing\":\"QUEUED\",\"requestId\":\""+request+"\"}").getBytes(StandardCharsets.US_ASCII);
+        var calls=new AtomicInteger();
+        var reads=new PortalReads((op,body)->{
+            calls.incrementAndGet();assertEquals(ParticipantClient.Operation.CLAIM_RESULT,op);
+            assertEquals("/v1/claims/result",op.path());assertEquals("ipn.claim.result",op.code());
+            assertEquals(request,new String(body,StandardCharsets.US_ASCII));
+            return new ParticipantClient.VerifiedResponse(202,original);
+        },CLOCK);
+        String result=reads.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,request);
+        assertTrue(result.contains("\"nativeStatus\":202"));
+        assertTrue(result.contains(Base64.getEncoder().encodeToString(original)));
+        assertThrows(IllegalArgumentException.class,()->reads.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,"GHA-000000000-0"));
+        assertEquals(1,calls.get());
+        var absent=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(404,"{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8)),CLOCK);
+        assertTrue(absent.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,request).contains("\"outcome\":\"absent\""));
+    }
+    @Test void localDispatchSummaryRedactsProofsAndRequiresOriginalAttempt()throws Exception{
+        String scope=UUID.randomUUID().toString(),attempt=UUID.randomUUID().toString(),claim=UUID.randomUUID().toString(),proof=UUID.randomUUID().toString();
+        String digest="a".repeat(64);
+        String nativeBody="{\"claimId\":\""+claim+"\",\"attemptId\":\""+attempt+"\",\"receiver\":\"BANK-A\",\"amount\":\"100.0000\",\"currency\":\"GHS\",\"intentDigest\":\""+digest+"\",\"accountDigest\":\""+digest+"\",\"identityReference\":\""+proof+"\",\"ownershipReference\":\""+proof+"\",\"dispatchedAt\":\"2026-12-08T10:00:00Z\",\"postUntil\":null,\"action\":\"INQUIRY_ONLY\",\"state\":\"LOCAL_PENDING\"}";
+        var reads=new PortalReads((op,body)->{
+            assertEquals(ParticipantClient.Operation.CLAIM_LOCAL_DISPATCH,op);
+            return new ParticipantClient.VerifiedResponse(200,nativeBody.getBytes(StandardCharsets.US_ASCII));
+        },CLOCK);
+        String result=reads.inquiry(PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH,scope,attempt);
+        assertTrue(result.contains("\"state\":\"LOCAL_PENDING\""));
+        assertTrue(result.contains("\"postUntil\":null"));
+        assertFalse(result.contains(digest));assertFalse(result.contains(proof));
+        assertFalse(result.contains("nativeBodyBase64"));
+        assertThrows(IOException.class,()->reads.inquiry(PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH,scope,claim));
+        var bad=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(200,nativeBody.replace("INQUIRY_ONLY","POST_ONCE_IF_VERIFIED").getBytes(StandardCharsets.US_ASCII)),CLOCK);
+        assertThrows(IOException.class,()->bad.inquiry(PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH,scope,attempt));
+    }
 }
