@@ -437,3 +437,57 @@ export function parseIntegrationEvidence(payload,scope){
  });
  return {participant:payload.participant,testNetwork:payload.testNetwork,build:payload.build,run:payload.run,issuer:payload.issuer,publishedAt:payload.publishedAt,checks};
 }
+
+export function parseNetworkTelemetry(payload,scope){
+ requireScope(payload,scope);
+ if(!object(payload)||payload.schema!=="ipn-portal-observation-v1"||payload.section!=="network-telemetry"||
+    !Number.isFinite(Date.parse(payload.asOf))||typeof payload.dataBase64!=="string"||payload.dataBase64.length>350000)throw new Error("Invalid telemetry envelope");
+ const raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(payload.dataBase64),c=>c.charCodeAt(0))));
+ const timestamp=v=>typeof v==="string"&&Number.isFinite(Date.parse(v));
+ const integer=v=>typeof v==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
+ const bounds=["0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf"];
+ if(!object(raw)||raw.schema!=="ipn-network-telemetry-v1"||!timestamp(raw.startedAt)||Date.parse(raw.startedAt)>Date.parse(payload.asOf)||
+    !Array.isArray(raw.sources)||raw.sources.length<1||raw.sources.length>32)throw new Error("Invalid telemetry payload");
+ const seen=new Set();
+ function percentile(buckets,total,p,scale=1000){
+  if(total===0n)return "Unavailable (no samples)";
+  const rank=(total*BigInt(p)+999n)/1000n;
+  const found=buckets.find(b=>BigInt(b.count)>=rank);
+  return !found||found.le==="+Inf"?"> "+(Number(buckets.at(-2)?.le??10)*scale)+" ms":"≤ "+(Number(found.le)*scale)+" ms";
+ }
+ const sources=raw.sources.map(s=>{
+  if(!object(s)||typeof s.source!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(s.source)||seen.has(s.source)||
+    typeof s.role!=="string"||!/^[a-z][a-z0-9-]{0,31}$/.test(s.role)||!timestamp(s.observedAt)||
+    Date.parse(s.observedAt)<Date.parse(raw.startedAt)||Date.parse(s.observedAt)>Date.parse(payload.asOf)||
+    !["UP","DOWN","UNAVAILABLE"].includes(s.health)||!Array.isArray(s.receipts)||s.receipts.length>4)throw new Error("Invalid source");
+  seen.add(s.source);
+  if(s.pool!==null&&(!object(s.pool)||!["active","idle","pending","capacity"].every(k=>integer(s.pool[k]))||s.pool.capacity==="0"))throw new Error("Invalid pool");
+  if(s.health==="UNAVAILABLE"&&(s.pool!==null||s.processHistogram!==null||s.receipts.length||s.receiptWindowSeconds!==null))throw new Error("Unavailable source with data");
+  const percentiles=[50,95,99,99.9];
+  let process=null;
+  if(s.processHistogram!==null){
+   if(!Array.isArray(s.processHistogram)||s.processHistogram.length!==bounds.length)throw new Error("Invalid histogram");
+   let last=0n;
+   for(const [i,b] of s.processHistogram.entries()){if(!object(b)||b.le!==bounds[i]||!integer(b.count)||BigInt(b.count)<last)throw new Error("Invalid buckets");last=BigInt(b.count);}
+   process={count:String(last),latency:percentiles.map(p=>percentile(s.processHistogram,last,Math.round(p*10)))};
+  }
+  const window=s.receiptWindowSeconds;
+  if(window!==null&&(!integer(window)||Number(window)<10||Number(window)>3600))throw new Error("Invalid receipt window");
+  const ops=new Set();
+  const receipts=s.receipts.map(r=>{
+   if(!object(r)||!["pacs.008","pacs.002","pacs.028","pacs.004"].includes(r.operation)||ops.has(r.operation)||window===null||
+      !["completed","failed","le_10ms","le_100ms","le_1s","le_3s","le_10s"].every(k=>integer(r[k]))||
+      typeof r.latency_seconds_sum!=="string"||!/^[0-9]+(?:\.[0-9]+)?$/.test(r.latency_seconds_sum)||r.latency_seconds_sum.length>64)throw new Error("Invalid receipt metrics");
+   ops.add(r.operation);const total=BigInt(r.completed);let last=0n;
+   if(BigInt(r.failed)>total)throw new Error("Invalid failure count");
+   const buckets=[["0.01","le_10ms"],["0.1","le_100ms"],["1","le_1s"],["3","le_3s"],["10","le_10s"]].map(([le,k])=>{
+    const n=BigInt(r[k]);if(n<last||n>total)throw new Error("Invalid receipt buckets");last=n;return {le,count:r[k]};
+   });buckets.push({le:"+Inf",count:r.completed});
+   const rate=BigInt(r.completed)*100n/BigInt(window);
+   return {operation:r.operation,completed:r.completed,failed:r.failed,rate:String(rate/100n)+"."+String(rate%100n).padStart(2,"0"),
+    latency:percentiles.map(p=>percentile(buckets,total,Math.round(p*10)))};
+  });
+  return {source:s.source,role:s.role,observedAt:s.observedAt,health:s.health,pool:s.pool,process,window,receipts};
+ });
+ return {asOf:payload.asOf,sources};
+}

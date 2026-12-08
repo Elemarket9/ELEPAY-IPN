@@ -248,3 +248,16 @@ test("integration evidence preserves failures and skips without declaring certif
  assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.map(r=>({...r,tests:0}))},"TEST-A"));
  assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.map(r=>({...r,skipped:4}))},"TEST-A"));
 });
+
+test("signed network observation preserves unknowns and computes receipt histogram bounds",async()=>{
+ const {parseNetworkTelemetry}=await import("./portal-model.mjs");
+ const asOf="2026-01-01T00:00:01Z",source={source:"clearing-a",role:"clearing",observedAt:"2026-01-01T00:00:00Z",health:"UP",pool:null,processHistogram:null,receiptWindowSeconds:"10",
+ receipts:[{operation:"pacs.008",completed:"20",failed:"1",le_10ms:"5",le_100ms:"19",le_1s:"20",le_3s:"20",le_10s:"20",latency_seconds_sum:"1.2"}]};
+ const envelope=s=>({schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"network-telemetry",asOf,dataBase64:btoa(JSON.stringify({schema:"ipn-network-telemetry-v1",startedAt:source.observedAt,sources:[s]}))});
+ const result=parseNetworkTelemetry(envelope(source),"TEST-A").sources[0];
+ assert.equal(result.receipts[0].rate,"2.00");assert.deepEqual(result.receipts[0].latency,["≤ 100 ms","≤ 100 ms","≤ 1000 ms","≤ 1000 ms"]);
+ assert.equal(result.pool,null);
+ assert.throws(()=>parseNetworkTelemetry(envelope(source),"OTHER"),ScopeError);
+ assert.throws(()=>parseNetworkTelemetry(envelope({...source,health:"UNAVAILABLE"}),"TEST-A"));
+ assert.throws(()=>parseNetworkTelemetry(envelope({...source,receipts:[{...source.receipts[0],le_10ms:"21"}]}),"TEST-A"));
+});

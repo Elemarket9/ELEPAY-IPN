@@ -108,6 +108,12 @@ public final class PortalService {
         if(cases)OnboardingCases.requireDirectory(c.path("onboarding.cases.directory"));
         if(registrar&&(operator||oversight||c.p.containsKey("connector.origin")||c.p.containsKey("review.connector.origin")))throw new IllegalArgumentException("separate registrar portal required");
         if(registrar&&!Files.isDirectory(c.path("onboarding.challenge.directory"),LinkOption.NOFOLLOW_LINKS))throw new IllegalArgumentException("registrar challenge directory unavailable");
+        boolean telemetry=operator&&c.p.containsKey("network-telemetry.file");
+        if(telemetry){
+            Path file=c.path("network-telemetry.file");
+            if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||!Files.getFileStore(file).isReadOnly())throw new IllegalArgumentException("read-only telemetry publication required");
+            c.path("network-telemetry.trust.file");c.number("network-telemetry.max.age.seconds",1,604800);
+        }
         boolean reconciliation=(operator||oversight)&&c.p.containsKey("reconciliation.file");
         boolean incidents=(operator||oversight)&&c.p.containsKey("incidents.file");
         if(operator&&oversight)throw new IllegalArgumentException("separate oversight portal required");
@@ -150,7 +156,13 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,developer?developerManifest(account,c.get("environment.label"),certification):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,developer?developerManifest(account,c.get("environment.label"),certification):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents,telemetry):manifest(account,c.get("environment.label"),reviewEnabled));return;
+            }
+            if(telemetry&&"GET".equals(method)&&query==null&&"/read/network-telemetry".equals(path)){
+                audit(account.user,"observation.network-telemetry");
+                Path file=c.path("network-telemetry.file");
+                if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||!Files.getFileStore(file).isReadOnly())throw new Denied(503);
+                json(x,200,readObservation(c,"network-telemetry",account.scope));return;
             }
             if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
@@ -408,13 +420,15 @@ public final class PortalService {
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
             "\",\"views\":[\"oversight\"],\"endpoints\":{\"oversight\":"+observationRoutes(reconciliation,incidents,true)+"}}";
     }
-    private static String operatorManifest(Staff a,String environment,boolean reconciliation,boolean incidents){
+    private static String operatorManifest(Staff a,String environment,boolean reconciliation,boolean incidents,boolean telemetry){
         String role=a.sections.stream().filter(OPERATOR::containsKey).findFirst().orElseThrow();
+        String routes=observationRoutes(reconciliation,incidents,false);
+        if(telemetry)routes=routes.substring(0,routes.length()-1)+(routes.length()>2?",":"")+"\"network\":\"/read/network-telemetry\"}";
         var operations=new StringJoiner(",","[","]");
         OPERATOR.get(role).stream().sorted().forEach(op->operations.add("\""+op+"\""));
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":"+observationRoutes(reconciliation,incidents,false)+"},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+"}";
+            "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":"+routes+"},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+"}";
     }
     private static String manifest(Staff a,String environment,boolean reviewEnabled){
         var endpoints=new StringJoiner(",","{","}");var inquiries=new StringJoiner(",","{","}");

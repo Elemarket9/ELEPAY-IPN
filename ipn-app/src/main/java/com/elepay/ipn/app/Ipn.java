@@ -47,6 +47,7 @@ public final class Ipn {
         ROLES.put("incident-publication-production", com.elepay.ipn.monitoring.IncidentPublication::main);
         ROLES.put("participant-lifecycle-publication-production", com.elepay.ipn.operations.ParticipantLifecyclePublication::main);
         ROLES.put("integration-evidence-publication-production", com.elepay.ipn.proof.IntegrationEvidencePublication::main);
+        ROLES.put("network-telemetry-publication-production", com.elepay.ipn.monitoring.NetworkTelemetryPublication::main);
         ROLES.put("security-monitor-production", SecurityMonitorService::productionMain);
         ROLES.put("risk-production", FinancialRiskService::productionMain);
         ROLES.put("audit-export-production", SecurityAuditExport::productionMain);

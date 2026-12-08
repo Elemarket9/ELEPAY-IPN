@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -448,6 +448,38 @@ async function buildCertification(token,signal){
   body.textContent="No current, verified evidence bundle available. Integration readiness is not established.";
  }
 }
+async function buildNetworkTelemetry(token,signal){
+ const p=el("article",undefined,"panel"),body=el("div","Verifying published telemetry…");
+ p.append(el("h2","Network operational telemetry"),el("p","Signed collector observations of configured private role endpoints. Receipt throughput is completed messages per second, not settled-payment TPS. Percentiles are histogram upper bounds, not exact timings. Do not sum duplicated participant windows across workers.","muted"),body);
+ $("content").append(p);
+ try{
+  const raw=await readJson(sameOriginPath(session.endpoints.operator.network,location.href),signal);
+  if(token!==epoch)return;
+  const data=parseNetworkTelemetry(raw,session.identity.scope);
+  body.replaceChildren(el("p","Publication: "+data.asOf));
+  for(const s of data.sources){
+   const section=el("section",undefined,"inquiry"),dl=el("dl",undefined,"evidence");
+   section.append(el("h3",s.source+" · "+s.role));
+   for(const [l,v] of [["Health observation",s.health],["Sampled at",s.observedAt],["Pool active / capacity",s.pool?s.pool.active+" / "+s.pool.capacity:"Unavailable"],["Pool idle",s.pool?.idle??"Unavailable"],["Waiting for pool connection",s.pool?.pending??"Unavailable"],["Process-lifetime samples",s.process?.count??"Unavailable"]])dl.append(el("dt",l),el("dd",v));
+   if(s.process)for(const [i,l] of ["p50","p95","p99","p99.9"].entries())dl.append(el("dt","Process lifetime "+l),el("dd",s.process.latency[i]));
+   section.append(dl);
+   if(s.receipts.length){
+    section.append(el("p","Durable admission-to-result window: "+s.window+" seconds"));
+    const table=el("table"),head=el("thead"),tr=el("tr");
+    for(const l of ["Operation","Completed","Failed","Messages/s","p50","p95","p99","p99.9"]){const th=el("th",l);th.scope="col";tr.append(th);}
+    head.append(tr);table.append(head);const rows=el("tbody");
+    for(const r of s.receipts){const row=el("tr");for(const v of [r.operation,r.completed,r.failed,r.rate,...r.latency])row.append(el("td",v));rows.append(row);}
+    table.append(rows);const wrap=el("div",undefined,"table-wrap");wrap.append(table);section.append(wrap);
+   }else section.append(el("p","Receipt-window telemetry unavailable for this source.","muted"));
+   body.append(section);
+  }
+  body.append(el("p","Settlement TPS, authorization queue wait, clearing worker utilization, exact database lock contention and settlement backlog are not measured by these sources. Health is a point observation, not an availability SLA.","muted"));
+ }catch(e){
+  if(token!==epoch)return;
+  if(e instanceof AccessError||e instanceof ScopeError){invalidate("Telemetry access denied or scope mismatch.");return;}
+  body.textContent="Current signed telemetry unavailable or invalid. No network status established.";
+ }
+}
 async function openView(key){
  if(!session?.views.includes(key))return;
  const token=++epoch;aborter?.abort();aborter=new AbortController();const signal=aborter.signal;view=key;reset();
@@ -467,7 +499,9 @@ async function openView(key){
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
  if(token!==epoch)return;
- const work=spec.sections.filter(section=>section!=="certification"||key!=="developer").map(section=>[section,buildPanel(section)]);
+ if(key==="operator"&&session.endpoints.operator?.network)await buildNetworkTelemetry(token,signal);
+ if(token!==epoch)return;
+ const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||key!=="operator"||!session.endpoints.operator?.network)).map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
  if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");

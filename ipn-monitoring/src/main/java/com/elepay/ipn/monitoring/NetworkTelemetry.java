@@ -1,0 +1,85 @@
+package com.elepay.ipn.monitoring;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.*;
+import java.util.regex.Pattern;
+
+/** Strict allowlist for the existing IPN Prometheus exposition. No ledger inference. */
+public final class NetworkTelemetry {
+    private NetworkTelemetry(){}
+    private static final Set<String> OPS=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
+    private static final List<String> POOL=List.of("ipn_pool_active","ipn_pool_idle","ipn_pool_pending","ipn_pool_capacity");
+    private static final List<String> RECEIPTS=List.of("completed","failed","le_10ms","le_100ms","le_1s","le_3s","le_10s","latency_seconds_sum");
+    private static final Pattern ROW=Pattern.compile("([a-zA-Z_][a-zA-Z0-9_]*)(?:\\{operation=\"(pacs\\.[0-9]{3})\"\\})? ([0-9]+(?:\\.[0-9]+)?)");
+    private static final Pattern HIST=Pattern.compile("ipn_request_latency_seconds_bucket\\{le=\"(0\\.001|0\\.005|0\\.01|0\\.025|0\\.05|0\\.1|0\\.25|0\\.5|1\\.0|3\\.0|10\\.0|\\+Inf)\"\\} ([0-9]+)");
+    private static final List<String> BOUNDS=List.of("0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf");
+    private static final Set<String> COUNTERS=Set.of("ipn_gateway_requests_total","ipn_reservation_requests_total","ipn_decision_requests_total","ipn_failed_requests_total","ipn_request_latency_seconds_count");
+    public static String sample(String source,String role,Instant at,int health,String metrics)throws IOException{
+        if(!source.matches("[A-Za-z0-9_-]{1,64}")||!role.matches("[a-z][a-z0-9-]{0,31}")||!Set.of(200,503).contains(health)||metrics.length()>262144)
+            throw new IllegalArgumentException("sample identity or length");
+        Map<String,String> values=new HashMap<>(),hist=new HashMap<>();
+        Map<String,Map<String,String>> receipts=new TreeMap<>();
+        for(String line:metrics.split("\n",-1)){
+            if(line.isBlank()||line.startsWith("#"))continue;
+            var h=HIST.matcher(line);
+            if(h.matches()){put(hist,h.group(1),integer(h.group(2)));continue;}
+            var m=ROW.matcher(line);
+            if(!m.matches()){
+                if(line.startsWith("ipn_pool_")||line.startsWith("ipn_receipt_window_")||line.startsWith("ipn_request_latency_seconds_bucket"))throw new IOException("malformed known metric");
+                continue;
+            }
+            String name=m.group(1),op=m.group(2),v=m.group(3);
+            if(op==null&&(POOL.contains(name)||COUNTERS.contains(name)||name.equals("ipn_receipt_window_seconds")))
+                put(values,name,integer(v));
+            else if(name.startsWith("ipn_receipt_window_")&&op!=null&&OPS.contains(op)){
+                String key=name.substring("ipn_receipt_window_".length());
+                if(RECEIPTS.contains(key))put(receipts.computeIfAbsent(op,k->new HashMap<>()),key,
+                    key.equals("latency_seconds_sum")?decimal(v):integer(v));
+            }
+        }
+        String pool="null";
+        if(POOL.stream().anyMatch(values::containsKey)){
+            if(!POOL.stream().allMatch(values::containsKey)||Long.parseLong(values.get(POOL.get(3)))==0)throw new IOException("incomplete pool metrics");
+            pool="{\"active\":\""+values.get(POOL.get(0))+"\",\"idle\":\""+values.get(POOL.get(1))+
+                "\",\"pending\":\""+values.get(POOL.get(2))+"\",\"capacity\":\""+values.get(POOL.get(3))+"\"}";
+        }
+        String histogram="null";
+        // Concurrent metric collection is not atomic. Reject inconsistent bucket snapshots rather than repairing them.
+        if(!hist.isEmpty()&&hist.size()==BOUNDS.size()&&values.containsKey("ipn_request_latency_seconds_count")){
+            long last=-1;boolean valid=true;var rows=new StringJoiner(",","[","]");
+            for(String bound:BOUNDS){
+                long n=Long.parseLong(hist.get(bound));if(n<last)valid=false;last=n;
+                rows.add("{\"le\":\""+bound+"\",\"count\":\""+n+"\"}");
+            }
+            if(valid&&last==Long.parseLong(values.get("ipn_request_latency_seconds_count")))histogram=rows.toString();
+        }
+        var rows=new StringJoiner(",","[","]");
+        String window=values.get("ipn_receipt_window_seconds");
+        if(window!=null&&(Long.parseLong(window)<10||Long.parseLong(window)>3600))throw new IOException("receipt window bounds");
+        for(var entry:receipts.entrySet()){
+            var v=entry.getValue();if(window==null||!RECEIPTS.stream().allMatch(v::containsKey))throw new IOException("incomplete receipt window");
+            long total=Long.parseLong(v.get("completed")),last=-1;
+            if(Long.parseLong(v.get("failed"))>total)throw new IOException("receipt failure count");
+            for(String b:RECEIPTS.subList(2,7)){
+                long n=Long.parseLong(v.get(b));if(n<last||n>total)throw new IOException("receipt buckets");last=n;
+            }
+            var fields=new StringJoiner(",","{","}");
+            fields.add("\"operation\":\""+entry.getKey()+"\"");
+            for(String name:RECEIPTS)fields.add("\""+name+"\":\""+v.get(name)+"\"");
+            rows.add(fields.toString());
+        }
+        return "{\"source\":\""+source+"\",\"role\":\""+role+"\",\"observedAt\":\""+at+"\",\"health\":\""+(health==200?"UP":"DOWN")+
+            "\",\"pool\":"+pool+",\"processHistogram\":"+histogram+",\"receiptWindowSeconds\":"+(window==null?"null":"\""+window+"\"")+
+            ",\"receipts\":"+rows+"}";
+    }
+    private static void put(Map<String,String> m,String k,String v)throws IOException{if(m.putIfAbsent(k,v)!=null)throw new IOException("duplicate metric");}
+    private static String integer(String v)throws IOException{
+        try{if(!v.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(v)<0)throw new IllegalArgumentException();return v;}
+        catch(RuntimeException bad){throw new IOException("invalid metric counter",bad);}
+    }
+    private static String decimal(String v)throws IOException{
+        if(v.length()>64||new BigDecimal(v).signum()<0)throw new IOException("invalid decimal metric");return v;
+    }
+}
