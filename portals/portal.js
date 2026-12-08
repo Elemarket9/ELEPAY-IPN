@@ -466,6 +466,7 @@ async function openView(key){
  if(key==="developer")buildDeveloper(token,signal);
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
+ if(token!==epoch)return;
  const work=spec.sections.filter(section=>section!=="certification"||key!=="developer").map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
