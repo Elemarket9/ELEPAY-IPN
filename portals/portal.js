@@ -260,6 +260,14 @@ function buildInquiries(token,signal){
      const jump=el("button","Check redemption attempt status","secondary");
      jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));result.append(jump);
     }
+    if(kind==="claimStatus"&&data.outcome==="found"&&session.inquiries.claimLocalDispatch&&data.fields.some(([l,v])=>l==="Route"&&v==="LOCAL")){
+     const jump=el("button","Inspect local dispatch evidence","secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimLocalDispatch"),id));result.append(jump);
+    }
+    if(kind==="claimLocalDispatch"&&data.attempt&&session.inquiries.claimStatus){
+     const jump=el("button","Check current redemption status","secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));result.append(jump);
+    }
     result.append(el("p","This view does not independently verify settlement or authorize a payment.","muted"));
    }catch(e){
     if(token!==epoch||signal.aborted)return;
