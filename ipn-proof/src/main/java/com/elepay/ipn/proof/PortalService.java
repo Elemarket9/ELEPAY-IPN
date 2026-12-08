@@ -36,7 +36,7 @@ public final class PortalService {
         "events",PortalReads.Read.EVENTS,"risk",PortalReads.Read.RISK,"liquidityAlerts",PortalReads.Read.LIQUIDITY_ALERTS,
         "directory",PortalReads.Read.DIRECTORY);
     private static final Map<String,PortalReads.Inquiry> INQUIRIES=Map.of("request",PortalReads.Inquiry.REQUEST,
-        "review",PortalReads.Inquiry.REVIEW,"finality",PortalReads.Inquiry.FINALITY,"claimStatus",PortalReads.Inquiry.CLAIM_STATUS,"claimResult",PortalReads.Inquiry.CLAIM_RESULT);
+        "review",PortalReads.Inquiry.REVIEW,"finality",PortalReads.Inquiry.FINALITY,"claimStatus",PortalReads.Inquiry.CLAIM_STATUS,"claimResult",PortalReads.Inquiry.CLAIM_RESULT,"claimLocalDispatch",PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH);
     private static final Pattern REQUEST=Pattern.compile("\\{\"kind\":\"([a-zA-Z]+)\",\"reference\":\"([0-9a-f-]{36})\"\\}");
     private static final Pattern REVIEW_REQUEST=Pattern.compile("\\{\"transferId\":\"([0-9a-f-]{36})\",\"decision\":\"(APPROVE|DENY)\",\"grantId\":\"([0-9a-f-]{36})\"\\}");
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");

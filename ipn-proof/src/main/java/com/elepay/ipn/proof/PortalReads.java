@@ -42,7 +42,8 @@ public final class PortalReads {
         REVIEW("review",ParticipantClient.Operation.REVIEW_STATUS,"ipn.customer.review.status"),
         FINALITY("finality",ParticipantClient.Operation.FINALITY,"ipn.finality"),
         CLAIM_STATUS("claimStatus",ParticipantClient.Operation.CLAIM_STATUS,"ipn.claim.status"),
-        CLAIM_RESULT("claimResult",ParticipantClient.Operation.CLAIM_RESULT,"ipn.claim.result");
+        CLAIM_RESULT("claimResult",ParticipantClient.Operation.CLAIM_RESULT,"ipn.claim.result"),
+        CLAIM_LOCAL_DISPATCH("claimLocalDispatch",ParticipantClient.Operation.CLAIM_LOCAL_DISPATCH,"ipn.claim.local.dispatch");
         private final String kind,protocol;
         private final ParticipantClient.Operation operation;
         Inquiry(String kind,ParticipantClient.Operation operation,String protocol){
@@ -101,12 +102,38 @@ public final class PortalReads {
                 throw new IOException("unrecognized native absence");
             return normalized(inquiry,scope,reference,"absent","{}");
         }
-        if(status!=200&&(status!=202||inquiry==Inquiry.FINALITY||inquiry==Inquiry.CLAIM_STATUS))throw new IOException("native inquiry unavailable");
+        if(status!=200&&(status!=202||inquiry==Inquiry.FINALITY||inquiry==Inquiry.CLAIM_STATUS||inquiry==Inquiry.CLAIM_LOCAL_DISPATCH))throw new IOException("native inquiry unavailable");
+        if(inquiry==Inquiry.CLAIM_LOCAL_DISPATCH)
+            return normalized(inquiry,scope,reference,"found",localDispatchSummary(verified,reference));
         if(inquiry==Inquiry.FINALITY)
             return normalized(inquiry,scope,reference,"found","{\"evidenceState\":\"Gateway returned evidence\",\"verificationState\":\"Independent verification not performed by this helper\"}");
         return "{\"schema\":\"ipn-portal-native-inquiry-v1\",\"scope\":\""+scope+"\",\"kind\":\""+inquiry.kind+
             "\",\"reference\":\""+reference+"\",\"asOf\":\""+clock.instant()+"\",\"nativeStatus\":"+status+
             ",\"nativeBodyBase64\":\""+Base64.getEncoder().encodeToString(verified)+"\"}";
+    }
+    /** Native reply has a fixed JSON contract. Redact proof references and protected digests before returning to staff browsers. */
+    static String localDispatchSummary(byte[] verified,String expected)throws IOException{
+        if(verified.length>4096)throw new IOException("invalid local dispatch length");
+        String id="[0-9a-f-]{36}", instant="[0-9TZ:.-]{1,40}";
+        String pattern="\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",\"receiver\":\"([A-Za-z0-9][A-Za-z0-9_-]{0,31})\","+
+            "\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\"GHS\",\"intentDigest\":\"[0-9a-f]{64}\",\"accountDigest\":\"[0-9a-f]{64}\","+
+            "\"identityReference\":\""+id+"\",\"ownershipReference\":\""+id+"\",\"dispatchedAt\":\"("+instant+")\","+
+            "\"postUntil\":(null|\""+instant+"\"),\"action\":\"(INQUIRY_ONLY|POST_ONCE_IF_VERIFIED)\",\"state\":\"(LOCAL_PENDING|LOCAL_CREDIT_ATTESTED|LOCAL_COMPLETED)\"\\}";
+        var m=java.util.regex.Pattern.compile(pattern).matcher(new String(verified,StandardCharsets.US_ASCII));
+        if(!m.matches())throw new IOException("invalid local dispatch contract");
+        try{
+            checkUuid(m.group(1));checkUuid(m.group(2));
+            if(!expected.equals(m.group(2)))throw new IOException("local dispatch correlation mismatch");
+            com.elepay.ipn.kernel.Money.parse(m.group(4));
+            var dispatched=java.time.Instant.parse(m.group(5));
+            boolean deadline=!"null".equals(m.group(6));
+            if(deadline!=m.group(7).equals("POST_ONCE_IF_VERIFIED")||
+                (deadline&&(!m.group(8).equals("LOCAL_PENDING")||!java.time.Instant.parse(m.group(6).substring(1,m.group(6).length()-1)).isAfter(dispatched))))
+                throw new IOException("invalid local dispatch state");
+            return "{\"claimId\":\""+m.group(1)+"\",\"attemptId\":\""+m.group(2)+"\",\"receiver\":\""+m.group(3)+
+                "\",\"amount\":\""+m.group(4)+"\",\"currency\":\"GHS\",\"dispatchedAt\":\""+m.group(5)+
+                "\",\"postUntil\":"+m.group(6)+",\"action\":\""+m.group(7)+"\",\"state\":\""+m.group(8)+"\"}";
+        }catch(RuntimeException invalid){throw new IOException("invalid local dispatch evidence");}
     }
     private String normalized(Inquiry inquiry,String scope,String reference,String outcome,String data){
         return "{\"schema\":\"ipn-portal-inquiry-v1\",\"scope\":\""+scope+"\",\"kind\":\""+inquiry.kind+

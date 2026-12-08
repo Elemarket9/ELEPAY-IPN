@@ -407,3 +407,18 @@ test("claim result requires signed native envelope, exact request and explicit o
  assert.equal(parse(credit).attempt,attempt);
  assert.throws(()=>parseInquiry("claimResult",{schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimResult",reference:id,asOf,outcome:"found",data:{} },"TEST-A",id));
 });
+
+test("local dispatch summary correlates original attempt and never exposes proof material",async()=>{
+ const {parseInquiry}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd",asOf="2026-12-08T10:00:00Z";
+ const data={claimId:claim,attemptId:id,receiver:"BANK-A",amount:"100.0000",currency:"GHS",dispatchedAt:asOf,postUntil:null,action:"INQUIRY_ONLY",state:"LOCAL_PENDING"};
+ const env=d=>({schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimLocalDispatch",reference:id,asOf,outcome:"found",data:d});
+ const parse=d=>parseInquiry("claimLocalDispatch",env(d),"TEST-A",id);
+ const result=parse({...data,accountDigest:"sensitive"});
+ assert.equal(result.attempt,id);assert.ok(!JSON.stringify(result).includes("sensitive"));
+ assert.throws(()=>parse({...data,attemptId:claim}));
+ assert.throws(()=>parse({...data,action:"POST_ONCE_IF_VERIFIED"}));
+ assert.throws(()=>parse({...data,action:"POST_ONCE_IF_VERIFIED",state:"LOCAL_COMPLETED",postUntil:"2026-12-08T10:01:00Z"}));
+ assert.throws(()=>parseInquiry("claimLocalDispatch",env(data),"TEST-B",id),ScopeError);
+ assert.equal(parse({...data,state:"LOCAL_COMPLETED"}).outcome,"found");
+});

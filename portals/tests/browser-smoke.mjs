@@ -29,7 +29,7 @@ const server=createServer(async(req,res)=>{
   if(url.pathname==="/session"&&req.method==="GET"){
    if(mode==="denied"){json({},401);return;}
    const dedicated={
-    "claim-reader":{view:"participant",endpoints:{participant:{}},inquiries:{claimResult:"/inquiry/claimResult",claimStatus:"/inquiry/claimStatus"}},
+    "claim-reader":{view:"participant",endpoints:{participant:{}},inquiries:{claimResult:"/inquiry/claimResult",claimStatus:"/inquiry/claimStatus",claimLocalDispatch:"/inquiry/claimLocalDispatch"}},
     "review-only":{view:"participant",endpoints:{participant:{risk:"/read/risk"}},actions:{review:"/bank-review"},inquiries:{review:"/inquiry/review"}},
     "batch-intake":{view:"platform",endpoints:{platform:{}},actions:{platformBatchSubmit:"/platform/batch/submit"}},
     "payout-intake":{view:"platform",endpoints:{platform:{}},actions:{platformPayoutSubmit:"/platform/payout/submit"}},
@@ -136,6 +136,12 @@ const server=createServer(async(req,res)=>{
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
    const q=JSON.parse(body);assert.deepEqual(q,{transferId:receipt,decision:"DENY",grantId:second});reviewRequests++;
    json({schema:"ipn-portal-review-v1",scope,transferId:receipt,requestId:second,state:"QUEUED"});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/inquiry/claimLocalDispatch"){
+   assert.equal(mode,"claim-reader");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   const q=JSON.parse(body);assert.equal(q.kind,"claimLocalDispatch");assert.equal(q.reference,second);
+   json({schema:"ipn-portal-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,outcome:"found",data:{claimId:missing,attemptId:second,receiver:"BANK-A",amount:"100.0000",currency:"GHS",dispatchedAt:stamp,postUntil:null,action:"INQUIRY_ONLY",state:"LOCAL_CREDIT_ATTESTED"}});return;
   }
   if(req.method==="POST"&&url.pathname==="/inquiry/claimResult"){
    assert.equal(mode,"claim-reader");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
@@ -273,6 +279,12 @@ try{
  await fill("inquiry-claimResult",receipt);
  await evaluate("document.querySelector('#inquiry-claimResult').parentElement.querySelector('button').click()");
  await waitText("AUTHORIZED_NOT_PAID");await clickText("Check redemption attempt status");
+ assert.equal(await evaluate("document.querySelector('#inquiry-claimStatus').value"),second);
+ assert.equal(counts["/inquiry/claimStatus"]||0,0);
+ await fill("inquiry-claimLocalDispatch",second);
+ await evaluate("document.querySelector('#inquiry-claimLocalDispatch').parentElement.querySelector('button').click()");
+ await waitText("Customer credit attested; release completion not established");
+ await clickText("Check current redemption status");
  assert.equal(await evaluate("document.querySelector('#inquiry-claimStatus').value"),second);
  assert.equal(counts["/inquiry/claimStatus"]||0,0);
  await fill("inquiry-claimResult",missing);
