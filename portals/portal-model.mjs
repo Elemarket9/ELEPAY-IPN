@@ -360,3 +360,19 @@ export function parseCompliance(payload,scope,id){
     checker.evidence!==maker.evidence||Date.parse(checker.recordedAt)<Date.parse(maker.recordedAt)))throw new Error("Inconsistent review");
  return {caseDigest:payload.caseDigest,maker,checker};
 }
+
+export function parseHandoff(payload,scope,id,reviewed){
+ requireScope(payload,scope);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(payload)||payload.schema!=="ipn-portal-handoff-v1"||payload.scope!==scope||payload.reference!==reference(id)||
+    payload.state!==(reviewed?"REVIEW_MATCHED":"PROOF_VERIFIED")||
+    typeof payload.proofDigest!=="string"||!/^[a-f0-9]{64}$/.test(payload.proofDigest)||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.participant)||
+    typeof payload.keyId!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.keyId)||
+    !time(payload.asOf)||!time(payload.challengeExpires)||!time(payload.validUntil)||
+    Date.parse(payload.challengeExpires)<=Date.parse(payload.asOf)||Date.parse(payload.validUntil)<=Date.parse(payload.asOf))throw new Error("Invalid handoff evidence");
+ reference(payload.challengeId);
+ return {digest:payload.proofDigest,fields:[["Participant",payload.participant],["Key ID",payload.keyId],
+ ["Challenge",payload.challengeId],["Verified request SHA-256",payload.proofDigest],["Challenge expires",payload.challengeExpires],
+ ["Credential valid until",payload.validUntil],["Verified at",payload.asOf]]};
+}

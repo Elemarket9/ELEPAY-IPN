@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -256,7 +256,7 @@ function buildCases(token,signal){
 function buildCompliance(token,signal){
  if(!session.actions.onboardingCompliance)return;
  const p=el("article",undefined,"panel"),id=el("input"),lookup=el("button","Load case review","secondary"),result=el("div"),controls=el("div");
- p.append(el("h2","Independent compliance review"),el("p","Human review records only. Evidence references and proof digests must be checked in the independent case system. Concurrence is not scheme approval, attestation or activation.","muted"));
+ p.append(el("h2","Independent compliance review"),el("p","Positive reviews re-verify the independently mounted original case proof. External eligibility and TLS ownership still require independent checks. Concurrence is not scheme approval, attestation or activation.","muted"));
  id.id="compliance-case";id.maxLength=36;id.autocomplete="off";const label=el("label","Original case UUID");label.htmlFor=id.id;
  result.setAttribute("role","status");p.append(label,id,lookup,result,controls);$("content").append(p);
  let busy=false,loaded=null;
@@ -268,9 +268,17 @@ function buildCompliance(token,signal){
    if(e)for(const [l,v] of [["Record digest",e.digest],["Credential request digest",e.proofDigest],["External evidence reference",e.evidence]])dl.append(el("dt",l),el("dd",v));
   }
   result.append(dl);
+  const proofResult=el("div");proofResult.setAttribute("role","status");
+  const proofCheck=el("button","Verify original case proof","secondary");
+  controls.append(proofCheck,proofResult);
+  proofCheck.addEventListener("click",()=>inspectProof(ref,false,proofResult));
+  if(data.maker?.decision==="RECOMMEND"&&data.checker?.decision==="CONCUR"){
+   const handoff=el("button","Check attestation handoff","secondary");
+   controls.append(handoff);handoff.addEventListener("click",()=>inspectProof(ref,true,proofResult));
+  }
   if(session.registrarRole==="onboarding.maker"&&!data.maker){
    const proof=el("input"),evidence=el("input"),choice=el("select"),button=el("button","Record recommendation","secondary");
-   for(const [input,k,l,max] of [[proof,"compliance-proof","Independently verified request SHA-256",64],[evidence,"compliance-evidence","External eligibility evidence reference",128]]){
+   for(const [input,k,l,max] of [[proof,"compliance-proof","Verified case request SHA-256 (use proof check)",64],[evidence,"compliance-evidence","External eligibility evidence reference",128]]){
     input.id=k;input.maxLength=max;input.autocomplete="off";const lab=el("label",l);lab.htmlFor=k;controls.append(lab,input);
    }
    for(const v of ["","RECOMMEND","DECLINE"]){const o=el("option",v||"Select recommendation");o.value=v;choice.append(o);}
@@ -285,6 +293,25 @@ function buildCompliance(token,signal){
    choice.setAttribute("aria-label","Checker decision");controls.append(choice,button);
    button.addEventListener("click",()=>{if(choice.value)request(["decide",ref,data.maker.digest,choice.value].join("|"),ref,true);});
   }
+ }
+ async function inspectProof(ref,reviewed,target){
+  if(busy||token!==epoch||loaded?.ref!==ref)return;
+  busy=true;id.disabled=true;lookup.disabled=true;
+  target.textContent="Re-verifying original artifacts…";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCompliance,location.href),signal,(reviewed?"handoff|":"proof|")+ref,"onboarding-compliance");
+   if(token!==epoch||loaded?.ref!==ref)return;
+   const proof=parseHandoff(raw,session.identity.scope,ref,reviewed);
+   if(reviewed&&(proof.digest!==loaded.data.maker?.proofDigest||proof.digest!==loaded.data.checker?.proofDigest))throw new Error("Review correlation mismatch");
+   const dl=el("dl",undefined,"evidence");for(const [l,v] of proof.fields)dl.append(el("dt",l),el("dd",v));
+   target.replaceChildren(el("p",reviewed?"Original proof matches the positive independent review. Not an attestation or authorization grant.":"Original case proof verified."),dl);
+   const input=$("compliance-proof");if(!reviewed&&input)input.value=proof.digest;
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Handoff access denied or scope mismatch.");return;}
+   target.textContent="Original proof or review unavailable, invalid or expired. No attestation handoff established.";
+   const input=$("compliance-proof");if(input)input.value="";
+  }finally{if(token===epoch){busy=false;id.disabled=false;lookup.disabled=false;}}
  }
  async function request(command,ref,write=false){
   if(token!==epoch||busy||(write&&loaded?.ref!==ref))return;

@@ -77,6 +77,10 @@ public final class OnboardingCases {
     private static void sync(Path directory)throws IOException{
         try(var channel=FileChannel.open(directory,StandardOpenOption.READ)){channel.force(true);}
     }
+    public static String participant(Path directory,String reference)throws IOException{
+        requireDirectory(directory);id(reference);
+        return read(directory.resolve(reference+".case"),reference).submission.participant;
+    }
     /** Digest of the canonical durable intake, never a browser-supplied digest. */
     public static String digest(Path directory,String reference)throws IOException{
         requireDirectory(directory);id(reference);

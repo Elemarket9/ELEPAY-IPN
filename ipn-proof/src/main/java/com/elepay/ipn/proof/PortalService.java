@@ -74,6 +74,11 @@ public final class PortalService {
         boolean cases=c.p.containsKey("onboarding.cases.directory");
         boolean compliance=c.p.containsKey("onboarding.review.directory");
         if(compliance&&(!registrar||!cases))throw new IllegalArgumentException("compliance requires registrar case intake");
+        if(compliance){
+            Path artifacts=c.path("onboarding.artifacts.directory");
+            if(!Files.isDirectory(artifacts,LinkOption.NOFOLLOW_LINKS)||!Files.getFileStore(artifacts).isReadOnly())
+                throw new IllegalArgumentException("read-only independent onboarding artifact mount required");
+        }
         if(compliance){OnboardingCases.requireDirectory(c.path("onboarding.review.directory"));if(Files.isSameFile(c.path("onboarding.review.directory"),c.path("onboarding.cases.directory")))throw new IllegalArgumentException("separate review directory required");}
         if(cases&&!registrar)throw new IllegalArgumentException("separate registrar required for cases");
         if(cases)OnboardingCases.requireDirectory(c.path("onboarding.cases.directory"));
@@ -136,7 +141,7 @@ public final class PortalService {
                     String role=account.sections.iterator().next();
                     audit(account.user,"onboarding.compliance");
                     json(x,200,OnboardingReview.handle(c.path("onboarding.cases.directory"),c.path("onboarding.review.directory"),
-                        body(x),account.scope,role,account.user,fingerprint,Instant.now()));return;
+                        c.path("onboarding.artifacts.directory"),body(x),account.scope,role,account.user,fingerprint,SigningDomain.current(),Instant.now()));return;
                 }
                 if(cases&&"/onboarding/case".equals(path)){
                     if(!"POST".equals(method)||query!=null)throw new Denied(404);

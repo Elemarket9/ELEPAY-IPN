@@ -16,7 +16,7 @@ public final class ProductionOnboarding {
         Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
         for(String k:System.getenv().keySet())if(k.endsWith("_DB_URL")||k.equals("IPN_OWNER_URL"))
             throw new IllegalStateException("onboarding tools must not receive database credentials");
-        if(args.length==0)throw new IllegalArgumentException("challenge | request | verify | attest");
+        if(args.length==0)throw new IllegalArgumentException("challenge | request | verify | attest | review-handoff");
         var domain=SigningDomain.current();Instant now=Instant.now();
         switch(args[0]){
             case "challenge" -> {
@@ -37,6 +37,13 @@ public final class ProductionOnboarding {
                 String request=OnboardingRequest.encode(body,signer.signPq(input),signer.signEc(input));
                 OnboardingRequest.verify(request,challenge,domain,Instant.now());
                 writeNew(Path.of(args[8]),request);
+            }
+            case "review-handoff" -> {
+                if(args.length!=5)throw new IllegalArgumentException("review-handoff CASES_DIR REVIEWS_DIR ARTIFACTS_DIR CASE_UUID");
+                var proof=OnboardingReview.reviewedProof(Path.of(args[1]),Path.of(args[2]),Path.of(args[3]),args[4],domain,now);
+                System.out.println("Matching reviewed request SHA-256: "+proof.digest());
+                System.out.println("Case: "+proof.challenge().ticket()+"; participant: "+proof.challenge().participant()+"; key: "+proof.challenge().keyId());
+                System.out.println("Correlation only. Independent authorization and TLS validation remain required; no attestation issued.");
             }
             case "verify","attest" -> {
                 boolean attest="attest".equals(args[0]);

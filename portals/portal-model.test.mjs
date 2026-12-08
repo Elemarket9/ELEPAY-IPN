@@ -194,3 +194,14 @@ test("independent compliance result binds scope, case and distinct reviewers",as
  assert.throws(()=>parseCompliance({...p,checker:{...checker,proofDigest:"e".repeat(64)}},"TEST-A",ref));
  assert.throws(()=>parseCompliance({...p,checker:{...checker,decision:"ACTIVATED"}},"TEST-A",ref));
 });
+
+test("handoff accepts only scoped matching proof and current evidence",async()=>{
+ const {parseHandoff}=await import("./portal-model.mjs");
+ const ref="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-portal-handoff-v1",scope:"TEST-A",reference:ref,state:"REVIEW_MATCHED",proofDigest:"a".repeat(64),participant:"BANK-A",keyId:"key-1",challengeId:ref,asOf:"2026-01-01T00:00:00Z",challengeExpires:"2026-01-02T00:00:00Z",validUntil:"2026-01-03T00:00:00Z"};
+ assert.equal(parseHandoff(p,"TEST-A",ref,true).digest,p.proofDigest);
+ assert.throws(()=>parseHandoff(p,"TEST-B",ref,true),ScopeError);
+ assert.throws(()=>parseHandoff(p,"TEST-A",ref,false));
+ assert.throws(()=>parseHandoff({...p,state:"ATTESTED"},"TEST-A",ref,true));
+ assert.throws(()=>parseHandoff({...p,challengeExpires:p.asOf},"TEST-A",ref,true));
+});

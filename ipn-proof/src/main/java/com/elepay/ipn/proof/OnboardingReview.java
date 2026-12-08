@@ -1,6 +1,7 @@
 package com.elepay.ipn.proof;
 
 import com.elepay.ipn.kernel.SecretFiles;
+import com.elepay.ipn.kernel.SigningDomain;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -38,7 +39,13 @@ public final class OnboardingReview {
             evidence.equals(other.evidence)&&decision.equals(other.decision)&&user.equals(other.user)&&fingerprint.equals(other.fingerprint)&&parent.equals(other.parent);}
     }
     private static final String NO_PARENT="0".repeat(64);
-    public static String handle(Path cases,Path reviews,String command,String scope,String role,String user,String fingerprint,Instant now)throws IOException{
+    public static String handle(Path cases,Path reviews,Path artifacts,String command,String scope,String role,String user,String fingerprint,SigningDomain domain,Instant now)throws Exception{
+        return handleVerified(cases,reviews,command,scope,role,user,fingerprint,now,
+            ref->OnboardingHandoff.verify(cases,artifacts,ref,domain,now));
+    }
+    @FunctionalInterface interface ProofSource{OnboardingRequest.Verified load(String reference)throws Exception;}
+    // Package-local injection is solely an internal seam; the HTTP route always uses the read-only mount.
+    static String handleVerified(Path cases,Path reviews,String command,String scope,String role,String user,String fingerprint,Instant now,ProofSource proofs)throws Exception{
         OnboardingCases.requireDirectory(reviews);uuid(scope);hex(fingerprint);
         if(!Set.of("onboarding.verify","onboarding.maker","onboarding.checker").contains(role))throw new IllegalArgumentException("registrar role required");
         String[] p=command.split("\\|",-1);
@@ -47,18 +54,44 @@ public final class OnboardingReview {
         Path makerPath=reviews.resolve(ref+".maker"),checkerPath=reviews.resolve(ref+".checker");
         Entry maker=optional(makerPath),checker=optional(checkerPath);
         validate(ref,digest,maker,checker);
+        if(("proof".equals(p[0])||"handoff".equals(p[0]))&&p.length==2){
+            var proof=proofs.load(ref);
+            boolean reviewed="handoff".equals(p[0]);
+            if(reviewed)requireReviewed(maker,checker,proof.digest());
+            return OnboardingHandoff.describe(scope,ref,proof,now,reviewed);
+        }
         if("propose".equals(p[0])&&p.length==6&&"onboarding.maker".equals(role)){
             if(!digest.equals(p[2])||!Set.of("RECOMMEND","DECLINE").contains(p[5]))throw new IllegalArgumentException("case digest or recommendation mismatch");
+            // Negative decisions may cite external evidence without a valid proof. Positive ones may not.
+            if("RECOMMEND".equals(p[5])&&!proofs.load(ref).digest().equals(p[3]))
+                throw new IllegalArgumentException("verified case proof digest mismatch");
             maker=publish(makerPath,new Entry(ref,digest,p[3],p[4],p[5],user,fingerprint,NO_PARENT,now));
         }else if("decide".equals(p[0])&&p.length==4&&"onboarding.checker".equals(role)){
             if(maker==null||!maker.digest().equals(p[2])||!Set.of("CONCUR","RETURN").contains(p[3])||
                 maker.user.equalsIgnoreCase(user)||maker.fingerprint.equals(fingerprint)||now.isBefore(maker.at))
                 throw new IllegalArgumentException("independent checker and exact proposal required");
+            if("CONCUR".equals(p[3])&&"RECOMMEND".equals(maker.decision)&&!proofs.load(ref).digest().equals(maker.proofDigest))
+                throw new IllegalArgumentException("verified case proof digest mismatch");
             checker=publish(checkerPath,new Entry(ref,digest,maker.proofDigest,maker.evidence,p[3],user,fingerprint,maker.digest(),now));
         }else if(!("lookup".equals(p[0])&&p.length==2))throw new IllegalArgumentException("unauthorized review operation");
         validate(ref,digest,maker,checker);
         return "{\"schema\":\"ipn-portal-compliance-v1\",\"scope\":\""+scope+"\",\"reference\":\""+ref+
             "\",\"caseDigest\":\""+digest+"\",\"maker\":"+json(maker)+",\"checker\":"+json(checker)+"}";
+    }
+    /** Offline custodian-side read-only correlation. Never a grant to the signer. */
+    public static OnboardingRequest.Verified reviewedProof(Path cases,Path reviews,Path artifacts,String ref,SigningDomain domain,Instant now)throws Exception{
+        OnboardingCases.requireDirectory(reviews);uuid(ref);
+        String digest=OnboardingCases.digest(cases,ref);
+        Entry maker=optional(reviews.resolve(ref+".maker")),checker=optional(reviews.resolve(ref+".checker"));
+        validate(ref,digest,maker,checker);
+        var proof=OnboardingHandoff.verify(cases,artifacts,ref,domain,now);
+        requireReviewed(maker,checker,proof.digest());
+        return proof;
+    }
+    private static void requireReviewed(Entry maker,Entry checker,String proofDigest){
+        if(maker==null||checker==null||!"RECOMMEND".equals(maker.decision)||!"CONCUR".equals(checker.decision)||
+            !maker.proofDigest.equals(proofDigest)||!checker.proofDigest.equals(proofDigest))
+            throw new IllegalArgumentException("matching positive independent review required");
     }
     private static void validate(String ref,String digest,Entry maker,Entry checker)throws IOException{
         if(maker!=null&&(!maker.ref.equals(ref)||!maker.caseDigest.equals(digest)||!maker.parent.equals(NO_PARENT)||
