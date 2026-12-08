@@ -124,6 +124,8 @@ function buildReview(token,signal){
  transfer.addEventListener("input",()=>{
   grant.value="";decision.value="";confirm.checked=false;result.textContent="";
  });
+ grant.addEventListener("input",()=>{confirm.checked=false;result.textContent="";});
+ decision.addEventListener("change",()=>{confirm.checked=false;result.textContent="";});
  const label=el("label","I have checked this transfer and its independently issued review grant.");label.htmlFor=confirm.id;
  const row=el("div",undefined,"table-tools");row.append(decision,confirm,label,submit);panel.append(row,result);result.setAttribute("role","status");
  submit.addEventListener("click",async()=>{
@@ -267,6 +269,12 @@ function buildCases(token,signal){
    const fields=parseCaseResult(raw,session.identity.scope,id,create?command:null);
    const list=el("dl",undefined,"evidence");for(const [name,value] of fields)list.append(el("dt",name),el("dd",value));
    result.replaceChildren(list,el("p","Independent compliance review must take place in the authorized case system. This record cannot activate a participant.","muted"));
+   for(const [action,field,title] of [["onboardingCompliance","compliance-case","Open case compliance review"],["onboardingTracking","tracking-case","Open provisioning tracking"]]){
+    if(session.actions[action]){
+     const jump=el("button",title,"secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($(field),id));result.append(jump);
+    }
+   }
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Registrar access denied or scope mismatch. Reconcile case "+id+" independently.");return;}
@@ -371,14 +379,15 @@ function buildTracking(token,signal){
     const section=el("section",undefined,"inquiry"),result=el("div","Retrieving evidence…");section.append(el("h3",title),result);output.append(section);
     try{
      const raw=await readJson(sameOriginPath(session.actions.onboardingTracking,location.href),signal,kind+"|"+ref,"onboarding-tracking");
-     if(token!==epoch||run!==generation)return;
-     const fields=parseTracking(raw,session.identity.scope,ref,kind),dl=el("dl",undefined,"evidence");
+     if(token!==epoch)return;
+     const fields=parseTracking(raw,session.identity.scope,ref,kind);if(run!==generation)return;
+     const dl=el("dl",undefined,"evidence");
      for(const [l,v] of fields)dl.append(el("dt",l),el("dd",v));
      result.replaceChildren(dl);
     }catch(e){
-     if(token!==epoch||run!==generation)return;
+     if(token!==epoch||signal.aborted)return;
      if(e instanceof AccessError||e instanceof ScopeError){invalidate("Tracking access denied or scope mismatch.");return;}
-     result.textContent="Evidence missing, invalid or stale. Status not established.";
+     if(run===generation)result.textContent="Evidence missing, invalid or stale. Status not established.";
     }
    }
   }finally{if(token===epoch&&run===generation)button.disabled=false;}
