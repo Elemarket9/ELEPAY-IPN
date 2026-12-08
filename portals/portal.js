@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus,fxRequest,parseFxRequestReceipt} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus,fxRequest,parseFxRequestReceipt,PAYOUT_PURPOSES,payoutInstruction,parsePayoutReceipt} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,9 +12,9 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
+ const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
  if(session)headers["X-IPN-Portal-Scope"]=session.identity.scope;
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","platform-payout-submit"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -559,6 +559,46 @@ async function buildDurableTelemetry(token,signal){
   body.textContent="Verified durable financial observations unavailable.";
  }
 }
+function buildPayoutSubmit(token,signal){
+ if(!session.actions.platformPayoutSubmit)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Create a claimable payout"),el("p","Use the original references from your platform. Identity-based delivery requires recipient verification and funding authorization through the existing network. Intake is not settlement.","muted"));
+ const inputs=[];
+ for(const [id,title,max] of [["payout-claim-id","Claim UUID",36],["payout-business-id","Platform business reference UUID",36],["payout-card","Recipient Ghana Card number",15],["payout-amount","Net amount (GHS)",21],["payout-purpose","Payment purpose",0],["payout-expiry","Claim expiry (UTC, e.g. YYYY-MM-DDTHH:MM:SSZ)",27],["payout-quote-id","Original FX quote UUID (foreign payouts only)",36]]){
+  const input=el(id==="payout-purpose"?"select":"input"),label=el("label",title);
+  input.id=id;label.htmlFor=id;
+  if(id==="payout-purpose"){input.append(el("option","Select purpose"));input.firstChild.value="";for(const purpose of PAYOUT_PURPOSES){const option=el("option",purpose.replaceAll("_"," "));option.value=purpose;input.append(option);}}
+  else{input.maxLength=max;input.autocomplete="off";input.spellcheck=false;if(id==="payout-card"){input.type="password";input.autocomplete="new-password";}if(id==="payout-amount")input.inputMode="decimal";}
+  inputs.push(input);p.append(label,input);
+ }
+ const confirmed=el("input");confirmed.type="checkbox";confirmed.id="payout-retained";
+ const label=el("label","I have recorded the original non-identity references and terms, and am authorized to initiate this payout.");label.htmlFor=confirmed.id;
+ const submit=el("button","Submit authorized payout","secondary"),result=el("div");result.setAttribute("role","status");
+ const row=el("div",undefined,"table-tools");row.append(confirmed,label,submit);p.append(row,result);
+ for(const input of inputs){const clear=()=>{confirmed.checked=false;result.replaceChildren();};input.addEventListener("input",clear);input.addEventListener("change",clear);}
+ submit.addEventListener("click",async()=>{
+  if(token!==epoch||submit.disabled)return;
+  let command;
+  try{command=payoutInstruction(...inputs.map(i=>i.value.trim()));}catch{result.textContent="Check the original UUIDs, Ghana Card format, positive amount, purpose and canonical UTC expiry.";return;}
+  if(!confirmed.checked){command=null;result.textContent="Confirm authorization and record the original references before submission.";return;}
+  const [claim,ref,,amount,,expiry]=inputs.map(i=>i.value.trim());
+  inputs[2].value="";submit.disabled=true;confirmed.disabled=true;inputs.forEach(i=>i.disabled=true);
+  result.textContent="Submitting original payout reference "+ref+" — awaiting authenticated intake receipt.";
+  try{
+   const pending=readJson(sameOriginPath(session.actions.platformPayoutSubmit,location.href),signal,command,"platform-payout-submit");
+   command=null;
+   const raw=await pending;if(token!==epoch)return;
+   const data=parsePayoutReceipt(raw,session.identity.scope,claim,ref,amount,expiry),dl=el("dl",undefined,"evidence");
+   for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));
+   result.replaceChildren(el("p","Payout intake receipt · "+data.asOf),dl,el("p","Check the original reference in the separate monitoring workspace. Intake acknowledgement is not beneficiary credit.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Payout access denied or scope mismatch. Reconcile the original reference in the monitoring workspace.");return;}
+   result.textContent="Payout "+ref+" — outcome unknown. Check the original reference before taking another action.";
+  }finally{command=null;inputs[2].value="";}
+ });
+ $("content").append(p);
+}
 function buildFxRequest(token,signal){
  if(!session.actions.platformFxRequest)return;
  const p=el("article",undefined,"panel");
@@ -667,7 +707,7 @@ async function openView(key){
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
  if(key==="developer")buildDeveloper(token,signal);
- if(key==="platform"){buildFxRequest(token,signal);buildPlatform(token,signal);}
+ if(key==="platform"){buildPayoutSubmit(token,signal);buildFxRequest(token,signal);buildPlatform(token,signal);}
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
  if(token!==epoch)return;
@@ -679,7 +719,7 @@ async function openView(key){
  const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||!signedNetwork)&&section!=="durableTelemetry").map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
- if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":key==="registrar"&&Object.keys(session.actions).length?"Authorized onboarding workspace":key==="platform"&&session.actions.platformFxRequest?"Authorized FX intake workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
+ if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":key==="registrar"&&Object.keys(session.actions).length?"Authorized onboarding workspace":key==="platform"&&session.actions.platformFxRequest?"Authorized FX intake workspace":key==="platform"&&session.actions.platformPayoutSubmit?"Authorized payout intake workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");
 }
 async function connect(preferred=null){
  invalidate("Connecting to your institutional session…");const token=epoch;aborter=new AbortController();

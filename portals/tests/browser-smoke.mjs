@@ -30,6 +30,7 @@ const server=createServer(async(req,res)=>{
    if(mode==="denied"){json({},401);return;}
    const dedicated={
     "review-only":{view:"participant",endpoints:{participant:{risk:"/read/risk"}},actions:{review:"/bank-review"},inquiries:{review:"/inquiry/review"}},
+    "payout-intake":{view:"platform",endpoints:{platform:{}},actions:{platformPayoutSubmit:"/platform/payout/submit"}},
     "fx-intake":{view:"platform",endpoints:{platform:{}},actions:{platformFxRequest:"/platform/fx/request"}},
     "platform-only":{view:"platform",endpoints:{platform:{}},actions:{platformStatus:"/platform/status"}},
     "developer-only":{view:"developer",endpoints:{developer:{api:"/read/api"}},actions:{developerCheck:"/developer/check"}},
@@ -105,6 +106,13 @@ const server=createServer(async(req,res)=>{
    const [op,id,empty,participant,ticket]=body.split("|");assert.match(id,/^[0-9a-f-]{36}$/);
    assert.deepEqual([op,empty,participant,ticket],["pause","","BANK-A","INC-TEST"]);
    json({schema:"ipn-portal-governance-v1",scope,operation:op,requestId:id,state:"COMMITTED",outputBase64:Buffer.from("Test fixture receipt").toString("base64")});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/platform/payout/submit"){
+   assert.equal(mode,"payout-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-payout-submit");assert.equal(req.headers["content-type"],"text/plain");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   assert.equal(body,[receipt,second,"GHA-000000000-0","100.01","REMITTANCE","2035-01-01T00:00:00Z","-"].join("|"));
+   const payout={claimId:receipt,amount:"100.0100",currency:"GHS",expiresAt:"2035-01-01T00:00:00Z",status:"PENDING_FUNDING"};
+   json({schema:"ipn-platform-status-v1",scope,reference:second,kind:"payout",asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(payout)).toString("base64")});return;
   }
   if(req.method==="POST"&&url.pathname==="/platform/fx/request"){
    assert.equal(mode,"fx-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-fx-request");
@@ -254,6 +262,18 @@ try{
  await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='DENY';document.querySelector('#review-confirm').checked=true");
  await clickText("Submit authorized review");await waitText("Review queued; not settlement.");assert.equal(reviewRequests,1);
  await clickText("Open original review receipt inquiry");assert.equal(await evaluate("document.querySelector('#inquiry-review').value"),second);
+ await dedicatedMode("payout-intake","Create a claimable payout","Authorized payout intake workspace");
+ assert.equal(await evaluate("document.querySelector('#platform-payout,#fx-quote-id')===null"),true);
+ for(const [id,v] of [["payout-claim-id",receipt],["payout-business-id",second],["payout-card","GHA-000000000-0"],["payout-amount","100.01"],["payout-purpose","REMITTANCE"],["payout-expiry","2035-01-01T00:00:00Z"]])await fill(id,v);
+ await clickText("Submit authorized payout");await waitText("Confirm authorization and record the original references before submission.");
+ assert.equal(counts["/platform/payout/submit"]||0,0);
+ await evaluate("document.querySelector('#payout-retained').checked=true");await fill("payout-amount","100.01");
+ assert.equal(await evaluate("document.querySelector('#payout-retained').checked"),false);
+ await evaluate("document.querySelector('#payout-retained').checked=true");await clickText("Submit authorized payout");await waitText("PENDING_FUNDING");
+ assert.equal(counts["/platform/payout/submit"],1);
+ assert.equal(await evaluate("document.querySelector('#payout-card').value"),"");
+ assert.equal(await evaluate("document.body.innerText.includes('GHA-000000000-0')"),false);
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Submit authorized payout').disabled"),true);
  await dedicatedMode("fx-intake","Request an FX quote","Authorized FX intake workspace");
  assert.equal(await evaluate("document.querySelector('#platform-payout')===null"),true);
  for(const [id,v] of [["fx-quote-id",receipt],["fx-claim-id",second],["fx-business-id",missing],["fx-currency","USD"],["fx-amount","100.01"]])await fill(id,v);
@@ -266,7 +286,7 @@ try{
  assert.equal(counts["/platform/fx/request"],1);
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Request authorized quote').disabled"),true);
  await dedicatedMode("platform-only","Platform payment monitoring");
- assert.equal(await evaluate("document.querySelector('#fx-quote-id')===null"),true);
+ assert.equal(await evaluate("document.querySelector('#fx-quote-id,#payout-card')===null"),true);
  await fill("platform-payout",receipt);
  await evaluate("document.getElementById('platform-payout').parentElement.querySelector('button').click()");
  await waitText("Interbank settlement; beneficiary credit not yet attested");

@@ -89,11 +89,11 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest","platformPayoutSubmit"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
- if(actions.platformStatus&&actions.platformFxRequest)throw new Error("Separate platform intake and monitoring roles required");
+ if(["platformStatus","platformFxRequest","platformPayoutSubmit"].filter(k=>actions[k]).length>1)throw new Error("Separate platform intake and monitoring roles required");
  if(has(value,"governanceOperations")){
    if(!actions.governance||!Array.isArray(value.governanceOperations)||new Set(value.governanceOperations).size!==value.governanceOperations.length||
       value.governanceOperations.some(op=>!has(GOVERNANCE,op)))throw new Error("Invalid governance permissions");
@@ -641,5 +641,27 @@ export function parseFxRequestReceipt(payload,scope,command){
  if(result.absent||fields.get("Claim")!==claim||fields.get("Platform reference")!==platformReference||!source||
     source.length!==2||source[0]!==currency||!/^\d{1,20}(?:\.\d{1,4})?$/.test(source[1])||
     canonical(source[1])!==canonical(amount))throw new Error("FX receipt correlation mismatch");
+ return result;
+}
+
+export const PAYOUT_PURPOSES=Object.freeze(["REMITTANCE","CREATOR_EARNINGS","FREELANCER_EARNINGS","SALARY","MERCHANT_SETTLEMENT","GOVERNMENT_DISBURSEMENT","OTHER_APPROVED_PAYOUT"]);
+export function payoutInstruction(claim,ref,card,amount,purpose,expiry,quote){
+ reference(claim);reference(ref);
+ if(typeof card!=="string"||!/^GHA-\d{9}-\d$/.test(card)||
+    typeof amount!=="string"||!/^\d{1,16}(?:\.\d{1,4})?$/.test(amount)||!/[1-9]/.test(amount)||
+    !PAYOUT_PURPOSES.includes(purpose))throw new Error("Invalid payout terms");
+ if(typeof expiry!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3}(?:\d{3})?)?Z$/.test(expiry))throw new Error("Invalid payout expiry");
+ const millis=new Date(expiry);
+ if(!Number.isFinite(millis.getTime())||millis.toISOString().slice(0,19)!==expiry.slice(0,19)||
+    /\.000Z$|\.\d{3}000Z$/.test(expiry))throw new Error("Canonical UTC expiry required");
+ if(quote!=="")reference(quote);
+ return [claim,ref,card,amount,purpose,expiry,quote||"-"].join("|");
+}
+export function parsePayoutReceipt(payload,scope,claim,ref,amount,expiry){
+ reference(claim);reference(ref);
+ const result=parsePlatformStatus(payload,scope,ref,"payout"),fields=new Map(result.fields);
+ const exact=v=>{if(!/^\d{1,16}(?:\.\d{1,4})?$/.test(v))throw new Error("Invalid receipt amount");const [w,f=""]=v.split(".");return BigInt(w)*10000n+BigInt(f.padEnd(4,"0"));};
+ if(result.absent||fields.get("Claim")!==claim||fields.get("Expiry")!==expiry||
+    !fields.get("Amount")?.startsWith("GHS ")||exact(fields.get("Amount").slice(4))!==exact(amount))throw new Error("Payout receipt correlation mismatch");
  return result;
 }
