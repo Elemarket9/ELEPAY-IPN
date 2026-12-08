@@ -68,7 +68,7 @@ public final class PlatformClaimService{
                     respond(e,405,"{\"error\":\"method_not_allowed\"}");return;
                 }
                 String path=e.getRequestURI().getRawPath();
-                if(!Set.of("/v1/payouts","/v1/payouts/status","/v1/payouts/batches","/v1/payouts/batches/status","/v1/fx/quotes","/v1/fx/quotes/status").contains(path)){
+                if(!Set.of("/v1/payouts","/v1/payouts/status","/v1/payouts/batches","/v1/payouts/batches/status","/v1/fx/quotes","/v1/fx/quotes/status","/v1/webhooks/status").contains(path)){
                     respond(e,404,"{\"error\":\"not_found\"}");return;
                 }
                 var types=e.getRequestHeaders().get("Content-Type");
@@ -92,6 +92,9 @@ public final class PlatformClaimService{
                         String[] fields=body.split("\n",-1);
                         if(fields.length!=5||!fields[4].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?"))throw new IllegalArgumentException("FX format");
                         respond(e,202,json(service.requestFx(fingerprint,uuid(fields[0]),uuid(fields[1]),uuid(fields[2]),fields[3],new BigDecimal(fields[4]))));
+                    }else if(path.equals("/v1/webhooks/status")){
+                        var result=service.webhookStatus(fingerprint,uuid(body));
+                        if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
                     }else if(path.equals("/v1/fx/quotes/status")){
                         var result=service.fxStatus(fingerprint,uuid(body));
                         if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
@@ -136,6 +139,12 @@ public final class PlatformClaimService{
         var items=new StringJoiner(",","[","]");
         for(var item:b.items())items.add("{\"ordinal\":"+item.ordinal()+",\"reference\":\""+item.reference()+"\",\"payout\":"+json(item.status())+"}");
         return "{\"batchId\":\""+b.batch()+"\",\"items\":"+items+"}";
+    }
+    private static String json(PlatformClaims.WebhookStatus w){
+        if(!w.kind().matches("[A-Z_]+")||!w.state().matches("[A-Z_]+"))throw new IllegalStateException("webhook response encoding");
+        return "{\"eventId\":\""+w.event()+"\",\"claimId\":\""+w.claim()+"\",\"reference\":\""+w.reference()+
+            "\",\"kind\":\""+w.kind()+"\",\"occurredAt\":\""+w.occurred()+"\",\"attempts\":\""+w.attempts()+
+            "\",\"status\":\""+w.state()+"\",\"acknowledgedAt\":"+(w.acknowledged()==null?"null":"\""+w.acknowledged()+"\"")+"}";
     }
     private static String json(PlatformClaims.FxStatus q){
         if(!q.currency().matches("[A-Z]{3}")||!q.state().matches("[A-Z_]+"))throw new IllegalStateException("FX response encoding");

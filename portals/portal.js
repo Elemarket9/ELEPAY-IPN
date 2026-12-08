@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,7 +12,7 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -507,6 +507,48 @@ async function buildDurableTelemetry(token,signal){
   body.textContent="Verified durable financial observations unavailable.";
  }
 }
+function buildPlatform(token,signal){
+ if(!session.actions.platformStatus)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Platform payment monitoring"),el("p","Look up original references only. This workspace cannot create a payout, quote or batch, resend a webhook or release funds. Observations come from the existing platform API over mutual TLS; they are not independent settlement proofs.","muted"));
+ for(const [kind,title,description] of [["payout","Single payout","Original platform business reference UUID"],["batch","Payout batch","Original batch UUID"],["fx","FX quote","Original quote UUID"],["webhook","Webhook delivery","Original event UUID"]]){
+  const section=el("section",undefined,"inquiry"),input=el("input"),button=el("button","Check status","secondary"),result=el("div"),label=el("label",title);
+  input.id="platform-"+kind;input.maxLength=36;input.autocomplete="off";input.spellcheck=false;label.htmlFor=input.id;input.placeholder=description;
+  const group=el("div",undefined,"table-tools");group.append(input,button);section.append(label,el("p",description,"muted"),group,result);p.append(section);result.setAttribute("role","status");
+  let generation=0;
+  input.addEventListener("input",()=>{generation++;button.disabled=false;result.replaceChildren();});
+  async function check(){
+   if(token!==epoch||button.disabled)return;
+   let id;try{id=reference(input.value.trim());}catch{result.textContent="Enter the original canonical UUID.";return;}
+   const run=++generation;button.disabled=true;result.textContent="Retrieving status…";
+   try{
+    const raw=await readJson(sameOriginPath(session.actions.platformStatus,location.href),signal,kind+"|"+id,"platform-status");
+    if(token!==epoch||run!==generation)return;
+    const data=parsePlatformStatus(raw,session.identity.scope,id,kind);
+    result.replaceChildren(el("p","Observed at "+data.asOf,"muted"));
+    if(data.absent)result.append(el("p","No matching record. Outcome not established."));
+    else{
+     const dl=el("dl",undefined,"evidence");for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));result.append(dl);
+     if(data.rows.length){
+      const table=el("table"),thead=el("thead"),tr=el("tr");
+      for(const l of ["Item","Reference","Claim","Amount","State","Meaning","Expiry"]){const th=el("th",l);th.scope="col";tr.append(th);}
+      thead.append(tr);table.append(thead);const tbody=el("tbody");
+      for(const fields of data.rows){const row=el("tr");for(const v of fields)row.append(el("td",v));tbody.append(row);}
+      table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);result.append(wrap);
+     }
+     if(kind==="fx")result.append(el("p","Quote or binding is not proof of conversion or allocation.","muted"));
+     if(kind==="webhook")result.append(el("p","Acknowledgement is callback transport evidence only, not beneficiary credit.","muted"));
+    }
+   }catch(e){
+    if(token!==epoch||run!==generation)return;
+    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Platform access denied or scope mismatch.");return;}
+    result.textContent="Status unavailable. No financial outcome established.";
+   }finally{if(token===epoch&&run===generation)button.disabled=false;}
+  }
+  button.addEventListener("click",check);input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();check();}});
+ }
+ $("content").append(p);
+}
 async function openView(key){
  if(!session?.views.includes(key))return;
  const token=++epoch;aborter?.abort();aborter=new AbortController();const signal=aborter.signal;view=key;reset();
@@ -523,6 +565,7 @@ async function openView(key){
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
  if(key==="developer")buildDeveloper(token,signal);
+ if(key==="platform")buildPlatform(token,signal);
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
  if(token!==epoch)return;

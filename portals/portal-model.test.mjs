@@ -308,3 +308,22 @@ test("Ghana Card redemption inquiry correlates the attempt and never treats auth
  assert.equal(parseSession(f,base).inquiries.claimStatus,"/inquiry/claimStatus");
  assert.throws(()=>parseSession({...f,views:["developer"],endpoints:{}} ,base));
 });
+
+test("platform reads preserve exact statuses and scope without payout authority",async()=>{
+ const {parsePlatformStatus}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd",at="2026-01-01T00:00:00Z";
+ const payout={claimId:claim,amount:"12.5000",currency:"GHS",expiresAt:at,status:"INTERBANK_SETTLED"};
+ const p=(kind,body)=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference:id,kind,asOf:at,outcome:"found",bodyBase64:btoa(JSON.stringify(body))});
+ assert.match(parsePlatformStatus(p("payout",payout),"TEST-A",id,"payout").fields.find(x=>x[0]==="Meaning")[1],/not yet attested/);
+ assert.throws(()=>parsePlatformStatus(p("payout",payout),"OTHER",id,"payout"),ScopeError);
+ assert.throws(()=>parsePlatformStatus(p("batch",{batchId:claim,items:[{ordinal:1,reference:id,payout}]}),"TEST-A",id,"batch"));
+ const fx={quoteId:id,claimId:claim,reference:id,sourceCurrency:"USD",sourceAmount:"2.00",targetCurrency:"GHS",rate:null,grossGhs:null,markupBps:null,markupGhs:null,netGhs:null,expiresAt:null,status:"PENDING_QUOTE"};
+ assert.equal(parsePlatformStatus(p("fx",fx),"TEST-A",id,"fx").fields.find(x=>x[0]==="Status")[1],"PENDING_QUOTE");
+ assert.throws(()=>parsePlatformStatus(p("fx",{...fx,status:"BOUND"}),"TEST-A",id,"fx"));
+ const webhook={eventId:id,claimId:claim,reference:id,kind:"RESERVED",occurredAt:at,attempts:"1",status:"ACKNOWLEDGED",acknowledgedAt:at};
+ assert.equal(parsePlatformStatus(p("webhook",webhook),"TEST-A",id,"webhook").fields.find(x=>x[0]==="Delivery state")[1],"ACKNOWLEDGED");
+ assert.throws(()=>parsePlatformStatus(p("webhook",{...webhook,acknowledgedAt:null}),"TEST-A",id,"webhook"));
+ const s=fixture();s.views=["platform"];s.endpoints={platform:{}};s.actions={platformStatus:"/platform/status"};
+ assert.equal(parseSession(s,base).actions.platformStatus,"/platform/status");
+ assert.throws(()=>parseSession({...s,views:["platform","participant"]},base));
+});

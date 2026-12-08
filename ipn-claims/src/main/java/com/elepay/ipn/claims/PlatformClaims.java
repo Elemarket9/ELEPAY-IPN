@@ -116,6 +116,23 @@ public final class PlatformClaims{
             }
         });
     }
+    public record WebhookStatus(UUID event,UUID claim,UUID reference,String kind,Instant occurred,long attempts,String state,Instant acknowledged){}
+    public Optional<WebhookStatus> webhookStatus(String cert,UUID event)throws Exception{
+        Objects.requireNonNull(event);
+        return transaction(c->{
+            scope(c,cert);
+            try(var p=c.prepareStatement("SELECT * FROM public.claim_platform_webhook_status(?,?)")){
+                p.setString(1,cert);p.setObject(2,event);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                try(var r=p.executeQuery()){
+                    if(!r.next())return Optional.empty();
+                    var ack=r.getObject("acknowledged_at",OffsetDateTime.class);
+                    return Optional.of(new WebhookStatus(r.getObject("event_id",UUID.class),r.getObject("claim_id",UUID.class),
+                        r.getObject("platform_reference",UUID.class),r.getString("kind"),r.getObject("occurred_at",OffsetDateTime.class).toInstant(),
+                        r.getLong("attempts"),r.getString("state"),ack==null?null:ack.toInstant()));
+                }
+            }
+        });
+    }
     private static FxStatus fxRow(ResultSet r)throws SQLException{
         var expiry=r.getObject("expires_at",OffsetDateTime.class);
         return new FxStatus(r.getObject("quote_id",UUID.class),r.getObject("claim_id",UUID.class),r.getObject("platform_reference",UUID.class),

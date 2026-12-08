@@ -1,5 +1,6 @@
 // UI schema and validation only. No financial data, credentials or deployment URLs.
 export const VIEWS = Object.freeze({
+ platform:{title:"Platform payouts",description:"Monitor authorized payouts, batches, FX quotes and webhook delivery evidence.",sections:[]},
  registrar:{title:"Institutional onboarding",description:"Verify a public credential proof against an independently issued challenge.",sections:[]},
  participant:{title:"Institution overview",description:"Monitor your institution's authorized transactions, liquidity and risk alerts.",sections:["liquidity","events","risk","liquidityAlerts","directory","statements","certificates"]},
  operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","durableTelemetry","participants","settlements","incidents","governance","reconciliation","certificates"]},
@@ -88,7 +89,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(key==="platformStatus"&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -558,4 +559,66 @@ function parseClaimStatus(p,scope,id){
  ["Claim amount",display(d.amount,"money","GHS")],["Route",d.route],["Recorded state",d.state],
  ["Meaning",CLAIM_STATES[d.state]],["Authorization usable until",d.usableUntil],["Attested credit time",d.paidAt??"Unavailable"]
  ]};
+}
+
+const PLATFORM_STATES=Object.freeze({
+ PENDING_FUNDING:"Awaiting funding",AWAITING_FX_EXECUTION:"Awaiting attested FX execution",FUNDING_AUTHORIZED:"Funding authorized; not reserved",
+ RESERVED:"Reserved; not beneficiary credit",INTENT_EXPIRED:"Intent expired",EXPIRY_PENDING_RELEASE:"Expiry pending release",EXPIRED:"Expired hold released",
+ INTERBANK_PENDING:"Interbank pending",PENDING_INQUIRY:"Inquiry required; do not retry",INTERBANK_SETTLED:"Interbank settlement; beneficiary credit not yet attested",
+ REJECTED:"Interbank rejection; not beneficiary credit",BENEFICIARY_CREDIT_ATTESTED:"Beneficiary credit attested",
+ LOCAL_PENDING:"Local processing; do not retry",LOCAL_CREDIT_ATTESTED:"Local credit attested; hold completion pending",
+ LOCAL_COMPLETED:"Local completion recorded",LOCAL_NONCREDIT_ATTESTED:"Not credited; funds remain held, no retry"
+});
+export function parsePlatformStatus(p,scope,id,kind){
+ requireScope(p,scope);reference(id);
+ const instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ const decimal=v=>typeof v==="string"&&/^[0-9]{1,20}(?:\.[0-9]{1,8})?$/.test(v);
+ if(!object(p)||p.schema!=="ipn-platform-status-v1"||p.kind!==kind||p.reference!==id||!instant(p.asOf)||
+    !["payout","batch","fx","webhook"].includes(kind)||!["found","absent"].includes(p.outcome)||
+    typeof p.bodyBase64!=="string"||p.bodyBase64.length>350000)throw new Error("Invalid platform status envelope");
+ if(p.outcome==="absent"){
+  if(p.bodyBase64!=="")throw new Error("Unexpected absent data");
+  return {asOf:p.asOf,absent:true,fields:[],rows:[]};
+ }
+ const data=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(atob(p.bodyBase64),c=>c.charCodeAt(0))));
+ if(!object(data))throw new Error("Invalid platform data");
+ function payout(d){
+  if(!object(d)||!decimal(d.amount)||!/[1-9]/.test(d.amount)||d.currency!=="GHS"||!instant(d.expiresAt)||!has(PLATFORM_STATES,d.status))throw new Error("Invalid payout");
+  return {claim:reference(d.claimId),amount:"GHS "+d.amount,state:d.status,meaning:PLATFORM_STATES[d.status],expires:d.expiresAt};
+ }
+ let fields=[],rows=[];
+ if(kind==="payout"){
+  const d=payout(data);fields=[["Platform reference",id],["Claim",d.claim],["Amount",d.amount],["Status",d.state],["Meaning",d.meaning],["Expiry",d.expires]];
+ }else if(kind==="batch"){
+  if(reference(data.batchId)!==id||!Array.isArray(data.items)||data.items.length<1||data.items.length>100)throw new Error("Invalid batch");
+  const refs=new Set(),claims=new Set();
+  rows=data.items.map((item,i)=>{
+   if(!object(item)||item.ordinal!==i+1)throw new Error("Invalid batch item");
+   const ref=reference(item.reference),d=payout(item.payout);
+   if(refs.has(ref)||claims.has(d.claim))throw new Error("Duplicate batch item");refs.add(ref);claims.add(d.claim);
+   return [String(item.ordinal),ref,d.claim,d.amount,d.state,d.meaning,d.expires];
+  });
+  fields=[["Batch",id],["Items",String(rows.length)]];
+ }else if(kind==="fx"){
+  const states=["PENDING_QUOTE","REQUEST_EXPIRED","QUOTED","QUOTE_UNAVAILABLE","BOUND"];
+  if(reference(data.quoteId)!==id||!states.includes(data.status)||typeof data.sourceCurrency!=="string"||!/^[A-Z]{3}$/.test(data.sourceCurrency)||
+     data.targetCurrency!=="GHS"||!decimal(data.sourceAmount)||!/[1-9]/.test(data.sourceAmount))throw new Error("Invalid FX status");
+  const quoted=["QUOTED","QUOTE_UNAVAILABLE","BOUND"].includes(data.status);
+  const terms=[data.rate,data.grossGhs,data.markupGhs,data.netGhs];
+  if(quoted?(!terms.every(decimal)||!Number.isSafeInteger(data.markupBps)||data.markupBps<0||data.markupBps>10000||!instant(data.expiresAt)):
+     (terms.some(v=>v!==null)||data.markupBps!==null||data.expiresAt!==null))throw new Error("Invalid FX terms");
+  fields=[["Quote",id],["Claim",reference(data.claimId)],["Platform reference",reference(data.reference)],["Status",data.status],
+   ["Source amount",data.sourceCurrency+" "+data.sourceAmount],["Rate (GHS per source unit)",data.rate??"Unavailable"],
+   ["Gross GHS",data.grossGhs??"Unavailable"],["Markup (basis points)",String(data.markupBps??"Unavailable")],
+   ["Markup GHS",data.markupGhs??"Unavailable"],["Net GHS",data.netGhs??"Unavailable"],["Expiry",data.expiresAt??"Unavailable"]];
+ }else{
+  const states=["QUEUED","LEASED","RETRY_SCHEDULED","PENDING_RETRY","ACKNOWLEDGED"];
+  if(reference(data.eventId)!==id||!states.includes(data.status)||typeof data.kind!=="string"||!/^[A-Z_]{1,64}$/.test(data.kind)||
+     !instant(data.occurredAt)||typeof data.attempts!=="string"||!/^(0|[1-9][0-9]{0,18})$/.test(data.attempts)||
+     (data.status==="ACKNOWLEDGED"?!instant(data.acknowledgedAt):data.acknowledgedAt!==null)||
+     (data.status==="QUEUED")!==(data.attempts==="0"))throw new Error("Invalid webhook status");
+  fields=[["Event",id],["Claim",reference(data.claimId)],["Platform reference",reference(data.reference)],["Event type",data.kind],
+   ["Occurred",data.occurredAt],["Delivery state",data.status],["Attempts",data.attempts],["Acknowledged",data.acknowledgedAt??"Unavailable"]];
+ }
+ return {asOf:p.asOf,absent:false,fields,rows};
 }

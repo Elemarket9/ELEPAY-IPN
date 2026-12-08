@@ -126,7 +126,7 @@ public final class ParticipantClient {
         var values=h.allValues(name);if(values.size()!=1)throw new GeneralSecurityException("missing or ambiguous response proof");
         return values.getFirst();
     }
-    private static HttpResponse.BodySubscriber<byte[]> boundedReply(){
+    static HttpResponse.BodySubscriber<byte[]> boundedReply(){
         var delegate=HttpResponse.BodySubscribers.ofByteArray();
         return new HttpResponse.BodySubscriber<>(){
             private Flow.Subscription subscription;private long received;private boolean failed;
