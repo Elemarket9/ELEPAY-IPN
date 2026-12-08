@@ -12,7 +12,7 @@ import java.util.*;
 public final class EvidencePublication {
     private EvidencePublication(){}
     private static String purpose(SigningDomain domain,String kind){
-        if(!Set.of("reconciliation","incidents").contains(kind))throw new IllegalArgumentException("kind");
+        if(!Set.of("reconciliation","incidents","participant-lifecycle").contains(kind))throw new IllegalArgumentException("kind");
         return domain.statement("OBSERVATION-"+kind.toUpperCase(Locale.ROOT));
     }
     public record Writer(String kind,String key,Path output,ResponseSigningBackend signer,SigningDomain domain){
@@ -47,6 +47,17 @@ public final class EvidencePublication {
     }
     public static String read(Path file,String kind,String scope,String key,PublicKey pq,PublicKey ec,
             Instant now,Duration age,Instant validFrom,Instant validUntil,SigningDomain domain)throws Exception{
+        var result=verified(file,kind,key,pq,ec,now,age,validFrom,validUntil,domain);
+        UUID id=UUID.fromString(scope);if(!id.toString().equals(scope))throw new IllegalArgumentException("scope");
+        return "{\"schema\":\"ipn-portal-observation-v1\",\"scope\":\""+id+"\",\"section\":\""+kind+
+            "\",\"asOf\":\""+result.observed()+"\",\"dataBase64\":\""+Base64.getEncoder().encodeToString(result.payload())+"\"}";
+    }
+    public record Verified(Instant observed,byte[] payload){
+        public Verified{payload=payload.clone();}
+        @Override public byte[] payload(){return payload.clone();}
+    }
+    public static Verified verified(Path file,String kind,String key,PublicKey pq,PublicKey ec,
+            Instant now,Duration age,Instant validFrom,Instant validUntil,SigningDomain domain)throws Exception{
         byte[] raw;try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){raw=in.readNBytes(524289);}
         if(raw.length>524288)throw new IOException("observation size");
         String[] p=new String(raw,StandardCharsets.US_ASCII).split("\n",-1);
@@ -60,9 +71,7 @@ public final class EvidencePublication {
         if(!verify("ML-DSA-65",pq,message,b.decode(p[4]))||!verify("SHA256withECDSA",ec,message,b.decode(p[5])))
             throw new GeneralSecurityException("observation signature");
         byte[] payload=b.decode(p[3]);if(payload.length==0||payload.length>262144)throw new IOException("observation payload");
-        UUID id=UUID.fromString(scope);if(!id.toString().equals(scope))throw new IllegalArgumentException("scope");
-        return "{\"schema\":\"ipn-portal-observation-v1\",\"scope\":\""+id+"\",\"section\":\""+kind+
-            "\",\"asOf\":\""+observed+"\",\"dataBase64\":\""+Base64.getEncoder().encodeToString(payload)+"\"}";
+        return new Verified(observed,payload);
     }
     private static boolean verify(String algorithm,PublicKey key,byte[] message,byte[] signature)throws GeneralSecurityException{
         var s=Signature.getInstance(algorithm);s.initVerify(key);s.update(message);return s.verify(signature);

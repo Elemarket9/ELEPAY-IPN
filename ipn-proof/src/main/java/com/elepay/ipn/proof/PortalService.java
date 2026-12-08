@@ -73,6 +73,15 @@ public final class PortalService {
         boolean registrar=c.p.containsKey("onboarding.challenge.directory");
         boolean cases=c.p.containsKey("onboarding.cases.directory");
         boolean compliance=c.p.containsKey("onboarding.review.directory");
+        boolean tracking=c.p.containsKey("onboarding.tracking.directory");
+        if(tracking&&!compliance)throw new IllegalArgumentException("tracking requires compliance workspace");
+        if(tracking){
+            Path source=c.path("onboarding.tracking.directory");
+            if(!Files.isDirectory(source,LinkOption.NOFOLLOW_LINKS)||!Files.getFileStore(source).isReadOnly())
+                throw new IllegalArgumentException("read-only tracking evidence mount required");
+            c.path("onboarding.scheme.trust.file");c.path("onboarding.lifecycle.trust.file");
+            c.number("onboarding.lifecycle.max.age.seconds",1,604800);
+        }
         if(compliance&&(!registrar||!cases))throw new IllegalArgumentException("compliance requires registrar case intake");
         if(compliance){
             Path artifacts=c.path("onboarding.artifacts.directory");
@@ -126,13 +135,36 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,registrar?registrarManifest(account,c.get("environment.label"),cases,compliance):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
             }
             if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
                 json(x,200,readObservation(c,kind,account.scope));return;
             }
             if(registrar){
+                if(tracking&&"/onboarding/tracking".equals(path)){
+                    if(!"POST".equals(method)||query!=null)throw new Denied(404);
+                    if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                        !"onboarding-tracking".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                        !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                    String[] fields=body(x).split("\\|",-1);
+                    if(fields.length!=2)throw new Denied(400);
+                    String ref=uuid(fields[1]);Instant now=Instant.now();
+                    audit(account.user,"onboarding.tracking");
+                    Path source=c.path("onboarding.tracking.directory"),caseDir=c.path("onboarding.cases.directory");
+                    if("attestation".equals(fields[0])){
+                        var proof=OnboardingReview.historicalProof(caseDir,c.path("onboarding.review.directory"),
+                            c.path("onboarding.artifacts.directory"),ref,SigningDomain.current(),now);
+                        var trust=OnboardingTracking.trust(c.path("onboarding.scheme.trust.file"),now);
+                        json(x,200,OnboardingTracking.attestation(source,account.scope,ref,proof,trust,now));return;
+                    }
+                    if("lifecycle".equals(fields[0])){
+                        var trust=OnboardingTracking.trust(c.path("onboarding.lifecycle.trust.file"),now);
+                        json(x,200,OnboardingTracking.lifecycle(source,account.scope,ref,OnboardingCases.participant(caseDir,ref),
+                            trust,now,Duration.ofSeconds(c.number("onboarding.lifecycle.max.age.seconds",1,604800)),SigningDomain.current()));return;
+                    }
+                    throw new Denied(400);
+                }
                 if(compliance&&"/onboarding/compliance".equals(path)){
                     if(!"POST".equals(method)||query!=null)throw new Denied(404);
                     if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
@@ -298,11 +330,12 @@ public final class PortalService {
     private static boolean registrarPermission(String permission){
         return Set.of("onboarding.verify","onboarding.maker","onboarding.checker").contains(permission);
     }
-    private static String registrarManifest(Staff a,String environment,boolean cases,boolean compliance){
+    private static String registrarManifest(Staff a,String environment,boolean cases,boolean compliance,boolean tracking){
         var actions=new StringJoiner(",","{","}");
         if(a.sections.contains("onboarding.verify"))actions.add("\"onboarding\":\"/onboarding/verify\"");
         if(cases)actions.add("\"onboardingCase\":\"/onboarding/case\"");
         if(compliance)actions.add("\"onboardingCompliance\":\"/onboarding/compliance\"");
+        if(tracking)actions.add("\"onboardingTracking\":\"/onboarding/tracking\"");
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
             "\",\"views\":[\"registrar\"],\"endpoints\":{},\"actions\":"+actions+

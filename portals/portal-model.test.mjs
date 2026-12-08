@@ -205,3 +205,16 @@ test("handoff accepts only scoped matching proof and current evidence",async()=>
  assert.throws(()=>parseHandoff({...p,state:"ATTESTED"},"TEST-A",ref,true));
  assert.throws(()=>parseHandoff({...p,challengeExpires:p.asOf},"TEST-A",ref,true));
 });
+
+test("tracking separates registry state and credential validity and rejects mismatched scopes",async()=>{
+ const {parseTracking}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",base={scope:"TEST-A",reference:id,participant:"BANK-A",asOf:"2026-01-02T00:00:00Z"};
+ const registry={...base,schema:"ipn-portal-lifecycle-status-v1",registryState:"ACTIVE"};
+ const att={...base,schema:"ipn-portal-attestation-status-v1",keyId:"key-1",authorityKeyId:"scheme-1",proofDigest:"a".repeat(64),validFrom:"2026-01-01T00:00:00Z",validUntil:"2026-01-03T00:00:00Z",intervalState:"VALID_INTERVAL"};
+ assert.deepEqual(parseTracking(registry,"TEST-A",id,"lifecycle").at(-1),["Reported registry state","ACTIVE"]);
+ assert.deepEqual(parseTracking(att,"TEST-A",id,"attestation").at(-1),["Validity interval","VALID_INTERVAL"]);
+ assert.throws(()=>parseTracking(registry,"OTHER",id,"lifecycle"),ScopeError);
+ assert.throws(()=>parseTracking(att,"TEST-A",id,"lifecycle"));
+ assert.throws(()=>parseTracking({...att,intervalState:"ACTIVATED"},"TEST-A",id,"attestation"));
+ assert.throws(()=>parseTracking({...att,validUntil:att.asOf},"TEST-A",id,"attestation"));
+});

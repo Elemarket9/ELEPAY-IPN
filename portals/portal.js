@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,7 +12,7 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -328,6 +328,38 @@ function buildCompliance(token,signal){
  id.addEventListener("input",()=>{loaded=null;controls.replaceChildren();result.replaceChildren();});
  lookup.addEventListener("click",()=>{try{const ref=reference(id.value.trim());request("lookup|"+ref,ref);}catch{result.textContent="Enter a canonical case UUID.";}});
 }
+function buildTracking(token,signal){
+ if(!session.actions.onboardingTracking)return;
+ const p=el("article",undefined,"panel"),input=el("input"),button=el("button","Retrieve independent evidence","secondary"),output=el("div");
+ input.id="tracking-case";input.maxLength=36;input.autocomplete="off";
+ const label=el("label","Original case UUID");label.htmlFor=input.id;
+ p.append(el("h2","Provisioning and credential tracking"),el("p","Credential attestation and reported registry lifecycle are separate observations. Neither proves current TLS enrollment, key revocation status, routability or payment readiness.","muted"),label,input,button,output);
+ output.setAttribute("role","status");$("content").append(p);
+ let generation=0;
+ input.addEventListener("input",()=>{generation++;button.disabled=false;output.replaceChildren();});
+ button.addEventListener("click",async()=>{
+  if(token!==epoch||button.disabled)return;
+  let ref;try{ref=reference(input.value.trim());}catch{output.textContent="Enter a canonical case UUID.";return;}
+  const run=++generation;button.disabled=true;output.replaceChildren();
+  try{
+   for(const [kind,title] of [["attestation","Scheme credential attestation"],["lifecycle","Signed registry observation"]]){
+    if(token!==epoch||run!==generation)return;
+    const section=el("section",undefined,"inquiry"),result=el("div","Retrieving evidence…");section.append(el("h3",title),result);output.append(section);
+    try{
+     const raw=await readJson(sameOriginPath(session.actions.onboardingTracking,location.href),signal,kind+"|"+ref,"onboarding-tracking");
+     if(token!==epoch||run!==generation)return;
+     const fields=parseTracking(raw,session.identity.scope,ref,kind),dl=el("dl",undefined,"evidence");
+     for(const [l,v] of fields)dl.append(el("dt",l),el("dd",v));
+     result.replaceChildren(dl);
+    }catch(e){
+     if(token!==epoch||run!==generation)return;
+     if(e instanceof AccessError||e instanceof ScopeError){invalidate("Tracking access denied or scope mismatch.");return;}
+     result.textContent="Evidence missing, invalid or stale. Status not established.";
+    }
+   }
+  }finally{if(token===epoch&&run===generation)button.disabled=false;}
+ });
+}
 function buildOnboarding(token,signal){
  if(!session.actions.onboarding)return;
  const panel=el("article",undefined,"panel");
@@ -381,7 +413,7 @@ async function openView(key){
  }
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
- if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);}
+ if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  const work=spec.sections.map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}

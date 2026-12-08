@@ -88,6 +88,17 @@ public final class OnboardingReview {
         requireReviewed(maker,checker,proof.digest());
         return proof;
     }
+    /** Historical observation only, never used to authorize a new review or signing. */
+    static OnboardingRequest.Verified historicalProof(Path cases,Path reviews,Path artifacts,String ref,SigningDomain domain,Instant now)throws Exception{
+        OnboardingCases.requireDirectory(reviews);uuid(ref);
+        String digest=OnboardingCases.digest(cases,ref);
+        Entry maker=optional(reviews.resolve(ref+".maker")),checker=optional(reviews.resolve(ref+".checker"));
+        validate(ref,digest,maker,checker);
+        if(checker==null||checker.at.isAfter(now))throw new IllegalArgumentException("valid recorded review time required");
+        var proof=OnboardingHandoff.verify(cases,artifacts,ref,domain,checker.at);
+        requireReviewed(maker,checker,proof.digest());
+        return proof;
+    }
     private static void requireReviewed(Entry maker,Entry checker,String proofDigest){
         if(maker==null||checker==null||!"RECOMMEND".equals(maker.decision)||!"CONCUR".equals(checker.decision)||
             !maker.proofDigest.equals(proofDigest)||!checker.proofDigest.equals(proofDigest))

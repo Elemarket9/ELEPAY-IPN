@@ -87,7 +87,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(["onboarding","onboardingCase","onboardingCompliance"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -375,4 +375,24 @@ export function parseHandoff(payload,scope,id,reviewed){
  return {digest:payload.proofDigest,fields:[["Participant",payload.participant],["Key ID",payload.keyId],
  ["Challenge",payload.challengeId],["Verified request SHA-256",payload.proofDigest],["Challenge expires",payload.challengeExpires],
  ["Credential valid until",payload.validUntil],["Verified at",payload.asOf]]};
+}
+
+export function parseTracking(payload,scope,id,kind){
+ requireScope(payload,scope);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!["attestation","lifecycle"].includes(kind)||!object(payload)||payload.scope!==scope||payload.reference!==reference(id)||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.participant)||!time(payload.asOf))throw new Error("Invalid tracking evidence");
+ const fields=[["Participant",payload.participant],["Observed at",payload.asOf]];
+ if(kind==="lifecycle"){
+  if(payload.schema!=="ipn-portal-lifecycle-status-v1"||typeof payload.registryState!=="string"||!/^[A-Z][A-Z0-9_]{0,63}$/.test(payload.registryState))throw new Error("Invalid registry evidence");
+  return [...fields,["Reported registry state",payload.registryState]];
+ }
+ const idOk=v=>typeof v==="string"&&/^[A-Za-z0-9._-]{1,64}$/.test(v);
+ if(payload.schema!=="ipn-portal-attestation-status-v1"||!idOk(payload.keyId)||!idOk(payload.authorityKeyId)||
+    typeof payload.proofDigest!=="string"||!/^[a-f0-9]{64}$/.test(payload.proofDigest)||
+    !time(payload.validFrom)||!time(payload.validUntil)||Date.parse(payload.validFrom)>=Date.parse(payload.validUntil))throw new Error("Invalid attestation");
+ const state=Date.parse(payload.asOf)<Date.parse(payload.validFrom)?"NOT_YET_VALID":Date.parse(payload.asOf)<Date.parse(payload.validUntil)?"VALID_INTERVAL":"EXPIRED";
+ if(payload.intervalState!==state)throw new Error("Attestation interval mismatch");
+ return [...fields,["Credential key",payload.keyId],["Scheme authority key",payload.authorityKeyId],["Reviewed request digest",payload.proofDigest],
+ ["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Validity interval",state]];
 }

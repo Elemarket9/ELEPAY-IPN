@@ -27,7 +27,7 @@ public final class OnboardingHandoff {
             throw new GeneralSecurityException("challenge not bound to case and institution");
         return OnboardingRequest.verify(request,challenge,domain,now);
     }
-    private static String read(Path path,int limit)throws IOException{
+    static String read(Path path,int limit)throws IOException{
         SecretFiles.requirePrivate(path);
         try(var in=Files.newInputStream(path,LinkOption.NOFOLLOW_LINKS)){
             byte[] bytes=in.readNBytes(limit+1);
