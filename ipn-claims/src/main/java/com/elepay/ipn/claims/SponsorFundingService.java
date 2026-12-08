@@ -18,6 +18,7 @@ import java.util.concurrent.*;
 public final class SponsorFundingService {
     private SponsorFundingService(){}
     public static final String PATH="/v1/claims/funding";
+    public static final String STATUS_PATH="/v1/claims/funding/status";
     public static final int MAX_BODY=8192;
 
     public static ClaimFundingAuthorization.Request parse(byte[] body,String sponsor,String fingerprint){
@@ -37,6 +38,12 @@ public final class SponsorFundingService {
     public static byte[] encode(ClaimFundingAuthorization.Request r){
         return String.join("|",r.claim().toString(),r.request().toString(),r.keyId(),r.issued().toString(),r.intentDigest(),
             Base64.getEncoder().encodeToString(r.pq()),Base64.getEncoder().encodeToString(r.ec())).getBytes(StandardCharsets.US_ASCII);
+    }
+    public static UUID[] parseStatus(byte[] body){
+        if(body.length!=73)throw new IllegalArgumentException("status body size");
+        String[] parts=new String(body,StandardCharsets.US_ASCII).split("\\|",-1);
+        if(parts.length!=2)throw new IllegalArgumentException("status fields");
+        return new UUID[]{uuid(parts[0]),uuid(parts[1])};
     }
     private static UUID uuid(String s){UUID id=UUID.fromString(s);if(!id.toString().equals(s))throw new IllegalArgumentException("canonical UUID required");return id;}
     public static void main(String[] args)throws Exception{
@@ -62,6 +69,7 @@ public final class SponsorFundingService {
             }
         }
         var authority=new ClaimFundingAuthority(db,domain,anchor);
+        var reads=new SponsorFundingReads(db,domain);
         String bind=PlatformClaimService.req(p,"bind.host");
         if(!bind.matches("[0-9a-fA-F:.]+"))throw new IllegalArgumentException("literal private bind required");
         InetAddress address=InetAddress.getByName(bind);
@@ -83,11 +91,11 @@ public final class SponsorFundingService {
         var executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),new ThreadPoolExecutor.AbortPolicy());
         server.setExecutor(executor);
         var limiter=new Rate(rate);
-        server.createContext("/",e->handle(e,sponsor,pin,limiter,authority));
+        server.createContext("/",e->handle(e,sponsor,pin,limiter,authority,reads));
         Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);executor.shutdownNow();}));
         server.start();
     }
-    private static void handle(HttpExchange e,String sponsor,String pin,Rate limiter,ClaimFundingAuthority authority)throws IOException{
+    private static void handle(HttpExchange e,String sponsor,String pin,Rate limiter,ClaimFundingAuthority authority,SponsorFundingReads reads)throws IOException{
         try(e){
             e.getResponseHeaders().set("Cache-Control","no-store");
             e.getResponseHeaders().set("X-Content-Type-Options","nosniff");
@@ -101,15 +109,22 @@ public final class SponsorFundingService {
                     error(e,403,"forbidden");return;
                 }
                 if(!limiter.allow()){error(e,429,"rate_limited");return;}
-                if(!"POST".equals(e.getRequestMethod())||!PATH.equals(e.getRequestURI().getRawPath())||e.getRequestURI().getRawQuery()!=null){
+                String path=e.getRequestURI().getRawPath();
+                if(!"POST".equals(e.getRequestMethod())||!Set.of(PATH,STATUS_PATH).contains(path)||e.getRequestURI().getRawQuery()!=null){
                     error(e,404,"not_found");return;
                 }
                 var types=e.getRequestHeaders().get("Content-Type");
                 if(types==null||types.size()!=1||!"text/plain; charset=us-ascii".equalsIgnoreCase(types.getFirst())){
                     error(e,415,"unsupported_media_type");return;
                 }
-                byte[] bytes=e.getRequestBody().readNBytes(MAX_BODY+1);
+                byte[] bytes=e.getRequestBody().readNBytes((STATUS_PATH.equals(path)?73:MAX_BODY)+1);
                 try{
+                    if(STATUS_PATH.equals(path)){
+                        var ids=parseStatus(bytes);
+                        var status=reads.status(sponsor,fingerprint,ids[0],ids[1]);
+                        if(status.isEmpty())error(e,404,"not_found");else respond(e,200,status.orElseThrow().json());
+                        return;
+                    }
                     var request=parse(bytes,sponsor,fingerprint);
                     var receipt=authority.authorize(request);
                     if(!request.claim().equals(receipt.claim())||!"AUTHORIZED_NOT_RESERVED".equals(receipt.state()))
