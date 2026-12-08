@@ -555,10 +555,23 @@ function buildPlatform(token,signal){
      const dl=el("dl",undefined,"evidence");for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));result.append(dl);
      if(data.rows.length){
       const table=el("table"),thead=el("thead"),tr=el("tr");
-      for(const l of ["Item","Reference","Claim","Amount","State","Meaning","Expiry"]){const th=el("th",l);th.scope="col";tr.append(th);}
+      for(const l of ["Item","Reference","Claim","Amount","State","Meaning","Expiry","Details"]){const th=el("th",l);th.scope="col";tr.append(th);}
       thead.append(tr);table.append(thead);const tbody=el("tbody");
-      for(const fields of data.rows){const row=el("tr");for(const v of fields)row.append(el("td",v));tbody.append(row);}
+      for(const fields of data.rows){
+       const row=el("tr");for(const v of fields)row.append(el("td",v));
+       const cell=el("td"),open=el("button","Inspect payout","secondary");
+       open.addEventListener("click",()=>populateAuthorizedField($("platform-payout"),reference(fields[1])));
+       cell.append(open);row.append(cell);tbody.append(row);
+      }
       table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);result.append(wrap);
+     }
+     if(kind==="fx"||kind==="webhook"){
+      const correlated=data.fields.find(([label])=>label==="Platform reference")?.[1];
+      if(correlated){
+       const open=el("button","Inspect related payout","secondary");
+       open.addEventListener("click",()=>populateAuthorizedField($("platform-payout"),reference(correlated)));
+       result.append(open);
+      }
      }
      if(kind==="fx")result.append(el("p","Quote or binding is not proof of conversion or allocation.","muted"));
      if(kind==="webhook")result.append(el("p","Acknowledgement is callback transport evidence only, not beneficiary credit.","muted"));
