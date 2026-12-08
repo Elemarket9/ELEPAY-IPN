@@ -4,6 +4,7 @@ import com.elepay.ipn.kernel.HybridVerifier;
 import com.elepay.ipn.kernel.NativeResponseSigner;
 import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.kernel.ProtocolLimits;
+import com.elepay.ipn.kernel.ParticipantProtocol;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.ByteBuffer;
@@ -29,6 +30,11 @@ public final class ParticipantClient {
         RISK_ALERTS("/v1/risk/customer-alerts","ipn.customer.alerts"),
         REVIEW("/v1/risk/customer-review","ipn.customer.review"),
         REVIEW_STATUS("/v1/risk/customer-review/status","ipn.customer.review.status"),
+        CLAIM_LOOKUP("/v1/claims/lookup","ipn.claim.lookup"),
+        CLAIM_REDEEM("/v1/claims/redeem","ipn.claim.redeem"),
+        CLAIM_CREDIT("/v1/claims/credit","ipn.claim.credit.submit"),
+        CLAIM_RESULT("/v1/claims/result","ipn.claim.result"),
+        CLAIM_LOCAL_DISPATCH("/v1/claims/local-dispatch","ipn.claim.local.dispatch"),
         CLAIM_STATUS("/v1/claims/status","ipn.claim.status");
         private final String path, code;
         Operation(String path,String code){this.path=path;this.code=code;}
@@ -90,22 +96,28 @@ public final class ParticipantClient {
     }
     private Prepared prepareWithId(Operation op,byte[] body,UUID id)throws GeneralSecurityException{
         var msg=new HybridVerifier.Message(participant,keyId,op.code,id,clock.instant(),body);
-        if(!op.path.equals("/v1/messages")&&body.length>ProtocolLimits.MAX_COMMAND_BYTES)
-            throw new IllegalArgumentException("command too large");
+        requireCommand(op,msg.body());
         byte[] input=HybridVerifier.signingInput(msg,domain);
         return new Prepared(op,msg,signer.pq(input.clone()),signer.ec(input.clone()));
+    }
+    private static void requireCommand(Operation op,byte[] body){
+        if(op.code.startsWith("ipn.claim."))ParticipantProtocol.validateBody(op.code,body);
+        else if(!op.path.equals("/v1/messages")&&body.length>ProtocolLimits.MAX_COMMAND_BYTES)
+            throw new IllegalArgumentException("command too large");
     }
     public VerifiedResponse send(Prepared prepared)throws java.io.IOException,InterruptedException,GeneralSecurityException{
         var m=prepared.message();
         if(!participant.equals(m.participant())||!keyId.equals(m.keyId())||
             Duration.between(clock.instant(),m.timestamp()).abs().compareTo(ProtocolLimits.MAX_SIGNATURE_SKEW)>0)
             throw new GeneralSecurityException("wrong participant/key or stale envelope; query original request status");
+        var body=m.body();
+        requireCommand(prepared.operation(),body);
         var b64=Base64.getEncoder();
         var request=HttpRequest.newBuilder(origin.resolve(prepared.operation().path)).timeout(timeout)
             .header("Content-Type","application/octet-stream").header("X-IPN-Operation",m.operation())
             .header("X-IPN-Key",m.keyId()).header("X-IPN-Request",m.requestId().toString())
             .header("X-IPN-Time",m.timestamp().toString()).header("X-IPN-PQ",b64.encodeToString(prepared.pq()))
-            .header("X-IPN-EC",b64.encodeToString(prepared.ec())).POST(HttpRequest.BodyPublishers.ofByteArray(m.body())).build();
+            .header("X-IPN-EC",b64.encodeToString(prepared.ec())).POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
         var response=sendBounded(http,request,timeout);
         try{
             var h=response.headers();String id=one(h,"X-IPN-Response-Key");

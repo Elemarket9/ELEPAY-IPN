@@ -38,6 +38,11 @@ public final class DeveloperIntegration {
                 case RISK_ALERTS -> "Decimal cursor; own customer risk alerts";
                 case REVIEW -> "Exact bank review command; dedicated authority required";
                 case REVIEW_STATUS -> "Original review request UUID";
+                case CLAIM_LOOKUP -> "Signed recipient identity and lookup evidence; admission is queued";
+                case CLAIM_REDEEM -> "Signed identity and destination ownership evidence; admission is queued";
+                case CLAIM_CREDIT -> "Receiving institution credit evidence; admission is queued";
+                case CLAIM_RESULT -> "Original claim submission request UUID; scoped result";
+                case CLAIM_LOCAL_DISPATCH -> "Original claim attempt UUID; authorized sponsor only";
                 case CLAIM_STATUS -> "Original claim attempt UUID; sponsor or receiving institution only";
             };
             rows.add("{\"method\":\"POST\",\"path\":\""+op.path()+"\",\"operation\":\""+op.code()+"\",\"description\":\""+description+"\"}");
