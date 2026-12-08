@@ -35,3 +35,31 @@ footer{color:var(--muted);border-top:1px solid var(--line);padding:18px 4%;font-
 .record-detail{color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:14px;padding:24px;width:min(620px,calc(100% - 32px));max-height:85dvh;overflow:auto;box-shadow:0 16px 60px #14283c30}.record-detail::backdrop{background:#10283e80}.record-detail .evidence{margin:20px 0}.record-detail .evidence dt,.record-detail .evidence dd{padding-bottom:8px;border-bottom:1px solid var(--line)}
 
 .governance-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto;background:#f4f7fa;padding:12px;border-radius:8px;font:13px/1.6 ui-monospace,monospace}
+
+/* Consistent accessible controls, including standalone onboarding and compliance forms. */
+.panel input:not([type="checkbox"]):not([type="radio"]),.panel select,.panel textarea{
+ font:inherit;color:var(--ink);border:1px solid #a9bccb;border-radius:8px;background:#fff;padding:10px 12px;max-width:100%;min-width:0;min-height:42px
+}
+.panel input[type="file"]{width:100%;overflow:hidden}
+.panel label{font-weight:600;overflow-wrap:anywhere}
+.panel :is(input,select,textarea):focus-visible{outline:3px solid #197cbe;outline-offset:3px}
+.panel > label,.panel > div:not(.table-tools):not(.panel-head):not(.table-scroll):not(.table-wrap) > label{display:block;margin:12px 0 5px}
+.panel > :is(input:not([type="checkbox"]):not([type="radio"]),select,textarea){display:block;width:min(100%,520px);margin-bottom:12px}
+.panel > button,.panel > div:not(.table-tools) > button{margin:4px 8px 4px 0}
+.table-wrap{max-width:100%;overflow:auto;margin-bottom:10px}
+.table-tools > *{max-width:100%;min-width:0}
+.secondary{white-space:normal;overflow-wrap:anywhere}
+.panel :is(p,pre,dd,td){overflow-wrap:anywhere}
+.panel :is(input,select,textarea):disabled{background:#f1f4f7;color:var(--muted)}
+@media(max-width:480px){
+ .layout{padding:10px}
+ .top{gap:10px}
+ .session{width:100%;gap:8px}
+ .panel,.card{padding:12px}
+ .table-tools{align-items:stretch}
+ .table-tools input:not([type="checkbox"]):not([type="radio"]),.table-tools select,.table-tools button{flex:1 1 100%;width:100%;min-width:0}
+ .evidence{grid-template-columns:minmax(0,1fr);gap:3px}
+ .evidence dd{margin-bottom:10px}
+ .record-detail{padding:14px}
+ .cards{grid-template-columns:minmax(0,1fr)}
+}

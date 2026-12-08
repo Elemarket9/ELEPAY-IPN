@@ -14,7 +14,7 @@ const stamp=new Date().toISOString();
 const root=new URL("../",import.meta.url);
 const assets=new Map([["/","index.html"],["/portal.css","portal.css"],["/portal.js","portal.js"],["/portal-model.mjs","portal-model.mjs"]]);
 const mime={html:"text/html",css:"text/css",js:"text/javascript",mjs:"text/javascript"};
-let mode="normal",inquiryRequests=0;
+let mode="normal",inquiryRequests=0,reviewRequests=0;
 const counts={};
 const server=createServer(async(req,res)=>{
  try{
@@ -29,9 +29,10 @@ const server=createServer(async(req,res)=>{
   if(url.pathname==="/session"&&req.method==="GET"){
    if(mode==="denied"){json({},401);return;}
    const dedicated={
+    "review-only":{view:"participant",endpoints:{participant:{risk:"/read/risk"}},actions:{review:"/bank-review"},inquiries:{review:"/inquiry/review"}},
     "platform-only":{view:"platform",endpoints:{platform:{}},actions:{platformStatus:"/platform/status"}},
     "developer-only":{view:"developer",endpoints:{developer:{api:"/read/api"}},actions:{developerCheck:"/developer/check"}},
-    "registrar-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case"},registrarRole:"onboarding.verify"},
+    "registrar-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case",onboardingTracking:"/onboarding/tracking"},registrarRole:"onboarding.verify"},
     "checker-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case"},registrarRole:"onboarding.checker"},
     "operator-only":{view:"operator",endpoints:{operator:{network:"/read/network-telemetry",durableTelemetry:"/read/durable-telemetry"}}},
     "oversight-only":{view:"oversight",endpoints:{oversight:{reconciliation:"/read/reconciliation"}}}
@@ -82,9 +83,10 @@ const server=createServer(async(req,res)=>{
    const [kind,id,...rest]=body.split("|");
    assert.match(id,/^[0-9a-f-]{36}$/);
    if(url.pathname==="/platform/status"){
-    assert.equal(mode,"platform-only");assert.equal(req.headers["x-ipn-portal-intent"],"platform-status");assert.equal(kind,"payout");assert.equal(rest.length,0);
+    assert.equal(mode,"platform-only");assert.equal(req.headers["x-ipn-portal-intent"],"platform-status");assert.ok(["payout","batch"].includes(kind));assert.equal(rest.length,0);
     const payout={claimId:second,amount:"12.5000",currency:"GHS",expiresAt:stamp,status:"INTERBANK_SETTLED"};
-    json({schema:"ipn-platform-status-v1",scope,reference:id,kind,asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(payout)).toString("base64")});return;
+    if(kind==="payout"&&id===missing)await sleep(250);
+    json({schema:"ipn-platform-status-v1",scope:kind==="payout"&&id===missing?foreign:scope,reference:id,kind,asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(kind==="batch"?{batchId:id,items:[{ordinal:1,reference:receipt,payout}]}:payout)).toString("base64")});return;
    }
    if(url.pathname==="/developer/check"){
     assert.equal(mode,"developer-only");assert.equal(req.headers["x-ipn-portal-intent"],"developer-check");assert.equal(kind,"connection");assert.equal(rest.length,0);
@@ -92,6 +94,12 @@ const server=createServer(async(req,res)=>{
    }
    assert.ok(["registrar-only","checker-only"].includes(mode));assert.equal(req.headers["x-ipn-portal-intent"],"onboarding-case");assert.equal(kind,"lookup");assert.equal(rest.length,0);
    json({schema:"ipn-portal-case-v1",scope,reference:id,state:"INTAKE_RECORDED",participant:"BANK-A",category:"BANK",registration:"REG-1",recordedAt:stamp});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/bank-review"){
+   assert.equal(mode,"review-only");assert.equal(req.headers["x-ipn-portal-intent"],"bank-review");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   const q=JSON.parse(body);assert.deepEqual(q,{transferId:receipt,decision:"DENY",grantId:second});reviewRequests++;
+   json({schema:"ipn-portal-review-v1",scope,transferId:receipt,requestId:second,state:"QUEUED"});return;
   }
   if(req.method==="POST"&&url.pathname==="/inquiry/request"){
    assert.equal(url.search,"");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");assert.equal(req.headers["x-ipn-portal-scope"],scope);
@@ -180,8 +188,8 @@ try{
  assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),0);
  mode="normal";await clickText("Reconnect");await waitText("Read-only view");await waitText(receipt);
  // Dedicated manifests exercise the actual isolated modes, not only the older multi-view fixture.
- async function dedicatedMode(name,title){
-  mode=name;await clickText("Reconnect");await waitText(title);await waitText("Read-only view");
+ async function dedicatedMode(name,title,status="Read-only view"){
+  mode=name;await clickText("Reconnect");await waitText(title);await waitText(status);
   assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),1);
  }
  async function fill(id,value){
@@ -190,17 +198,45 @@ try{
  await dedicatedMode("operator-only","Network operational telemetry");await waitText("fixture-clearing");await waitText("2.50");
  await dedicatedMode("oversight-only","Regulatory oversight");await waitText("test-only check");
  await dedicatedMode("developer-only","Native integration contract");await clickText("Check signed connection");await waitText("Signed directory response verified by connector");
- await dedicatedMode("registrar-only","Institutional application intake");await fill("case-lookup",receipt);await clickText("Find recorded case");await waitText("REG-1");
+ await dedicatedMode("registrar-only","Institutional application intake","Authorized onboarding workspace");await fill("case-lookup",receipt);await clickText("Find recorded case");await waitText("REG-1");
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Record application').disabled"),false);
- await dedicatedMode("checker-only","Institutional application intake");
+ await clickText("Open provisioning tracking");assert.equal(await evaluate("document.querySelector('#tracking-case').value"),receipt);
+ await dedicatedMode("checker-only","Institutional application intake","Authorized onboarding workspace");
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Record application').disabled"),true);
  await fill("case-lookup",receipt);await clickText("Find recorded case");await waitText("REG-1");
+ await dedicatedMode("review-only","Fraud review queue","Authorized review workspace");
+ await fill("review-transfer",missing);await fill("review-grant",second);
+ await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='APPROVE';document.querySelector('#review-confirm').checked=true");
+ await evaluate("document.querySelector('button[aria-label=\"View record in Fraud review queue\"]').click()");
+ await clickText("Prepare sending-bank review");
+ assert.deepEqual(await evaluate("[document.querySelector('#review-transfer').value,document.querySelector('#review-grant').value,document.querySelector('select[aria-label=\"Bank review decision\"]').value,document.querySelector('#review-confirm').checked]"),[receipt,"","",false]);
+ assert.equal(reviewRequests,0);
+ await clickText("Submit authorized review");await waitText("Enter canonical UUIDs.");assert.equal(reviewRequests,0);
+ await fill("review-grant",second);
+ await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='DENY';document.querySelector('#review-confirm').checked=true");
+ await clickText("Submit authorized review");await waitText("Review queued; not settlement.");assert.equal(reviewRequests,1);
+ await clickText("Open original review receipt inquiry");assert.equal(await evaluate("document.querySelector('#inquiry-review').value"),second);
  await dedicatedMode("platform-only","Platform payment monitoring");
  await fill("platform-payout",receipt);
  await evaluate("document.getElementById('platform-payout').parentElement.querySelector('button').click()");
  await waitText("Interbank settlement; beneficiary credit not yet attested");
+ await fill("platform-batch",missing);
+ await evaluate("document.getElementById('platform-batch').parentElement.querySelector('button').click()");
+ await waitText("Inspect payout");await fill("platform-payout",second);
+ const beforeDrill=counts["/platform/status"];
+ await clickText("Inspect payout");assert.equal(await evaluate("document.querySelector('#platform-payout').value"),receipt);
+ assert.equal(counts["/platform/status"],beforeDrill);
+ await cmd("Emulation.setDeviceMetricsOverride",{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ assert.ok(await evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth"));
+ await cmd("Emulation.clearDeviceMetricsOverride");
  assert.equal(await evaluate("document.querySelectorAll('#review-transfer,#case-lookup').length"),0);
  assert.equal(await evaluate("localStorage.length+sessionStorage.length"),0);
+ await fill("platform-payout",missing);
+ await evaluate("document.getElementById('platform-payout').parentElement.querySelector('button').click()");
+ await fill("platform-payout",receipt);
+ await waitText("Platform access denied or scope mismatch.");
+ assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
+ await dedicatedMode("platform-only","Platform payment monitoring");
  mode="denied";await clickText("Refresh data");await waitText("Authentication required or access denied");
  assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
  assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),0);
