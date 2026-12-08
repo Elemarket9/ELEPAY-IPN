@@ -289,3 +289,7 @@ Execute tasks in this exact sequence to maintain testability and security invari
 ### Regression test execution correction
 
 The Java workflow and local PostgreSQL verification script now execute ordinary JUnit `*Test` classes across `com.elepay.ipn` separately from the existing adversarial suite. Previously the explicit `.*AdversarialTest` selection excluded newer portal, policy, onboarding and telemetry regression tests despite successful compilation. The durable telemetry test uses the existing owner test data source and a disposable restricted password-authenticated login, and asserts exact SQLSTATEs. No production timeout, role grant or assertion is relaxed. Fresh CI execution is required before claiming this coverage passes.
+
+### Browser verification reliability correction
+
+The disposable real-gateway browser harness now allowlists non-secret child environment settings instead of inheriting database and signer credentials. The browser retains its sandbox, uses a private profile and loopback debugging, emits bounded startup diagnostics on failure, detects premature exit, and waits for the actual debugging page to become ready. A startup failure still fails CI; no browser verification is skipped or converted to success. This corrects the observed intermittent Chrome debug-port failure path, but the exact cause of earlier failures was not captured because stderr was discarded.

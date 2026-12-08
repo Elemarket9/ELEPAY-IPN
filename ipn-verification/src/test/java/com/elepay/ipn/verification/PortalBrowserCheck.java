@@ -34,7 +34,14 @@ final class PortalBrowserCheck {
         try{
             var builder=new ProcessBuilder("node","--experimental-websocket","portals/tests/browser-smoke.mjs")
                 .redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT);
-            builder.environment().put("IPN_REAL_PORTAL_BROWSER","1");
+            // Allowlist only non-secret process settings needed by Node and the browser.
+            // Do not inherit DB passwords, signer configuration, application credentials or proxy variables.
+            var env=builder.environment();
+            var inherited=Map.copyOf(env);env.clear();
+            for(String name:java.util.List.of("PATH","HOME","USER","LOGNAME","LANG","LC_ALL","LC_CTYPE","TZ","TMPDIR","XDG_RUNTIME_DIR","IPN_TEST_CHROME")){
+                String value=inherited.get(name);if(value!=null)env.put(name,value);
+            }
+            env.put("IPN_REAL_PORTAL_BROWSER","1");
             child=builder.start();
             // The child needs only a short-lived loopback capability, not a bank key or database credential.
             // Pass test input over stdin instead of publishing it in source or command arguments.
