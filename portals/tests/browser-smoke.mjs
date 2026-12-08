@@ -98,6 +98,13 @@ const server=createServer(async(req,res)=>{
    assert.ok(["registrar-only","checker-only"].includes(mode));assert.equal(req.headers["x-ipn-portal-intent"],"onboarding-case");assert.equal(kind,"lookup");assert.equal(rest.length,0);
    json({schema:"ipn-portal-case-v1",scope,reference:id,state:"INTAKE_RECORDED",participant:"BANK-A",category:"BANK",registration:"REG-1",recordedAt:stamp});return;
   }
+  if(req.method==="POST"&&url.pathname==="/action/governance"){
+   assert.equal(mode,"incident-operator");assert.equal(req.headers["x-ipn-portal-intent"],"operator-governance");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   const [op,id,empty,participant,ticket]=body.split("|");assert.match(id,/^[0-9a-f-]{36}$/);
+   assert.deepEqual([op,empty,participant,ticket],["pause","","BANK-A","INC-TEST"]);
+   json({schema:"ipn-portal-governance-v1",scope,operation:op,requestId:id,state:"COMMITTED",outputBase64:Buffer.from("Test fixture receipt").toString("base64")});return;
+  }
   if(req.method==="POST"&&url.pathname==="/bank-review"){
    assert.equal(mode,"review-only");assert.equal(req.headers["x-ipn-portal-intent"],"bank-review");
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
@@ -213,6 +220,8 @@ try{
  assert.equal(counts["/action/governance"]||0,beforePause);
  await evaluate("[...document.querySelectorAll('button[aria-label=\"View record in Published security incident page\"]')][1].click()");
  assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('Prepare participant pause')"),false);await clickText("Close");
+ await fill("gov-field-1","BANK-A");await fill("gov-confirm","pause BANK-A");
+ await clickText("Execute selected operation");await waitText("Test fixture receipt");assert.equal(counts["/action/governance"],beforePause+1);
  await dedicatedMode("incident-oversight","Published security incident page");await waitText("BANK-A");
  await evaluate("[...document.querySelectorAll('button[aria-label=\"View record in Published security incident page\"]')][0].click()");
  assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('Prepare participant pause')"),false);await clickText("Close");
