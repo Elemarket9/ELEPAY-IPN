@@ -53,7 +53,7 @@ const server=createServer(async(req,res)=>{
    }
   }
   if(req.method==="POST"&&url.pathname==="/inquiry/request"){
-   assert.equal(url.search,"");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
+   assert.equal(url.search,"");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");assert.equal(req.headers["x-ipn-portal-scope"],scope);
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
    const q=JSON.parse(body);assert.equal(q.kind,"request");inquiryRequests++;
    if(q.reference===missing)json({schema:"ipn-portal-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,outcome:"absent",data:{}});

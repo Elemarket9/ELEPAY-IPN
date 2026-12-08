@@ -70,6 +70,7 @@ final class PortalBrowserCheck {
                 "inquiries":{"request":"/inquiry/request"}}
                 """.formatted(scope));return;
         }
+        if(!scope.equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Scope"))){json(x,403,"{}");return;}
         if("GET".equals(method)){
             PortalReads.Read section=switch(path){
                 case "/read/liquidity" -> PortalReads.Read.LIQUIDITY;

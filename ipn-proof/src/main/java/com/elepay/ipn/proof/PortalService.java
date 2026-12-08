@@ -151,17 +151,22 @@ public final class PortalService {
             requireHost(x,origin);
             String fingerprint=peer(x);
             Staff account=staff.load().get(fingerprint);
-            if(account==null||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator."))||
+            if(account==null||!Instant.now().isBefore(account.validUntil)||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator."))||
                 oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.stream().anyMatch(PortalService::registrarPermission)||developer!=account.sections.contains("developer.integration")||platform!=account.sections.contains("platform.monitor"))throw new Denied(403);
+            var authorizationHeaders=x.getRequestHeaders().get("Authorization");
+            if(authorizationHeaders!=null&&authorizationHeaders.size()!=1)throw new Denied(403);
             String authorization=x.getRequestHeaders().getFirst("Authorization");
             if(authorization==null){
                 x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
                 throw new Denied(401);
             }
             if(!account.matches(authorization)){
+                audit(account.user,"authentication.denied");
                 x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
                 throw new Denied(401);
             }
+            // Recheck after the password KDF: a policy replacement or expiry during authentication must deny access.
+            if(staff.load().get(fingerprint)!=account||!Instant.now().isBefore(account.validUntil))throw new Denied(403);
             String method=x.getRequestMethod(),path=x.getRequestURI().getRawPath(),query=x.getRequestURI().getRawQuery();
             if("GET".equals(method)&&query==null&&assets.containsKey(path)){
                 String name=ASSETS.get(path);
@@ -169,6 +174,10 @@ public final class PortalService {
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
                 json(x,200,platform?platformManifest(account,c.get("environment.label")):developer?developerManifest(account,c.get("environment.label"),certification):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents,telemetry,durableTelemetry):manifest(account,c.get("environment.label"),reviewEnabled));return;
+            }
+            // A scope is a policy generation, not a bearer credential. Authentication remains mandatory.
+            if(!scopeMatches(account.scope,x.getRequestHeaders().get("X-IPN-Portal-Scope"))){
+                audit(account.user,"session.stale");throw new Denied(403);
             }
             if(durableTelemetry&&"GET".equals(method)&&query==null&&"/read/durable-telemetry".equals(path)){
                 audit(account.user,"observation.durable-telemetry");
@@ -503,7 +512,10 @@ public final class PortalService {
     private static String safeLabel(String s){
         if(!s.matches("[A-Za-z0-9 ._-]{1,80}"))throw new IllegalArgumentException("invalid environment label");return s;
     }
-    private record Staff(String user,byte[] salt,byte[] hash,int iterations,Set<String> sections,String scope,AuthThrottle throttle){
+    static boolean scopeMatches(String expected,List<String> supplied){
+        return supplied!=null&&supplied.size()==1&&expected.equals(supplied.getFirst());
+    }
+    record Staff(String user,byte[] salt,byte[] hash,int iterations,Set<String> sections,String scope,Instant validUntil,AuthThrottle throttle){
         boolean matches(String header)throws GeneralSecurityException{
             synchronized(throttle){
                 if(throttle.blocked())return false;
@@ -526,7 +538,7 @@ public final class PortalService {
         }
     }
     /** Per registered certificate, no unbounded map keyed by attacker-controlled usernames or addresses. */
-    private static final class AuthThrottle{
+    static final class AuthThrottle{
         private final int max;private final Duration cooldown;private int failures;private Instant until=Instant.EPOCH;
         AuthThrottle(int max,Duration cooldown){this.max=max;this.cooldown=cooldown;}
         boolean blocked(){
@@ -540,18 +552,28 @@ public final class PortalService {
         }
     }
     /** Atomic replacement is supported. Any edit revokes prior scopes, any malformed policy denies all requests. */
-    private static final class StaffPolicy{
+    static final class StaffPolicy{
         private final Path file;private final int attempts;private final Duration cooldown;private byte[] digest;private Map<String,Staff> accounts=Map.of();
         StaffPolicy(Path file,int attempts,Duration cooldown){this.file=file;this.attempts=attempts;this.cooldown=cooldown;}
         synchronized Map<String,Staff> load()throws Exception{
             SecretFiles.requirePrivate(file);byte[] bytes=readBounded(file,MAX_REPLY);
             byte[] next=MessageDigest.getInstance("SHA-256").digest(bytes);
             if(MessageDigest.isEqual(next,digest==null?new byte[0]:digest))return accounts;
-            Properties props=new Properties();props.load(new ByteArrayInputStream(bytes));var map=new HashMap<String,Staff>();
+            Properties props=new Properties(){
+                @Override public synchronized Object put(Object key,Object value){
+                    if(containsKey(key))throw new IllegalArgumentException("duplicate staff certificate entry");
+                    return super.put(key,value);
+                }
+            };
+            props.load(new ByteArrayInputStream(bytes));var map=new HashMap<String,Staff>();
+            var users=new HashSet<String>();
             for(String fingerprint:props.stringPropertyNames()){
                 String[] f=props.getProperty(fingerprint).split("\\|",-1);
-                if(!FINGERPRINT.matcher(fingerprint).matches()||f.length!=5||!USER.matcher(f[0]).matches())
+                if(!FINGERPRINT.matcher(fingerprint).matches()||f.length!=6||!USER.matcher(f[0]).matches())
                     throw new IllegalArgumentException("invalid staff policy");
+                if(!users.add(f[0].toLowerCase(Locale.ROOT)))throw new IllegalArgumentException("duplicate staff identity");
+                Instant validUntil=Instant.parse(f[5]);
+                if(!validUntil.toString().equals(f[5]))throw new IllegalArgumentException("canonical staff expiry required");
                 int iterations=Integer.parseInt(f[1]);byte[] salt=Base64.getDecoder().decode(f[2]),hash=Base64.getDecoder().decode(f[3]);
                 if(iterations<MIN_KDF||iterations>2_000_000||salt.length<16||salt.length>64||hash.length!=32)
                     throw new IllegalArgumentException("invalid password verifier");
@@ -566,11 +588,12 @@ public final class PortalService {
                 if(permissions.stream().anyMatch(OPERATOR::containsKey)&&
                     (permissions.size()!=1||map.values().stream().anyMatch(a->a.user.equalsIgnoreCase(f[0]))))
                     throw new IllegalArgumentException("operator account must have exactly one independent role");
-                map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),new AuthThrottle(attempts,cooldown)));
+
+                Staff prior=accounts.get(fingerprint);
+                // Editing permissions or another staff record must not reset a retained certificate's lockout.
+                var throttle=prior==null?new AuthThrottle(attempts,cooldown):prior.throttle;
+                map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),validUntil,throttle));
             }
-            var registrarUsers=new HashSet<String>();
-            for(var entry:map.values())if(entry.sections.stream().anyMatch(PortalService::registrarPermission)&&
-                !registrarUsers.add(entry.user.toLowerCase(Locale.ROOT)))throw new IllegalArgumentException("duplicate registrar identity");
             accounts=Map.copyOf(map);digest=next;return accounts;
         }
     }
