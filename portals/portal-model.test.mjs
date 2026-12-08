@@ -383,3 +383,27 @@ test("batch intake requires unique references and correlates every returned item
  assert.equal(parseSession(f,base).actions.platformBatchSubmit,"/platform/batch/submit");
  for(const action of ["platformStatus","platformFxRequest","platformPayoutSubmit"])assert.throws(()=>parseSession({...f,actions:{...f.actions,[action]:"/other"}},base));
 });
+
+test("claim result requires signed native envelope, exact request and explicit outcome",async()=>{
+ const {parseInquiry}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd",attempt="12345678-1234-1234-1234-123456789abe",asOf="2026-12-08T10:00:00Z";
+ const envelope=(d,status=200)=>({schema:"ipn-portal-native-inquiry-v1",scope:"TEST-A",kind:"claimResult",reference:id,asOf,nativeStatus:status,nativeBodyBase64:btoa(JSON.stringify(d))});
+ const parse=(d,status=200)=>parseInquiry("claimResult",envelope(d,status),"TEST-A",id);
+ const queued={processing:"QUEUED",requestId:id};
+ assert.equal(parse(queued,202).fields[1][1],"QUEUED");
+ assert.throws(()=>parse(queued,200));
+ assert.throws(()=>parse({...queued,requestId:claim},202));
+ const redemption={processing:"COMPLETE",requestId:id,operation:"ipn.claim.redeem",outcome:"COMPLETED",error:null,result:{claimId:claim,attemptId:attempt,state:"AUTHORIZED_NOT_PAID",usableUntil:asOf}};
+ assert.equal(parse(redemption).attempt,attempt);
+ assert.throws(()=>parse({...redemption,result:{...redemption.result,state:"PAID"}}));
+ assert.throws(()=>parseInquiry("claimResult",envelope(redemption),"TEST-B",id),ScopeError);
+ const lookup={...redemption,operation:"ipn.claim.lookup",result:{lookupId:id,claims:[{claimId:claim,platform:"PLATFORM-A",amount:"100.0000",currency:"GHS",purpose:"REMITTANCE",expiresAt:asOf,intentDigest:"a".repeat(64),rawCard:"hidden"}],nextAfter:null}};
+ const result=parse(lookup);
+ assert.equal(result.claims.length,1);assert.equal(result.claims[0][0],claim);assert.ok(!JSON.stringify(result).includes("hidden"));assert.ok(!JSON.stringify(result).includes("a".repeat(64)));
+ assert.throws(()=>parse({...lookup,result:{...lookup.result,claims:[lookup.result.claims[0],lookup.result.claims[0]]}}));
+ const rejected={...redemption,outcome:"REJECTED",error:"evidence_expired",result:null};
+ assert.equal(parse(rejected).attempt,undefined);assert.throws(()=>parse({...rejected,result:{}}));
+ const credit={...redemption,operation:"ipn.claim.credit.submit",result:{claimId:claim,attemptId:attempt,evidence:id,state:"BENEFICIARY_CREDIT_ATTESTED"}};
+ assert.equal(parse(credit).attempt,attempt);
+ assert.throws(()=>parseInquiry("claimResult",{schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimResult",reference:id,asOf,outcome:"found",data:{} },"TEST-A",id));
+});
