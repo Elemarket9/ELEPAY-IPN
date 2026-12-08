@@ -31,6 +31,8 @@ public final class ParticipantClient {
         REVIEW_STATUS("/v1/risk/customer-review/status","ipn.customer.review.status");
         private final String path, code;
         Operation(String path,String code){this.path=path;this.code=code;}
+        public String path(){return path;}
+        public String code(){return code;}
     }
     /** Institution supplies its own HSM/provider implementation; the transport never exports private keys. */
     public interface Signer {

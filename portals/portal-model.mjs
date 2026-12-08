@@ -4,7 +4,7 @@ export const VIEWS = Object.freeze({
  participant:{title:"Institution overview",description:"Monitor your institution's authorized transactions, liquidity and risk alerts.",sections:["liquidity","events","risk","liquidityAlerts","directory","statements","certificates"]},
  operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","participants","settlements","incidents","governance","reconciliation","certificates"]},
  oversight:{title:"Regulatory oversight",description:"Review authorized financial, governance and reconciliation evidence.",sections:["network","statistics","reconciliation","governance","incidents"]},
- developer:{title:"Developer integration",description:"Explore approved native interfaces, integration and certification evidence.",sections:["api","certification","certificates"]}
+ developer:{title:"Developer integration",description:"Review the native Java client contract and independently authenticated connection diagnostics.",sections:["api"]}
 });
 export const SECTIONS=Object.freeze({
  liquidity:{title:"Settlement liquidity",type:"metrics",fields:[["available","Available liquidity","money"],["reserved","Reserved liquidity","money"],["openTransfers","Open transfers"],["lowLiquidity","Low liquidity"],["oldestPending","Oldest pending"]]},
@@ -87,7 +87,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -395,4 +395,23 @@ export function parseTracking(payload,scope,id,kind){
  if(payload.intervalState!==state)throw new Error("Attestation interval mismatch");
  return [...fields,["Credential key",payload.keyId],["Scheme authority key",payload.authorityKeyId],["Reviewed request digest",payload.proofDigest],
  ["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Validity interval",state]];
+}
+
+export function parseDeveloperCheck(payload,scope,id,kind){
+ requireScope(payload,scope);
+ const identifier=v=>typeof v==="string"&&/^[A-Za-z0-9._-]{1,128}$/.test(v);
+ const time=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(payload)||payload.schema!=="ipn-developer-check-v1"||payload.scope!==scope||
+    payload.reference!==reference(id)||payload.kind!==kind||
+    !identifier(payload.participant)||!identifier(payload.configuredIngressKey)||!time(payload.asOf))throw new Error("Invalid developer check");
+ const fields=[["Participant",payload.participant],["Configured ingress key",payload.configuredIngressKey],["Checked at",payload.asOf]];
+ if(kind==="connection"){
+  if(payload.outcome!=="VERIFIED_DIRECTORY_RESPONSE")throw new Error("Unverified diagnostic");
+  return [...fields,["Result","Signed directory response verified by connector"]];
+ }
+ if(kind!=="credentials"||!identifier(payload.responseKeyId)||!time(payload.validFrom)||!time(payload.validUntil)||
+    Date.parse(payload.validFrom)>=Date.parse(payload.validUntil))throw new Error("Invalid credential metadata");
+ const interval=Date.parse(payload.asOf)<Date.parse(payload.validFrom)?"NOT_YET_VALID":Date.parse(payload.asOf)<Date.parse(payload.validUntil)?"VALID_INTERVAL":"EXPIRED";
+ if(payload.pinState!=="REVOKED_IN_LOCAL_PIN"&&payload.pinState!==interval)throw new Error("Invalid pin state");
+ return [...fields,["Configured response key",payload.responseKeyId],["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Local pin state",payload.pinState]];
 }

@@ -218,3 +218,18 @@ test("tracking separates registry state and credential validity and rejects mism
  assert.throws(()=>parseTracking({...att,intervalState:"ACTIVATED"},"TEST-A",id,"attestation"));
  assert.throws(()=>parseTracking({...att,validUntil:att.asOf},"TEST-A",id,"attestation"));
 });
+
+test("developer diagnostics are scoped, correlated and not certification",async()=>{
+ const {parseDeveloperCheck}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc",p={schema:"ipn-developer-check-v1",scope:"TEST-A",reference:id,kind:"connection",participant:"BANK-A",configuredIngressKey:"key-1",asOf:"2026-01-01T00:00:00Z",outcome:"VERIFIED_DIRECTORY_RESPONSE"};
+ assert.equal(parseDeveloperCheck(p,"TEST-A",id,"connection").at(-1)[0],"Result");
+ assert.throws(()=>parseDeveloperCheck({...p,outcome:"CERTIFIED"},"TEST-A",id,"connection"));
+ assert.throws(()=>parseDeveloperCheck(p,"OTHER",id,"connection"),ScopeError);
+ assert.throws(()=>parseDeveloperCheck(p,"TEST-A","12345678-1234-1234-1234-123456789abd","connection"));
+ const creds={...p,kind:"credentials",responseKeyId:"response-1",validFrom:"2025-12-31T00:00:00Z",validUntil:"2026-01-02T00:00:00Z",pinState:"VALID_INTERVAL"};
+ assert.equal(parseDeveloperCheck(creds,"TEST-A",id,"credentials").at(-1)[1],"VALID_INTERVAL");
+ assert.throws(()=>parseDeveloperCheck({...creds,pinState:"ACTIVE"},"TEST-A",id,"credentials"));
+ const f=fixture();f.views=["developer"];f.endpoints={developer:{api:"/read/developer-api"}};f.actions={developerCheck:"/developer/check"};
+ assert.equal(parseSession(f,base).actions.developerCheck,"/developer/check");
+ assert.throws(()=>parseSession({...f,views:["developer","participant"]},base));
+});

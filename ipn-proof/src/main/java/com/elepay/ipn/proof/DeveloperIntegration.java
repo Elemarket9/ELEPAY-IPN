@@ -1,0 +1,70 @@
+package com.elepay.ipn.proof;
+
+import com.elepay.ipn.kernel.ParticipantProtocol;
+import java.nio.charset.StandardCharsets;
+import java.time.*;
+import java.util.*;
+
+/** API metadata and fixed read-only transport diagnostics. Never a signing or payment API for browsers. */
+public final class DeveloperIntegration {
+    private DeveloperIntegration(){}
+    private static String uuid(String s){
+        if(!UUID.fromString(s).toString().equals(s))throw new IllegalArgumentException("canonical UUID required");return s;
+    }
+    private static String id(String s){
+        if(s==null||!s.matches("[A-Za-z0-9._-]{1,128}"))throw new IllegalArgumentException("unsupported identifier");return s;
+    }
+    public static String catalogue(String scope,Instant now){
+        uuid(scope);var rows=new StringJoiner(",","[","]");
+        for(var op:ParticipantClient.Operation.values()){
+            String description=switch(op){
+                case CREDIT -> "Exact ISO envelope; authorized credit instruction";
+                case DECISION -> "Exact ISO envelope; receiver decision";
+                case INQUIRY -> "Exact ISO envelope; payment inquiry";
+                case RETURN -> "Exact ISO envelope; return instruction";
+                case STATUS -> "Original request UUID; admission receipt, not finality";
+                case EVENTS -> "Decimal cursor; own ordered transaction events";
+                case DELIVERY -> "Transfer UUID; receiver-only original envelope";
+                case DIRECTORY -> "Body 0; routable participant directory";
+                case RESOLVE -> "Participant ID; routability inquiry";
+                case COP_REQUEST -> "Destination participant and account identifier";
+                case COP_PENDING -> "Bounded wait seconds; own pending enquiries";
+                case COP_ANSWER -> "Lookup UUID and authorized name response";
+                case COP_STATUS -> "Original request UUID; optional wait";
+                case LIQUIDITY -> "Body 0; own settlement liquidity";
+                case LIQUIDITY_ALERTS -> "Decimal cursor; own liquidity alerts";
+                case FINALITY -> "Transfer UUID; independent evidence verification required";
+                case SETTLEMENT_PROOF -> "Transfer UUID; settlement proof, verify independently";
+                case RISK_ALERTS -> "Decimal cursor; own customer risk alerts";
+                case REVIEW -> "Exact bank review command; dedicated authority required";
+                case REVIEW_STATUS -> "Original review request UUID";
+            };
+            rows.add("{\"method\":\"POST\",\"path\":\""+op.path()+"\",\"operation\":\""+op.code()+"\",\"description\":\""+description+"\"}");
+        }
+        return "{\"schema\":\"ipn-portal-data-v1\",\"scope\":\""+scope+"\",\"asOf\":\""+now+"\",\"data\":{\"endpoints\":"+rows+"}}";
+    }
+    public static String connection(String scope,String reference,String participant,String ingressKey,
+            PortalReads.VerifiedReadTransport transport,Clock clock)throws Exception{
+        uuid(scope);uuid(reference);id(participant);id(ingressKey);
+        byte[] body="0".getBytes(StandardCharsets.US_ASCII);
+        ParticipantProtocol.validateBody("ipn.directory.list",body);
+        // Single fixed native operation. The production caller verifies both response signatures, freshness and correlation.
+        var result=transport.read(ParticipantClient.Operation.DIRECTORY,body);
+        if(result==null||result.status()!=200||result.body().length==0||result.body().length>1_048_576)
+            throw new java.io.IOException("verified directory response unavailable");
+        return prefix(scope,reference,participant,ingressKey,clock.instant(),"connection")+
+            ",\"outcome\":\"VERIFIED_DIRECTORY_RESPONSE\"}";
+    }
+    public static String credentials(String scope,String reference,String participant,String ingressKey,ParticipantClient.ResponseKey pin,Instant now){
+        uuid(scope);uuid(reference);id(participant);id(ingressKey);id(pin.id());
+        if(pin.from()==null||pin.until()==null||!pin.from().isBefore(pin.until()))throw new IllegalArgumentException("invalid configured trust interval");
+        String state=pin.revoked()?"REVOKED_IN_LOCAL_PIN":now.isBefore(pin.from())?"NOT_YET_VALID":now.isBefore(pin.until())?"VALID_INTERVAL":"EXPIRED";
+        return prefix(scope,reference,participant,ingressKey,now,"credentials")+
+            ",\"responseKeyId\":\""+pin.id()+"\",\"validFrom\":\""+pin.from()+"\",\"validUntil\":\""+pin.until()+
+            "\",\"pinState\":\""+state+"\"}";
+    }
+    private static String prefix(String scope,String reference,String participant,String key,Instant now,String kind){
+        return "{\"schema\":\"ipn-developer-check-v1\",\"scope\":\""+scope+"\",\"reference\":\""+reference+
+            "\",\"kind\":\""+kind+"\",\"participant\":\""+participant+"\",\"configuredIngressKey\":\""+key+"\",\"asOf\":\""+now+"\"";
+    }
+}

@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,7 +12,7 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -398,6 +398,34 @@ function buildOnboarding(token,signal){
  });
  $("content").append(panel);
 }
+function buildDeveloper(token,signal){
+ if(!session.actions.developerCheck)return;
+ const p=el("article",undefined,"panel");
+ p.append(el("h2","Native integration contract"),el("p","The catalogue below is generated from the Java participant client's supported operations. It is not an inventory of every gateway feature. Native operations require TLS 1.3 mutual authentication and both ML-DSA-65 and ECDSA signatures. Never sign in the browser."));
+ const list=el("dl",undefined,"evidence");
+ for(const [l,v] of [["Transport","HTTPS POST; exact binary body; no redirects"],["Request headers","X-IPN-Operation, X-IPN-Key, X-IPN-Request, X-IPN-Time, X-IPN-PQ, X-IPN-EC"],["Response headers","X-IPN-Response-Key, X-IPN-Response-Time, X-IPN-Response-PQ, X-IPN-Response-EC"],["Signing","Use HybridVerifier.signingInput and the independently provisioned SigningDomain; verify both response signatures"],["Ambiguous submission","Persist the exact envelope; retry only while fresh, otherwise inquire on the original UUID. Admission is not settlement."],["Settlement evidence","Verify with independent scheme/core trust and original payment binding; never credit twice"]])list.append(el("dt",l),el("dd",v));
+ p.append(list,el("h2","Connection and configured credential diagnostics"),el("p","Only a fixed native directory read can be submitted. Configured trust metadata is not live certificate enrollment or revocation evidence. A successful read is not certification or payment readiness.","muted"));
+ const tools=el("div",undefined,"table-tools"),connection=el("button","Check signed connection","secondary"),credentials=el("button","Inspect configured credentials","secondary"),result=el("div");
+ result.setAttribute("role","status");tools.append(connection,credentials);p.append(tools,result);$("content").append(p);
+ let busy=false;
+ async function check(kind){
+  if(busy||token!==epoch)return;
+  busy=true;connection.disabled=true;credentials.disabled=true;const id=crypto.randomUUID();
+  result.textContent="Checking "+kind+"…";
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.developerCheck,location.href),signal,kind+"|"+id,"developer-check");
+   if(token!==epoch)return;
+   const fields=parseDeveloperCheck(raw,session.identity.scope,id,kind),dl=el("dl",undefined,"evidence");
+   for(const [l,v] of fields)dl.append(el("dt",l),el("dd",v));
+   result.replaceChildren(dl,el("p","Independent integration certification, payment conformance and live operational acceptance are not established.","muted"));
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Developer access denied or scope mismatch.");return;}
+   result.textContent="Diagnostic unavailable or unverified. No connection or readiness conclusion.";
+  }finally{if(token===epoch){busy=false;connection.disabled=false;credentials.disabled=false;}}
+ }
+ connection.addEventListener("click",()=>check("connection"));credentials.addEventListener("click",()=>check("credentials"));
+}
 async function openView(key){
  if(!session?.views.includes(key))return;
  const token=++epoch;aborter?.abort();aborter=new AbortController();const signal=aborter.signal;view=key;reset();
@@ -413,6 +441,7 @@ async function openView(key){
  }
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
+ if(key==="developer")buildDeveloper(token,signal);
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  const work=spec.sections.map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.

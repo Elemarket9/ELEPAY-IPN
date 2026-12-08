@@ -55,8 +55,8 @@ public final class PortalService {
             }finally{if(password!=null)Arrays.fill(password,'\0');}
             return;
         }
-        if(args.length!=2||!Set.of("portal","connector","review-connector").contains(args[0]))
-            throw new IllegalArgumentException("Usage: PortalService portal|connector PRIVATE_CONFIG_FILE, or password-hash");
+        if(args.length!=2||!Set.of("portal","connector","review-connector","developer-connector").contains(args[0]))
+            throw new IllegalArgumentException("Usage: PortalService portal|connector|review-connector|developer-connector PRIVATE_CONFIG_FILE, or password-hash");
         RuntimeMode.require(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
         var config=new Config(Path.of(args[1]));
@@ -64,13 +64,19 @@ public final class PortalService {
         for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_PASSWORD")||
             key.endsWith("_DB_PASSWORD_FILE")||key.equals("IPN_OWNER_URL")||key.equals("IPN_OWNER_PASSWORD"))
             throw new IllegalStateException("database credentials forbidden in presentation role");
-        if("portal".equals(args[0]))startPortal(config);else startConnector(config,"review-connector".equals(args[0]));
+        if("portal".equals(args[0]))startPortal(config);else startConnector(config,"review-connector".equals(args[0]),"developer-connector".equals(args[0]));
     }
     private static void startPortal(Config c)throws Exception{
         URI origin=origin(c.get("public.origin"));
         boolean operator=c.p.containsKey("operator.connector.origin");
         boolean oversight=c.p.containsKey("publication.file");
         boolean registrar=c.p.containsKey("onboarding.challenge.directory");
+        boolean developer=c.p.containsKey("developer.connector.origin");
+        if(developer&&(operator||oversight||registrar||c.p.containsKey("connector.origin")||c.p.containsKey("review.connector.origin")))
+            throw new IllegalArgumentException("separate developer portal required");
+        URI developerOrigin=developer?origin(c.get("developer.connector.origin")):null;
+        Duration developerTimeout=developer?c.duration("developer.connector.timeout.seconds"):null;
+        HttpClient developerClient=developer?client(c.tls("developer.connector.client"),developerTimeout):null;
         boolean cases=c.p.containsKey("onboarding.cases.directory");
         boolean compliance=c.p.containsKey("onboarding.review.directory");
         boolean tracking=c.p.containsKey("onboarding.tracking.directory");
@@ -96,12 +102,12 @@ public final class PortalService {
         boolean reconciliation=(operator||oversight)&&c.p.containsKey("reconciliation.file");
         boolean incidents=(operator||oversight)&&c.p.containsKey("incidents.file");
         if(operator&&oversight)throw new IllegalArgumentException("separate oversight portal required");
-        URI connector=operator||oversight||registrar?null:origin(c.get("connector.origin"));
-        var client=operator||oversight||registrar?null:client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
+        URI connector=operator||oversight||registrar||developer?null:origin(c.get("connector.origin"));
+        var client=operator||oversight||registrar||developer?null:client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
         URI operatorOrigin=operator?origin(c.get("operator.connector.origin")):null;
         Duration operatorTimeout=operator?c.duration("operator.connector.timeout.seconds"):null;
         HttpClient operatorClient=operator?client(c.tls("operator.connector.client"),operatorTimeout):null;
-        boolean reviewEnabled=!operator&&!oversight&&!registrar&&c.p.containsKey("review.connector.origin");
+        boolean reviewEnabled=!operator&&!oversight&&!registrar&&!developer&&c.p.containsKey("review.connector.origin");
         URI reviewOrigin=reviewEnabled?origin(c.get("review.connector.origin")):null;
         Duration reviewTimeout=reviewEnabled?c.duration("review.connector.timeout.seconds"):null;
         HttpClient reviewClient=reviewEnabled?client(c.tls("review.connector.client"),reviewTimeout):null;
@@ -119,7 +125,7 @@ public final class PortalService {
             String fingerprint=peer(x);
             Staff account=staff.load().get(fingerprint);
             if(account==null||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator."))||
-                oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.stream().anyMatch(PortalService::registrarPermission))throw new Denied(403);
+                oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.stream().anyMatch(PortalService::registrarPermission)||developer!=account.sections.contains("developer.integration"))throw new Denied(403);
             String authorization=x.getRequestHeaders().getFirst("Authorization");
             if(authorization==null){
                 x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
@@ -135,11 +141,26 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,developer?developerManifest(account,c.get("environment.label")):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
             }
             if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
                 json(x,200,readObservation(c,kind,account.scope));return;
+            }
+            if(developer){
+                if("GET".equals(method)&&"/read/developer-api".equals(path)&&query==null){
+                    audit(account.user,"developer.api");
+                    json(x,200,DeveloperIntegration.catalogue(account.scope,Instant.now()));return;
+                }
+                if(!"POST".equals(method)||!"/developer/check".equals(path)||query!=null)throw new Denied(404);
+                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                    !"developer-check".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                String[] fields=body(x).split("\\|",-1);
+                if(fields.length!=2||!Set.of("connection","credentials").contains(fields[0]))throw new Denied(400);
+                String ref=uuid(fields[1]);
+                audit(account.user,"developer."+fields[0]);
+                forward(x,developerClient,developerOrigin,developerTimeout,path,account.scope+"|"+fields[0]+"|"+ref);return;
             }
             if(registrar){
                 if(tracking&&"/onboarding/tracking".equals(path)){
@@ -254,7 +275,7 @@ public final class PortalService {
             throw new Denied(404);
         });
     }
-    private static void startConnector(Config c,boolean reviewOnly)throws Exception{
+    private static void startConnector(Config c,boolean reviewOnly,boolean developerOnly)throws Exception{
         String actor=c.get("participant.id");ParticipantProtocol.validateActor(actor);
         var signing=ResponseSigningBackend.provider(c.get("signer.provider"),c.get("signer.keystore.type"),
             SecretFiles.readChars(c.path("signer.pin.file")),c.get("signer.pq.alias"),c.get("signer.ec.alias"));
@@ -279,6 +300,22 @@ public final class PortalService {
             if(reviewOnly){
                 if(!"/action/review".equals(x.getRequestURI().getRawPath())||fields.length!=6)throw new Denied(400);
                 json(x,200,reviews.submit(fields[0],fields[1],fields[2],fields[3],fields[4],fields[5]));return;
+            }
+            if(developerOnly){
+                if(!"/developer/check".equals(x.getRequestURI().getRawPath())||fields.length!=3)throw new Denied(400);
+                String scope=uuid(fields[0]),ref=uuid(fields[2]);
+                if("connection".equals(fields[1])){
+                    json(x,200,DeveloperIntegration.connection(scope,ref,actor,c.get("participant.key.id"),
+                        (op,bytes)->nativeClient.send(nativeClient.prepare(op,bytes)),Clock.systemUTC()));return;
+                }
+                if("credentials".equals(fields[1])){
+                    String key=properties(c.path("response.trust.file")).getProperty("key.id");
+                    if(key==null)throw new Denied(503);
+                    var pin=responseKey(c.path("response.trust.file"),key);
+                    if(pin==null)throw new Denied(503);
+                    json(x,200,DeveloperIntegration.credentials(scope,ref,actor,c.get("participant.key.id"),pin,Instant.now()));return;
+                }
+                throw new Denied(404);
             }
             if(fields.length!=2)throw new Denied(400);
             String scope=uuid(fields[0]),path=x.getRequestURI().getRawPath();
@@ -326,6 +363,12 @@ public final class PortalService {
         if(reconciliation)routes.add("\"reconciliation\":\"/read/reconciliation\"");
         if(incidents)routes.add("\"incidents\":\"/read/incidents\"");
         return routes.toString();
+    }
+    private static String developerManifest(Staff a,String environment){
+        return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
+            "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
+            "\",\"views\":[\"developer\"],\"endpoints\":{\"developer\":{\"api\":\"/read/developer-api\"}},"+
+            "\"actions\":{\"developerCheck\":\"/developer/check\"}}";
     }
     private static boolean registrarPermission(String permission){
         return Set.of("onboarding.verify","onboarding.maker","onboarding.checker").contains(permission);
@@ -420,8 +463,9 @@ public final class PortalService {
                 if(iterations<MIN_KDF||iterations>2_000_000||salt.length<16||salt.length>64||hash.length!=32)
                     throw new IllegalArgumentException("invalid password verifier");
                 Set<String> permissions=Set.of(f[4].split(","));
-                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!"oversight.statistics".equals(p)&&!registrarPermission(p)&&!OPERATOR.containsKey(p)&&
+                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!"oversight.statistics".equals(p)&&!registrarPermission(p)&&!"developer.integration".equals(p)&&!OPERATOR.containsKey(p)&&
                     !(p.startsWith("inquiry.")&&INQUIRIES.containsKey(p.substring(8)))))throw new IllegalArgumentException("unknown staff permission");
+                if(permissions.contains("developer.integration")&&permissions.size()!=1)throw new IllegalArgumentException("exclusive developer role required");
                 if(permissions.contains("oversight.statistics")&&permissions.size()!=1)throw new IllegalArgumentException("exclusive oversight account required");
                 if(permissions.stream().anyMatch(PortalService::registrarPermission)&&permissions.size()!=1)
                     throw new IllegalArgumentException("exclusive registrar role required");
