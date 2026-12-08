@@ -103,6 +103,8 @@ public final class PortalReads {
             return normalized(inquiry,scope,reference,"absent","{}");
         }
         if(status!=200&&(status!=202||inquiry==Inquiry.FINALITY||inquiry==Inquiry.CLAIM_STATUS||inquiry==Inquiry.CLAIM_LOCAL_DISPATCH))throw new IOException("native inquiry unavailable");
+        if(inquiry==Inquiry.CLAIM_RESULT)
+            return normalized(inquiry,scope,reference,"found",claimResultSummary(verified,reference,status));
         if(inquiry==Inquiry.CLAIM_LOCAL_DISPATCH)
             return normalized(inquiry,scope,reference,"found",localDispatchSummary(verified,reference));
         if(inquiry==Inquiry.FINALITY)
@@ -110,6 +112,66 @@ public final class PortalReads {
         return "{\"schema\":\"ipn-portal-native-inquiry-v1\",\"scope\":\""+scope+"\",\"kind\":\""+inquiry.kind+
             "\",\"reference\":\""+reference+"\",\"asOf\":\""+clock.instant()+"\",\"nativeStatus\":"+status+
             ",\"nativeBodyBase64\":\""+Base64.getEncoder().encodeToString(verified)+"\"}";
+    }
+    /** Strict allowlist projection of the native claim result, BEFORE it crosses the browser boundary.
+     * Unknown fields, extra fields, or malformed replies fail closed. Native partner APIs retain full evidence. */
+    static String claimResultSummary(byte[] bytes,String expected,int status)throws IOException{
+        if(bytes.length>131072)throw new IOException("claim result too large");
+        for(byte b:bytes)if(b<32||b>126)throw new IOException("invalid claim result encoding");
+        String json=new String(bytes,StandardCharsets.US_ASCII);
+        String id="[0-9a-f-]{36}", time="[0-9TZ:.-]{1,40}", actor="[A-Za-z0-9][A-Za-z0-9_-]{0,31}";
+        String prefix="{\"processing\":\"QUEUED\",\"requestId\":\""+expected+"\"}";
+        if(status==202){
+            if(!prefix.equals(json))throw new IOException("queued claim result mismatch");
+            return prefix;
+        }
+        if(status!=200)throw new IOException("invalid claim result status");
+        var outer=java.util.regex.Pattern.compile("\\{\"processing\":\"COMPLETE\",\"requestId\":\"("+id+")\",\"operation\":\"(ipn\\.claim\\.(?:lookup|redeem|credit\\.submit))\",\"outcome\":\"(COMPLETED|REJECTED)\",\"error\":(null|\"[a-z_]{1,40}\"),\"result\":(.*)\\}").matcher(json);
+        if(!outer.matches()||!expected.equals(outer.group(1)))throw new IOException("claim result correlation mismatch");
+        String op=outer.group(2),outcome=outer.group(3),error=outer.group(4),result=outer.group(5);
+        String summary;
+        try{
+            if("REJECTED".equals(outcome)){
+                if(!"null".equals(result)||!error.matches("\"(?:evidence_rejected|evidence_expired|malformed|conflict|claim_busy|unavailable|not_permitted|rejected|signature_invalid|operation_mismatch)\""))
+                    throw new IOException("invalid claim rejection");
+                summary="null";
+            }else{
+                if(!"null".equals(error))throw new IOException("invalid completed claim result");
+                if("ipn.claim.lookup".equals(op)){
+                    var page=java.util.regex.Pattern.compile("\\{\"lookupId\":\"("+id+")\",\"claims\":\\[(.*)\\],\"nextAfter\":(null|\""+id+"\")\\}").matcher(result);
+                    if(!page.matches())throw new IOException("invalid discovery page");
+                    checkUuid(page.group(1));
+                    String rows=page.group(2),cursor=page.group(3);
+                    var row=java.util.regex.Pattern.compile("\\{\"claimId\":\"("+id+")\",\"platform\":\"("+actor+")\",\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\"GHS\",\"purpose\":\"(REMITTANCE|CREATOR_EARNINGS|FREELANCER_EARNINGS|SALARY|MERCHANT_SETTLEMENT|GOVERNMENT_DISBURSEMENT|OTHER_APPROVED_PAYOUT)\",\"expiresAt\":\"("+time+")\",\"intentDigest\":\"[0-9a-f]{64}\"\\}");
+                    var seen=new java.util.HashSet<String>();var out=new StringBuilder("{\"lookupId\":\"").append(page.group(1)).append("\",\"claims\":[");
+                    String last=null;int pos=0;
+                    while(pos<rows.length()){
+                        var m=row.matcher(rows).region(pos,rows.length());
+                        if(!m.lookingAt())throw new IOException("invalid discovery row");
+                        last=m.group(1);checkUuid(last);
+                        if(!seen.add(last)||seen.size()>100)throw new IOException("invalid discovery count");
+                        com.elepay.ipn.kernel.Money.parse(m.group(3));java.time.Instant.parse(m.group(5));
+                        if(seen.size()>1)out.append(',');
+                        out.append("{\"claimId\":\"").append(last).append("\",\"platform\":\"").append(m.group(2))
+                            .append("\",\"amount\":\"").append(m.group(3)).append("\",\"currency\":\"GHS\",\"purpose\":\"").append(m.group(4))
+                            .append("\",\"expiresAt\":\"").append(m.group(5)).append("\"}");
+                        pos=m.end();if(pos<rows.length()){if(rows.charAt(pos++)!=','||pos==rows.length())throw new IOException("invalid discovery separator");}
+                    }
+                    if(!"null".equals(cursor)&&!cursor.equals("\""+last+"\""))throw new IOException("invalid discovery cursor");
+                    summary=out.append("],\"nextAfter\":").append(cursor).append('}').toString();
+                }else{
+                    String fields="ipn.claim.redeem".equals(op)
+                        ? "\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",\"state\":\"AUTHORIZED_NOT_PAID\",\"usableUntil\":\"("+time+")\"\\}"
+                        : "\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",\"evidence\":\"("+id+")\",\"state\":\"(?:BENEFICIARY_CREDIT_ATTESTED|LOCAL_CREDIT_ATTESTED)\"\\}";
+                    var m=java.util.regex.Pattern.compile(fields).matcher(result);
+                    if(!m.matches())throw new IOException("invalid claim receipt");
+                    checkUuid(m.group(1));checkUuid(m.group(2));
+                    if("ipn.claim.redeem".equals(op))java.time.Instant.parse(m.group(3));else checkUuid(m.group(3));
+                    summary=result; // exact safe allowlist above, no additional properties
+                }
+            }
+        }catch(RuntimeException invalid){throw new IOException("invalid claim result fields");}
+        return "{\"processing\":\"COMPLETE\",\"requestId\":\""+expected+"\",\"operation\":\""+op+"\",\"outcome\":\""+outcome+"\",\"error\":"+error+",\"result\":"+summary+"}";
     }
     /** Native reply has a fixed JSON contract. Redact proof references and protected digests before returning to staff browsers. */
     static String localDispatchSummary(byte[] verified,String expected)throws IOException{
