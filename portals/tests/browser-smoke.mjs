@@ -30,6 +30,7 @@ const server=createServer(async(req,res)=>{
    if(mode==="denied"){json({},401);return;}
    const dedicated={
     "review-only":{view:"participant",endpoints:{participant:{risk:"/read/risk"}},actions:{review:"/bank-review"},inquiries:{review:"/inquiry/review"}},
+    "batch-intake":{view:"platform",endpoints:{platform:{}},actions:{platformBatchSubmit:"/platform/batch/submit"}},
     "payout-intake":{view:"platform",endpoints:{platform:{}},actions:{platformPayoutSubmit:"/platform/payout/submit"}},
     "fx-intake":{view:"platform",endpoints:{platform:{}},actions:{platformFxRequest:"/platform/fx/request"}},
     "platform-only":{view:"platform",endpoints:{platform:{}},actions:{platformStatus:"/platform/status"}},
@@ -106,6 +107,13 @@ const server=createServer(async(req,res)=>{
    const [op,id,empty,participant,ticket]=body.split("|");assert.match(id,/^[0-9a-f-]{36}$/);
    assert.deepEqual([op,empty,participant,ticket],["pause","","BANK-A","INC-TEST"]);
    json({schema:"ipn-portal-governance-v1",scope,operation:op,requestId:id,state:"COMMITTED",outputBase64:Buffer.from("Test fixture receipt").toString("base64")});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/platform/batch/submit"){
+   assert.equal(mode,"batch-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-batch-submit");assert.equal(req.headers["content-type"],"text/plain");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<2048);}
+   assert.equal(body,[missing,[receipt,second,"GHA-000000000-0","100.01","REMITTANCE","2035-01-01T00:00:00Z","-"].join("|")].join("\n"));
+   const native={batchId:missing,items:[{ordinal:1,reference:second,payout:{claimId:receipt,amount:"100.0100",currency:"GHS",expiresAt:"2035-01-01T00:00:00Z",status:"PENDING_FUNDING"}}]};
+   json({schema:"ipn-platform-status-v1",scope,reference:missing,kind:"batch",asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(native)).toString("base64")});return;
   }
   if(req.method==="POST"&&url.pathname==="/platform/payout/submit"){
    assert.equal(mode,"payout-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-payout-submit");assert.equal(req.headers["content-type"],"text/plain");
@@ -262,6 +270,17 @@ try{
  await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='DENY';document.querySelector('#review-confirm').checked=true");
  await clickText("Submit authorized review");await waitText("Review queued; not settlement.");assert.equal(reviewRequests,1);
  await clickText("Open original review receipt inquiry");assert.equal(await evaluate("document.querySelector('#inquiry-review').value"),second);
+ await dedicatedMode("batch-intake","Create a claimable payout batch","Authorized batch intake workspace");
+ assert.equal(await evaluate("document.querySelector('#payout-card,#fx-quote-id,#platform-payout')===null"),true);
+ const batchRow=[receipt,second,"GHA-000000000-0","100.01","REMITTANCE","2035-01-01T00:00:00Z","-"].join("|");
+ await fill("batch-intake-id",missing);await fill("batch-intake-rows",batchRow+"\n"+batchRow);
+ await clickText("Submit authorized batch");await waitText("Check the batch UUID, row format");
+ assert.equal(counts["/platform/batch/submit"]||0,0);
+ await fill("batch-intake-rows",batchRow);await clickText("Submit authorized batch");await waitText("Confirm authorization and record the original references before submission.");
+ await evaluate("document.querySelector('#batch-intake-confirm').checked=true");await clickText("Submit authorized batch");await waitText("Batch intake receipt");
+ assert.equal(counts["/platform/batch/submit"],1);assert.equal(await evaluate("document.querySelector('#batch-intake-rows').value"),"");
+ assert.equal(await evaluate("document.body.innerText.includes('GHA-000000000-0')"),false);
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Submit authorized batch').disabled"),true);
  await dedicatedMode("payout-intake","Create a claimable payout","Authorized payout intake workspace");
  assert.equal(await evaluate("document.querySelector('#platform-payout,#fx-quote-id')===null"),true);
  for(const [id,v] of [["payout-claim-id",receipt],["payout-business-id",second],["payout-card","GHA-000000000-0"],["payout-amount","100.01"],["payout-purpose","REMITTANCE"],["payout-expiry","2035-01-01T00:00:00Z"]])await fill(id,v);
