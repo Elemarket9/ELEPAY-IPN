@@ -285,3 +285,7 @@ Execute tasks in this exact sequence to maintain testability and security invari
 - Run acceptance tests against production-equivalent infrastructure using synthetic data and prefunding. Record the exact release commit, test topology, measured latency and throughput, failover timings, reconciliation results, and any unmet targets.
 - Complete operational readiness checks: alerts, capacity limits, backup restoration, fenced failover, incident response, and documented recovery procedures. Treat unmet Phase 1 requirements as release blockers, not features that passed by simulation.
 - Live-money activation is a separate decision. Keep it disabled until the required approvals, participant onboarding and certification, and operational release checks are complete. Engineering completion is not authorization to process live money.
+
+### Regression test execution correction
+
+The Java workflow and local PostgreSQL verification script now execute ordinary JUnit `*Test` classes across `com.elepay.ipn` separately from the existing adversarial suite. Previously the explicit `.*AdversarialTest` selection excluded newer portal, policy, onboarding and telemetry regression tests despite successful compilation. The durable telemetry test uses the existing owner test data source and a disposable restricted password-authenticated login, and asserts exact SQLSTATEs. No production timeout, role grant or assertion is relaxed. Fresh CI execution is required before claiming this coverage passes.

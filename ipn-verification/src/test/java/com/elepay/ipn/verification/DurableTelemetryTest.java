@@ -17,19 +17,19 @@ final class DurableTelemetryTest {
         assertThrows(IllegalArgumentException.class,()->DurableTelemetryPublication.describe(b,a,10));
     }
     @Test void restrictedAggregateRoleCannotReadFinancialTablesOrMixAuthority()throws Exception{
-        String url=System.getenv("IPN_OWNER_URL"),owner=System.getenv("IPN_OWNER_USER");
-        assertNotNull(url);assertNotNull(owner);
+        var owner=com.elepay.ipn.kernel.Database.dataSource("IPN_OWNER");
         String login="test_telemetry_"+java.util.UUID.randomUUID().toString().replace("-","");
-        try(var admin=DriverManager.getConnection(url,owner,"");var s=admin.createStatement()){
-            s.execute("CREATE ROLE "+login+" LOGIN CONNECTION LIMIT 1 NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS");
+        String password=java.util.UUID.randomUUID().toString(); // disposable test login only
+        try(var admin=owner.getConnection();var s=admin.createStatement()){
+            s.execute("CREATE ROLE "+login+" LOGIN CONNECTION LIMIT 1 NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '"+password+"'");
             s.execute("GRANT ipn_telemetry_reader TO "+login);
             try{
-                try(var c=DriverManager.getConnection(url,login,"");var q=c.createStatement()){
+                try(var c=DriverManager.getConnection(owner.getURL(),login,password);var q=c.createStatement()){
                     try(var r=q.executeQuery("SELECT * FROM durable_financial_telemetry(10)")){assertTrue(r.next());assertNotNull(r.getObject(2));}
-                    assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM transfers"));
-                    assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM durable_financial_telemetry(0)"));
+                    assertEquals("42501",assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM transfers")).getSQLState());
+                    assertEquals("22023",assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM durable_financial_telemetry(0)")).getSQLState());
                     s.execute("GRANT ipn_maker TO "+login);
-                    assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM durable_financial_telemetry(10)"));
+                    assertEquals("42501",assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM durable_financial_telemetry(10)")).getSQLState());
                 }
             }finally{s.execute("DROP ROLE "+login);}
         }
