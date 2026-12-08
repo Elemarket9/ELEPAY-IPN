@@ -10,28 +10,32 @@ import java.util.regex.Pattern;
 public final class NetworkTelemetry {
     private NetworkTelemetry(){}
     private static final Set<String> OPS=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
+    private static final List<String> LANES=List.of("ipn_clearing_lanes_configured","ipn_clearing_lanes_active","ipn_clearing_lane_busy_ms_total","ipn_clearing_lane_capacity_ms_total");
     private static final List<String> POOL=List.of("ipn_pool_active","ipn_pool_idle","ipn_pool_pending","ipn_pool_capacity");
     private static final List<String> RECEIPTS=List.of("completed","failed","le_10ms","le_100ms","le_1s","le_3s","le_10s","latency_seconds_sum");
     private static final Pattern ROW=Pattern.compile("([a-zA-Z_][a-zA-Z0-9_]*)(?:\\{operation=\"(pacs\\.[0-9]{3})\"\\})? ([0-9]+(?:\\.[0-9]+)?)");
     private static final Pattern HIST=Pattern.compile("ipn_request_latency_seconds_bucket\\{le=\"(0\\.001|0\\.005|0\\.01|0\\.025|0\\.05|0\\.1|0\\.25|0\\.5|1\\.0|3\\.0|10\\.0|\\+Inf)\"\\} ([0-9]+)");
+    private static final Pattern WAIT_HIST=Pattern.compile(HIST.pattern().replace("ipn_request_latency_seconds_bucket","ipn_authority_executor_wait_seconds_bucket"));
     private static final List<String> BOUNDS=List.of("0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf");
     private static final Set<String> COUNTERS=Set.of("ipn_gateway_requests_total","ipn_reservation_requests_total","ipn_decision_requests_total","ipn_failed_requests_total","ipn_request_latency_seconds_count");
     public static String sample(String source,String role,Instant at,int health,String metrics)throws IOException{
         if(!source.matches("[A-Za-z0-9_-]{1,64}")||!role.matches("[a-z][a-z0-9-]{0,31}")||!Set.of(200,503).contains(health)||metrics.length()>262144)
             throw new IllegalArgumentException("sample identity or length");
-        Map<String,String> values=new HashMap<>(),hist=new HashMap<>();
+        Map<String,String> values=new HashMap<>(),hist=new HashMap<>(),wait=new HashMap<>();
         Map<String,Map<String,String>> receipts=new TreeMap<>();
         for(String line:metrics.split("\n",-1)){
             if(line.isBlank()||line.startsWith("#"))continue;
             var h=HIST.matcher(line);
             if(h.matches()){put(hist,h.group(1),integer(h.group(2)));continue;}
+            var w=WAIT_HIST.matcher(line);
+            if(w.matches()){put(wait,w.group(1),integer(w.group(2)));continue;}
             var m=ROW.matcher(line);
             if(!m.matches()){
-                if(line.startsWith("ipn_pool_")||line.startsWith("ipn_receipt_window_")||line.startsWith("ipn_request_latency_seconds_bucket"))throw new IOException("malformed known metric");
+                if(line.startsWith("ipn_pool_")||line.startsWith("ipn_receipt_window_")||line.startsWith("ipn_request_latency_seconds_bucket")||line.startsWith("ipn_authority_executor_wait_seconds_")||line.startsWith("ipn_clearing_lane"))throw new IOException("malformed known metric");
                 continue;
             }
             String name=m.group(1),op=m.group(2),v=m.group(3);
-            if(op==null&&(POOL.contains(name)||COUNTERS.contains(name)||name.equals("ipn_receipt_window_seconds")))
+            if(op==null&&(POOL.contains(name)||LANES.contains(name)||COUNTERS.contains(name)||name.equals("ipn_receipt_window_seconds")||name.equals("ipn_authority_executor_wait_seconds_count")))
                 put(values,name,integer(v));
             else if(name.startsWith("ipn_receipt_window_")&&op!=null&&OPS.contains(op)){
                 String key=name.substring("ipn_receipt_window_".length());
@@ -55,6 +59,22 @@ public final class NetworkTelemetry {
             }
             if(valid&&last==Long.parseLong(values.get("ipn_request_latency_seconds_count")))histogram=rows.toString();
         }
+        String lanes="null";
+        if("clearing".equals(role)&&LANES.stream().allMatch(values::containsKey)){
+            long configured=Long.parseLong(values.get(LANES.get(0))),active=Long.parseLong(values.get(LANES.get(1))),
+                busy=Long.parseLong(values.get(LANES.get(2))),capacity=Long.parseLong(values.get(LANES.get(3)));
+            if(configured<1||configured>62||active>configured||busy>capacity)throw new IOException("invalid lane metrics");
+            lanes="{\"configured\":\""+configured+"\",\"active\":\""+active+"\",\"busyMs\":\""+busy+"\",\"capacityMs\":\""+capacity+"\"}";
+        }
+        String executorWait="null";
+        if("authority".equals(role)&&wait.size()==BOUNDS.size()&&values.containsKey("ipn_authority_executor_wait_seconds_count")){
+            long last=-1;boolean valid=true;var bins=new StringJoiner(",","[","]");
+            for(String bound:BOUNDS){
+                long count=Long.parseLong(wait.get(bound));if(count<last)valid=false;last=count;
+                bins.add("{\"le\":\""+bound+"\",\"count\":\""+count+"\"}");
+            }
+            if(valid&&last==Long.parseLong(values.get("ipn_authority_executor_wait_seconds_count")))executorWait=bins.toString();
+        }
         var rows=new StringJoiner(",","[","]");
         String window=values.get("ipn_receipt_window_seconds");
         if(window!=null&&(Long.parseLong(window)<10||Long.parseLong(window)>3600))throw new IOException("receipt window bounds");
@@ -71,7 +91,7 @@ public final class NetworkTelemetry {
             rows.add(fields.toString());
         }
         return "{\"source\":\""+source+"\",\"role\":\""+role+"\",\"observedAt\":\""+at+"\",\"health\":\""+(health==200?"UP":"DOWN")+
-            "\",\"pool\":"+pool+",\"processHistogram\":"+histogram+",\"receiptWindowSeconds\":"+(window==null?"null":"\""+window+"\"")+
+            "\",\"pool\":"+pool+",\"processHistogram\":"+histogram+",\"clearingLanes\":"+lanes+",\"authorityExecutorWait\":"+executorWait+",\"receiptWindowSeconds\":"+(window==null?"null":"\""+window+"\"")+
             ",\"receipts\":"+rows+"}";
     }
     private static void put(Map<String,String> m,String k,String v)throws IOException{if(m.putIfAbsent(k,v)!=null)throw new IOException("duplicate metric");}

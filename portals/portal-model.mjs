@@ -471,6 +471,20 @@ export function parseNetworkTelemetry(payload,scope){
    for(const [i,b] of s.processHistogram.entries()){if(!object(b)||b.le!==bounds[i]||!integer(b.count)||BigInt(b.count)<last)throw new Error("Invalid buckets");last=BigInt(b.count);}
    process={count:String(last),latency:percentiles.map(p=>percentile(s.processHistogram,last,Math.round(p*10)))};
   }
+  let lanes=null,authorityWait=null;
+  if(s.clearingLanes!=null){
+   const l=s.clearingLanes;
+   if(s.role!=="clearing"||s.health==="UNAVAILABLE"||!object(l)||!["configured","active","busyMs","capacityMs"].every(k=>integer(l[k]))||
+      BigInt(l.configured)<1n||BigInt(l.configured)>62n||BigInt(l.active)>BigInt(l.configured)||BigInt(l.busyMs)>BigInt(l.capacityMs))throw new Error("Invalid lane measurements");
+   const capacity=BigInt(l.capacityMs),ratio=capacity===0n?null:BigInt(l.busyMs)*10000n/capacity;
+   lanes={active:l.active,configured:l.configured,occupancy:ratio===null?"Unavailable":String(ratio/100n)+"."+String(ratio%100n).padStart(2,"0")+"%"};
+  }
+  if(s.authorityExecutorWait!=null){
+   if(s.role!=="authority"||s.health==="UNAVAILABLE"||!Array.isArray(s.authorityExecutorWait)||s.authorityExecutorWait.length!==bounds.length)throw new Error("Invalid authority wait histogram");
+   let last=0n;
+   for(const [i,b] of s.authorityExecutorWait.entries()){if(!object(b)||b.le!==bounds[i]||!integer(b.count)||BigInt(b.count)<last)throw new Error("Invalid wait buckets");last=BigInt(b.count);}
+   authorityWait={count:String(last),latency:percentiles.map(p=>percentile(s.authorityExecutorWait,last,Math.round(p*10)))};
+  }
   const window=s.receiptWindowSeconds;
   if(window!==null&&(!integer(window)||Number(window)<10||Number(window)>3600))throw new Error("Invalid receipt window");
   const ops=new Set();
@@ -487,7 +501,7 @@ export function parseNetworkTelemetry(payload,scope){
    return {operation:r.operation,completed:r.completed,failed:r.failed,rate:String(rate/100n)+"."+String(rate%100n).padStart(2,"0"),
     latency:percentiles.map(p=>percentile(buckets,total,Math.round(p*10)))};
   });
-  return {source:s.source,role:s.role,observedAt:s.observedAt,health:s.health,pool:s.pool,process,window,receipts};
+  return {source:s.source,role:s.role,observedAt:s.observedAt,health:s.health,pool:s.pool,process,lanes,authorityWait,window,receipts};
  });
  return {asOf:payload.asOf,sources};
 }

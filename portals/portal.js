@@ -462,6 +462,14 @@ async function buildNetworkTelemetry(token,signal){
    section.append(el("h3",s.source+" · "+s.role));
    for(const [l,v] of [["Health observation",s.health],["Sampled at",s.observedAt],["Pool active / capacity",s.pool?s.pool.active+" / "+s.pool.capacity:"Unavailable"],["Pool idle",s.pool?.idle??"Unavailable"],["Waiting for pool connection",s.pool?.pending??"Unavailable"],["Process-lifetime samples",s.process?.count??"Unavailable"]])dl.append(el("dt",l),el("dd",v));
    if(s.process)for(const [i,l] of ["p50","p95","p99","p99.9"].entries())dl.append(el("dt","Process lifetime "+l),el("dd",s.process.latency[i]));
+   if(s.lanes){
+    dl.append(el("dt","Active clearing lanes / configured"),el("dd",s.lanes.active+" / "+s.lanes.configured),
+     el("dt","Lifetime lane occupancy (includes DB waits and empty polls)"),el("dd",s.lanes.occupancy));
+   }
+   if(s.authorityWait){
+    dl.append(el("dt","Authority executor wait samples"),el("dd",s.authorityWait.count));
+    for(const [i,l] of ["p50","p95","p99","p99.9"].entries())dl.append(el("dt","Local authority executor wait "+l),el("dd",s.authorityWait.latency[i]));
+   }
    section.append(dl);
    if(s.receipts.length){
     section.append(el("p","Durable admission-to-result window: "+s.window+" seconds"));
@@ -473,7 +481,7 @@ async function buildNetworkTelemetry(token,signal){
    }else section.append(el("p","Receipt-window telemetry unavailable for this source.","muted"));
    body.append(section);
   }
-  body.append(el("p","Settlement TPS, authorization queue wait, clearing worker utilization, exact database lock contention and settlement backlog are not measured by these sources. Health is a point observation, not an availability SLA.","muted"));
+  body.append(el("p","Settlement TPS, full admission-to-authority wait, exact database lock contention and settlement backlog are not measured by these sources. Lane occupancy is not CPU utilization; authority wait excludes the durable queue before submission. Health is a point observation, not an availability SLA.","muted"));
  }catch(e){
   if(token!==epoch)return;
   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Telemetry access denied or scope mismatch.");return;}
@@ -499,9 +507,10 @@ async function openView(key){
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
  if(token!==epoch)return;
- if(key==="operator"&&session.endpoints.operator?.network)await buildNetworkTelemetry(token,signal);
+ const signedNetwork=key==="operator"&&session.endpoints.operator?.network==="/read/network-telemetry";
+ if(signedNetwork)await buildNetworkTelemetry(token,signal);
  if(token!==epoch)return;
- const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||key!=="operator"||!session.endpoints.operator?.network)).map(section=>[section,buildPanel(section)]);
+ const work=spec.sections.filter(section=>(section!=="certification"||key!=="developer")&&(section!=="network"||!signedNetwork)).map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
  if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");

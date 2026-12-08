@@ -261,3 +261,16 @@ test("signed network observation preserves unknowns and computes receipt histogr
  assert.throws(()=>parseNetworkTelemetry(envelope({...source,health:"UNAVAILABLE"}),"TEST-A"));
  assert.throws(()=>parseNetworkTelemetry(envelope({...source,receipts:[{...source.receipts[0],le_10ms:"21"}]}),"TEST-A"));
 });
+
+test("worker telemetry distinguishes clearing occupancy and local authority executor wait",async()=>{
+ const {parseNetworkTelemetry}=await import("./portal-model.mjs");
+ const asOf="2026-01-01T00:00:01Z",s={source:"worker-a",role:"clearing",observedAt:asOf,health:"UP",pool:null,processHistogram:null,receiptWindowSeconds:null,receipts:[],
+ clearingLanes:{configured:"4",active:"2",busyMs:"2000",capacityMs:"4000"}};
+ const envelope=s=>({schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"network-telemetry",asOf,dataBase64:btoa(JSON.stringify({schema:"ipn-network-telemetry-v1",startedAt:asOf,sources:[s]}))});
+ assert.equal(parseNetworkTelemetry(envelope(s),"TEST-A").sources[0].lanes.occupancy,"50.00%");
+ assert.throws(()=>parseNetworkTelemetry(envelope({...s,clearingLanes:{...s.clearingLanes,busyMs:"4001"}}),"TEST-A"));
+ const b=["0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf"].map((le,i)=>({le,count:i===0?"0":i<4?"9":"10"}));
+ const authority={...s,role:"authority",clearingLanes:null,authorityExecutorWait:b};
+ assert.equal(parseNetworkTelemetry(envelope(authority),"TEST-A").sources[0].authorityWait.latency[2],"≤ 50 ms");
+ assert.throws(()=>parseNetworkTelemetry(envelope({...authority,role:"gateway"}),"TEST-A"));
+});
