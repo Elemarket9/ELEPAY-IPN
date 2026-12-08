@@ -108,6 +108,13 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         var authorized=read(MOMO,"ipn.claim.result",redeem);
         assertTrue(authorized.json().contains("\"state\":\"AUTHORIZED_NOT_PAID\""),authorized.json());
         assertStatus(MOMO,attempt.id(),"AUTHORIZED");assertStatus(SPONSOR,attempt.id(),"AUTHORIZED");
+        var expected=new ClaimPartnerClient.AttemptReference(claim.id(),attempt.id(),MOMO,claim.amount());
+        assertFalse(sdkStatus(MOMO,expected).orElseThrow().beneficiaryCreditConfirmed());
+        assertTrue(sdkStatus(OTHER,expected).isEmpty());
+        var wrong=new ClaimPartnerClient.AttemptReference(claim.id(),attempt.id(),MOMO,new BigDecimal("61"));
+        assertThrows(java.io.IOException.class,()->sdkStatus(MOMO,wrong));
+        var wrongClaim=new ClaimPartnerClient.AttemptReference(second.id(),attempt.id(),MOMO,claim.amount());
+        assertThrows(java.io.IOException.class,()->sdkStatus(MOMO,wrongClaim));
         assertEquals(404,read(OTHER,"ipn.claim.status",attempt.id()).status());
 
         // Step 4: the sponsor's ordinary signed payment converts the hold; Paid only after the credit receipt.
@@ -121,6 +128,7 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         assertEquals("ACSC",processor.process(MOMO,accept).status());
         assertStatus(MOMO,attempt.id(),"PROCESSING");
         assertEquals("INTERBANK_SETTLED",platform.status(platformCert,claim.platformReference()).orElseThrow().state());
+        assertFalse(sdkStatus(MOMO,expected).orElseThrow().beneficiaryCreditConfirmed());
         String paymentHash,journalHash;Instant credited;
         try(var c=owner.getConnection();var p=c.prepareStatement("SELECT t.payload_hash,encode(j.entry_hash,'hex'),t.decided_at FROM transfers t JOIN journal j ON j.transfer=t.id WHERE t.id=?")){
             p.setObject(1,attempt.id());
@@ -141,6 +149,8 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         assertTrue(read(MOMO,"ipn.claim.result",confirm).json().contains("BENEFICIARY_CREDIT_ATTESTED"));
         var paid=assertStatus(MOMO,attempt.id(),"PAID");assertTrue(paid.contains("\"paidAt\":\""+credited));
         assertStatus(SPONSOR,attempt.id(),"PAID");
+        assertTrue(sdkStatus(MOMO,expected).orElseThrow().beneficiaryCreditConfirmed());
+        assertEquals(credited,sdkStatus(SPONSOR,expected).orElseThrow().paidAt());
         assertEquals("BENEFICIARY_CREDIT_ATTESTED",platform.status(platformCert,claim.platformReference()).orElseThrow().state());
         assertEquals(0,total(MOMO).compareTo(new BigDecimal("1060")));
         assertEquals(0,total(SPONSOR).compareTo(new BigDecimal("940")));
@@ -244,6 +254,12 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         var r=read(participant,"ipn.claim.result",request);
         assertEquals(200,r.status(),r.json());
         assertTrue(r.json().contains("\"outcome\":\"REJECTED\"")&&r.json().contains("\"error\":\""+expected+"\""),r.json());
+    }
+    // Contract check against the actual native gateway response. Signature verification is exercised separately
+    // by ParticipantClient transport tests; this test does not pretend the direct API call is signed transport.
+    private java.util.Optional<ClaimPartnerClient.AttemptStatus> sdkStatus(String participant,ClaimPartnerClient.AttemptReference expected)throws Exception{
+        var r=read(participant,"ipn.claim.status",expected.attempt());
+        return ClaimPartnerClient.parseVerifiedStatus(new ParticipantClient.VerifiedResponse(r.status(),r.json().getBytes(StandardCharsets.US_ASCII)),expected);
     }
     private String assertStatus(String participant,UUID attempt,String state)throws Exception{
         var r=read(participant,"ipn.claim.status",attempt);
