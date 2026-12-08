@@ -246,6 +246,20 @@ function buildInquiries(token,signal){
     result.replaceChildren(el("p","Source timestamp: "+data.asOf,"muted"));
     if(data.outcome==="absent")result.append(el("p","No matching evidence returned. The financial outcome is not established."));
     else{const list=el("dl",undefined,"evidence");for(const [name,value] of data.fields)list.append(el("dt",name),el("dd",value));result.append(list);}
+    if(kind==="claimResult"&&Array.isArray(data.claims)){
+     if(!data.claims.length)result.append(el("p","No claims were returned by this verified discovery request."));
+     else{
+      const table=el("table"),head=el("thead"),header=el("tr"),body=el("tbody"),wrap=el("div",undefined,"table-wrap");
+      for(const label of ["Claim reference","Platform","Amount","Purpose","Expiry"]){const th=el("th",label);th.scope="col";header.append(th);}
+      head.append(header);
+      for(const fields of data.claims){const row=el("tr");for(const value of fields)row.append(el("td",value));body.append(row);}
+      table.append(head,body);wrap.append(table);result.append(wrap);
+     }
+    }
+    if(kind==="claimResult"&&data.attempt&&session.inquiries.claimStatus){
+     const jump=el("button","Check redemption attempt status","secondary");
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));result.append(jump);
+    }
     result.append(el("p","This view does not independently verify settlement or authorize a payment.","muted"));
    }catch(e){
     if(token!==epoch||signal.aborted)return;
