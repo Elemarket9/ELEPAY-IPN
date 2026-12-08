@@ -38,6 +38,7 @@ export const INQUIRIES=Object.freeze({
  finality:{title:"Settlement evidence lookup",parameter:"transferId",description:"Check evidence availability. Missing evidence does not mean a transfer was rejected.",fields:[["evidenceState","Evidence availability"],["keyId","Core evidence key"],["verificationState","Institution-reported verification state"]]},
  review:{title:"Fraud review receipt lookup",parameter:"requestId",description:"Check the sending bank's recorded review request. Acceptance does not mean settlement.",fields:[["processing","Processing"]]},
  claimResult:{title:"Claim request result",parameter:"requestId",description:"Enter the original institutional lookup, redemption or credit submission UUID. No customer identifiers or proof material are needed here.",fields:[]},
+ claimLocalDispatch:{title:"Local payout dispatch evidence",parameter:"attemptId",description:"Check the original same-institution redemption attempt. Read-only evidence, never an instruction to post or retry a customer credit.",fields:[]},
  claimStatus:{title:"Ghana Card redemption status",parameter:"attemptId",description:"Enter the original redemption attempt UUID, not the Ghana Card number or claim UUID. Only the funding sponsor or receiving institution can retrieve a matching attempt. Never retry or release funds based on an uncertain outcome.",fields:[]}
 });
 export function object(value){return value!==null&&typeof value==="object"&&!Array.isArray(value);}
@@ -210,6 +211,7 @@ export function parseInquiry(kind,payload,scope,id){
  // The interface reports an absent receipt or proof explicitly. Absence never maps to rejected.
  if(!["found","absent"].includes(payload.outcome))throw new Error("Invalid inquiry outcome");
  if(["claimStatus","claimResult"].includes(kind)&&payload.outcome!=="absent")throw new Error("Claim status requires a verified native response");
+ if(kind==="claimLocalDispatch"&&payload.outcome==="found")return parseLocalDispatch(payload,id);
  const fields=INQUIRIES[kind].fields;
  return {asOf:payload.asOf,outcome:payload.outcome,fields:payload.outcome==="found"?
  fields.map(([key,label])=>[label,display(payload.data[key])]):[]};
@@ -535,6 +537,22 @@ export function parseDurableTelemetry(payload,scope){
   authority:queue(r.authority),dispatch:queue(r.dispatch),outstanding:queue(r.outstanding),locks:r.lockBackends,lockAge:r.lockSampleAgeMs===null?"Unavailable":r.lockSampleAgeMs+" ms"};
 }
 
+function parseLocalDispatch(p,id){
+ const d=p.data,instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
+ if(!object(d)||reference(d.attemptId)!==id||typeof d.receiver!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(d.receiver)||
+    typeof d.amount!=="string"||!/^\d{1,16}\.\d{4}$/.test(d.amount)||BigInt(d.amount.replace(".",""))<=0n||
+    d.currency!=="GHS"||!instant(d.dispatchedAt)||!["LOCAL_PENDING","LOCAL_CREDIT_ATTESTED","LOCAL_COMPLETED"].includes(d.state)||
+    !["INQUIRY_ONLY","POST_ONCE_IF_VERIFIED"].includes(d.action)||
+    (d.action==="POST_ONCE_IF_VERIFIED"?(d.state!=="LOCAL_PENDING"||!instant(d.postUntil)||Date.parse(d.postUntil)<Date.parse(d.dispatchedAt)):d.postUntil!==null))
+    throw new Error("Invalid local dispatch summary");
+ const meaning={LOCAL_PENDING:"Local dispatch recorded; beneficiary credit not established",LOCAL_CREDIT_ATTESTED:"Customer credit attested; release completion not established",LOCAL_COMPLETED:"Local completion recorded"}[d.state];
+ return {asOf:p.asOf,outcome:"found",attempt:id,fields:[
+  ["Claim reference",reference(d.claimId)],["Attempt reference",id],["Receiving institution",d.receiver],
+  ["Amount",display(d.amount,"money","GHS")],["Recorded state",d.state],["Meaning",meaning],["Dispatched at",d.dispatchedAt],
+  ["Recorded posting window",d.postUntil??"No active posting window"],["Institution action",d.action],
+  ["Control","Historical observation only. Verify independently using the institution's posting system; do not post or retry from this screen."]
+ ]};
+}
 function parseClaimResult(p,scope,id){
  requireScope(p,scope);
  const instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
