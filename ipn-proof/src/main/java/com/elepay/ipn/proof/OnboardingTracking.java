@@ -62,7 +62,9 @@ public final class OnboardingTracking {
     }
     public static String describeLifecycle(String scope,String ref,String participant,EvidencePublication.Verified observation)throws GeneralSecurityException{
         uuid(scope);uuid(ref);
-        String[] p=new String(observation.payload(),StandardCharsets.US_ASCII).split("\n",-1);
+        byte[] payload=observation.payload();
+        for(byte b:payload)if(b<0||b==0)throw new GeneralSecurityException("non-ASCII lifecycle observation");
+        String[] p=new String(payload,StandardCharsets.US_ASCII).split("\n",-1);
         if(p.length!=4||!p[3].isEmpty()||!ref.equals(p[0])||!participant.equals(p[1])||
             !participant.matches("[A-Za-z0-9_-]{1,64}")||!p[2].matches("[A-Z][A-Z0-9_]{0,63}"))
             throw new GeneralSecurityException("lifecycle observation scope");
