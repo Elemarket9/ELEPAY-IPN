@@ -91,7 +91,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest","platformPayoutSubmit","platformBatchSubmit"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((["review","claimSubmit"].includes(key)&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest","platformPayoutSubmit","platformBatchSubmit"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -767,4 +767,15 @@ export function parseBatchSubmitReceipt(payload,scope,batch,expected){
   if(ordinal!==String(i+1)||ref!==e.ref||claim!==e.claim||expiry!==e.expiry||!amount.startsWith("GHS ")||exact(amount.slice(4))!==exact(e.amount))throw new Error("Batch receipt correlation mismatch");
  }
  return result;
+}
+
+export function claimSubmissionCommand(action,id){
+ if(!["lookup","redeem","credit"].includes(action))throw new Error("Invalid claim action");
+ return action+"|"+reference(id);
+}
+export function parseClaimSubmissionReceipt(payload,scope,action,id){
+ requireScope(payload,scope);claimSubmissionCommand(action,id);
+ if(!object(payload)||payload.schema!=="ipn-portal-claim-submission-v1"||payload.action!==action||payload.requestId!==id||
+    !["QUEUED","UNKNOWN"].includes(payload.state))throw new Error("Invalid claim submission receipt");
+ return payload.state;
 }

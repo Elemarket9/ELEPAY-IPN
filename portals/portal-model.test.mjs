@@ -422,3 +422,16 @@ test("local dispatch summary correlates original attempt and never exposes proof
  assert.throws(()=>parseInquiry("claimLocalDispatch",env(data),"TEST-B",id),ScopeError);
  assert.equal(parse({...data,state:"LOCAL_COMPLETED"}).outcome,"found");
 });
+
+test("claim submission only accepts original request reference and correlated receipt",async()=>{
+ const {claimSubmissionCommand,parseClaimSubmissionReceipt}=await import("./portal-model.mjs");
+ const id="12345678-1234-1234-1234-123456789abc";
+ assert.equal(claimSubmissionCommand("redeem",id),"redeem|"+id);
+ assert.throws(()=>claimSubmissionCommand("pacs.008",id));
+ assert.throws(()=>claimSubmissionCommand("lookup","GHA-000000000-0"));
+ const p={schema:"ipn-portal-claim-submission-v1",scope:"TEST-A",action:"redeem",requestId:id,state:"QUEUED"};
+ assert.equal(parseClaimSubmissionReceipt(p,"TEST-A","redeem",id),"QUEUED");
+ assert.throws(()=>parseClaimSubmissionReceipt({...p,state:"PAID"},"TEST-A","redeem",id));
+ assert.throws(()=>parseClaimSubmissionReceipt(p,"TEST-A","lookup",id));
+ assert.throws(()=>parseClaimSubmissionReceipt(p,"TEST-B","redeem",id),ScopeError);
+});
