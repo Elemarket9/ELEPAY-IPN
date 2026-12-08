@@ -106,7 +106,7 @@ public final class ParticipantClient {
             .header("X-IPN-Key",m.keyId()).header("X-IPN-Request",m.requestId().toString())
             .header("X-IPN-Time",m.timestamp().toString()).header("X-IPN-PQ",b64.encodeToString(prepared.pq()))
             .header("X-IPN-EC",b64.encodeToString(prepared.ec())).POST(HttpRequest.BodyPublishers.ofByteArray(m.body())).build();
-        var response=http.send(request,info->boundedReply());
+        var response=sendBounded(http,request,timeout);
         try{
             var h=response.headers();String id=one(h,"X-IPN-Response-Key");
             var proof=new NativeResponseSigner.Proof(id,Instant.parse(one(h,"X-IPN-Response-Time")),
@@ -125,6 +125,22 @@ public final class ParticipantClient {
     private static String one(HttpHeaders h,String name)throws GeneralSecurityException{
         var values=h.allValues(name);if(values.size()!=1)throw new GeneralSecurityException("missing or ambiguous response proof");
         return values.getFirst();
+    }
+    /** Deadline covers the entire response, not only headers. Never retries an ambiguous request. */
+    static HttpResponse<byte[]> sendBounded(HttpClient client,HttpRequest request,Duration timeout)
+            throws java.io.IOException,InterruptedException{
+        return awaitResponse(client.sendAsync(request,info->boundedReply()),timeout);
+    }
+    static HttpResponse<byte[]> awaitResponse(CompletableFuture<HttpResponse<byte[]>> future,Duration timeout)
+            throws java.io.IOException,InterruptedException{
+        try{return future.get(timeout.toNanos(),TimeUnit.NANOSECONDS);}
+        catch(TimeoutException expired){
+            var failure=new HttpTimeoutException("IPN response deadline exceeded; outcome unknown");
+            failure.initCause(expired);throw failure;
+        }catch(ExecutionException failure){
+            if(failure.getCause() instanceof java.io.IOException io)throw io;
+            throw new java.io.IOException("IPN response unavailable; outcome unknown",failure.getCause());
+        }finally{if(!future.isDone())future.cancel(true);}
     }
     static HttpResponse.BodySubscriber<byte[]> boundedReply(){
         var delegate=HttpResponse.BodySubscribers.ofByteArray();

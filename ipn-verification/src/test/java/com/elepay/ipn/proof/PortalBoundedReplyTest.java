@@ -12,8 +12,18 @@ final class PortalBoundedReplyTest {
         public void request(long n){}
         public void cancel(){cancelled=true;}
     }
+    @Test void responseDeadlineCancelsIncompleteFuture()throws Exception{
+        var pending=new CompletableFuture<java.net.http.HttpResponse<byte[]>>();
+        assertThrows(java.net.http.HttpTimeoutException.class,()->ParticipantClient.awaitResponse(pending,java.time.Duration.ofMillis(1)));
+        assertTrue(pending.isCancelled());
+    }
+    @Test void responseIoFailureRemainsFailure(){
+        var cause=new java.io.IOException("transport failure");
+        var failed=CompletableFuture.<java.net.http.HttpResponse<byte[]>>failedFuture(cause);
+        assertSame(cause,assertThrows(java.io.IOException.class,()->ParticipantClient.awaitResponse(failed,java.time.Duration.ofSeconds(1))));
+    }
     @Test void smallResponseCompletes()throws Exception{
-        var subscriber=PortalService.boundedPortalReply();var subscription=new Subscription();
+        var subscriber=ParticipantClient.boundedReply();var subscription=new Subscription();
         subscriber.onSubscribe(subscription);
         subscriber.onNext(List.of(ByteBuffer.wrap(new byte[]{1,2})));
         subscriber.onComplete();
@@ -21,7 +31,7 @@ final class PortalBoundedReplyTest {
         assertFalse(subscription.cancelled);
     }
     @Test void oversizedResponseCancelsAndFails()throws Exception{
-        var subscriber=PortalService.boundedPortalReply();var subscription=new Subscription();
+        var subscriber=ParticipantClient.boundedReply();var subscription=new Subscription();
         subscriber.onSubscribe(subscription);
         subscriber.onNext(List.of(ByteBuffer.allocate(2*1024*1024),ByteBuffer.wrap(new byte[]{1})));
         assertTrue(subscription.cancelled);

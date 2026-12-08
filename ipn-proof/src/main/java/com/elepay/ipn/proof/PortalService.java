@@ -61,12 +61,40 @@ public final class PortalService {
         RuntimeMode.requireProductionReady(System.getenv());
         var config=new Config(Path.of(args[1]));
         // A portal role is never allowed to inherit a core, gateway or signer credential environment.
-        for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_PASSWORD")||
-            key.endsWith("_DB_PASSWORD_FILE")||key.equals("IPN_OWNER_URL")||key.equals("IPN_OWNER_PASSWORD"))
+        for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_USER")||key.endsWith("_DB_PASSWORD")||
+            key.endsWith("_DB_PASSWORD_FILE")||key.startsWith("IPN_OWNER_"))
             throw new IllegalStateException("database credentials forbidden in presentation role");
         if("portal".equals(args[0]))startPortal(config);else if("platform-connector".equals(args[0]))startPlatformConnector(config);else startConnector(config,"review-connector".equals(args[0]),"developer-connector".equals(args[0]));
     }
+    /** Reject inactive or conflicting mode-specific configuration before loading credentials or listening. */
+    static void validatePortalMode(Properties p){
+        var modeKeys=List.of("connector.origin","operator.connector.origin","publication.file",
+            "onboarding.challenge.directory","developer.connector.origin","platform.connector.origin");
+        if(modeKeys.stream().filter(p::containsKey).count()!=1)
+            throw new IllegalArgumentException("exactly one portal deployment mode required");
+        var allowed=new HashSet<String>();
+        if(p.containsKey("connector.origin"))allowed.addAll(List.of("connector.","review.connector."));
+        if(p.containsKey("operator.connector.origin"))allowed.addAll(List.of("operator.connector.","network-telemetry.","durable-telemetry.","reconciliation.","incidents."));
+        if(p.containsKey("publication.file"))allowed.addAll(List.of("publication.","reconciliation.","incidents."));
+        if(p.containsKey("onboarding.challenge.directory"))allowed.add("onboarding.");
+        if(p.containsKey("developer.connector.origin"))allowed.add("developer.");
+        if(p.containsKey("platform.connector.origin"))allowed.add("platform.connector.");
+        var prefixes=List.of("connector.","review.connector.","operator.connector.","publication.","onboarding.","developer.",
+            "platform.","network-telemetry.","durable-telemetry.","reconciliation.","incidents.");
+        for(String key:p.stringPropertyNames())
+            if(prefixes.stream().anyMatch(key::startsWith)&&allowed.stream().noneMatch(key::startsWith))
+                throw new IllegalArgumentException("inactive portal configuration: "+key);
+        // These optional blocks must not silently ignore settings because their enabling key is absent.
+        Map<String,String> optional=Map.of("review.connector.","review.connector.origin","network-telemetry.","network-telemetry.file",
+            "durable-telemetry.","durable-telemetry.file","reconciliation.","reconciliation.file","incidents.","incidents.file",
+            "developer.certification.","developer.certification.directory","onboarding.review.","onboarding.review.directory",
+            "onboarding.tracking.","onboarding.tracking.directory");
+        for(var entry:optional.entrySet())
+            if(!p.containsKey(entry.getValue())&&p.stringPropertyNames().stream().anyMatch(k->k.startsWith(entry.getKey())))
+                throw new IllegalArgumentException("incomplete optional portal configuration: "+entry.getKey());
+    }
     private static void startPortal(Config c)throws Exception{
+        validatePortalMode(c.p);
         URI origin=origin(c.get("public.origin"));
         boolean operator=c.p.containsKey("operator.connector.origin");
         boolean oversight=c.p.containsKey("publication.file");
@@ -353,7 +381,7 @@ public final class PortalService {
             var request=HttpRequest.newBuilder(target.resolve(kind.path())).timeout(timeout)
                 .header("Content-Type","text/plain; charset=us-ascii")
                 .POST(HttpRequest.BodyPublishers.ofString(ref,StandardCharsets.US_ASCII)).build();
-            var response=http.send(request,info->ParticipantClient.boundedReply());
+            var response=ParticipantClient.sendBounded(http,request,timeout);
             if(!response.headers().firstValue("Content-Type").orElse("").startsWith("application/json"))
                 throw new IOException("platform response media type");
             return new PlatformPortalReads.Reply(response.statusCode(),response.body());
@@ -619,36 +647,10 @@ public final class PortalService {
         var req=HttpRequest.newBuilder(target.resolve(path)).timeout(timeout).header("Content-Type","text/plain")
             .POST(HttpRequest.BodyPublishers.ofString(value,StandardCharsets.US_ASCII)).build();
 
-        var future=client.sendAsync(req,info->boundedPortalReply());
-        try{
-            var r=future.get(timeout.toMillis(),TimeUnit.MILLISECONDS);
-            if(r.statusCode()!=200||!r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"))throw new Denied(503);
-            byte[] bytes=r.body();if(bytes.length==0||bytes.length>MAX_REPLY)throw new Denied(503);
-            send(x,200,"application/json",bytes);
-        }finally{if(!future.isDone())future.cancel(true);}
-    }
-    /** Bound the complete body, including responses that stall after sending headers. */
-    static HttpResponse.BodySubscriber<byte[]> boundedPortalReply(){
-        var delegate=HttpResponse.BodySubscribers.ofByteArray();
-        return new HttpResponse.BodySubscriber<>(){
-            private Flow.Subscription subscription;
-            private long received;
-            private boolean failed;
-            public CompletionStage<byte[]> getBody(){return delegate.getBody();}
-            public void onSubscribe(Flow.Subscription s){subscription=s;delegate.onSubscribe(s);}
-            public void onNext(List<java.nio.ByteBuffer> buffers){
-                if(failed)return;
-                for(var b:buffers){
-                    received+=b.remaining();
-                    if(received>MAX_REPLY){
-                        failed=true;subscription.cancel();delegate.onError(new IOException("portal response exceeds size limit"));return;
-                    }
-                }
-                delegate.onNext(buffers);
-            }
-            public void onError(Throwable t){if(!failed)delegate.onError(t);}
-            public void onComplete(){if(!failed)delegate.onComplete();}
-        };
+        var r=ParticipantClient.sendBounded(client,req,timeout);
+        if(r.statusCode()!=200||!r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"))throw new Denied(503);
+        byte[] bytes=r.body();if(bytes.length==0||bytes.length>MAX_REPLY)throw new Denied(503);
+        send(x,200,"application/json",bytes);
     }
     private static HttpClient client(SSLContext tls,Duration timeout){
         var p=new SSLParameters();p.setProtocols(new String[]{"TLSv1.3"});p.setEndpointIdentificationAlgorithm("HTTPS");
