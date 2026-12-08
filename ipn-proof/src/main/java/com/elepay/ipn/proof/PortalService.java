@@ -72,6 +72,15 @@ public final class PortalService {
         boolean oversight=c.p.containsKey("publication.file");
         boolean registrar=c.p.containsKey("onboarding.challenge.directory");
         boolean developer=c.p.containsKey("developer.connector.origin");
+        boolean certification=c.p.containsKey("developer.certification.directory");
+        if(certification){
+            if(!developer)throw new IllegalArgumentException("developer evidence requires separate developer portal");
+            IntegrationEvidence.requireReadOnly(c.path("developer.certification.directory"));
+            IntegrationEvidence.context(c.get("developer.certification.participant"),c.get("developer.certification.test.network"),
+                c.get("developer.certification.build"),SigningDomain.current());
+            c.path("developer.certification.trust.file");
+            c.number("developer.certification.max.age.seconds",1,604800);
+        }
         if(developer&&(operator||oversight||registrar||c.p.containsKey("connector.origin")||c.p.containsKey("review.connector.origin")))
             throw new IllegalArgumentException("separate developer portal required");
         URI developerOrigin=developer?origin(c.get("developer.connector.origin")):null;
@@ -141,13 +150,22 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,developer?developerManifest(account,c.get("environment.label")):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,developer?developerManifest(account,c.get("environment.label"),certification):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
             }
             if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
                 json(x,200,readObservation(c,kind,account.scope));return;
             }
             if(developer){
+                if(certification&&"GET".equals(method)&&"/read/developer-certification".equals(path)&&query==null){
+                    audit(account.user,"developer.certification");
+                    Instant now=Instant.now();
+                    var pin=OnboardingTracking.trust(c.path("developer.certification.trust.file"),now);
+                    json(x,200,IntegrationEvidence.read(c.path("developer.certification.directory"),account.scope,
+                        c.get("developer.certification.participant"),c.get("developer.certification.test.network"),
+                        c.get("developer.certification.build"),pin,now,Duration.ofSeconds(c.number("developer.certification.max.age.seconds",1,604800)),
+                        SigningDomain.current()));return;
+                }
                 if("GET".equals(method)&&"/read/developer-api".equals(path)&&query==null){
                     audit(account.user,"developer.api");
                     json(x,200,DeveloperIntegration.catalogue(account.scope,Instant.now()));return;
@@ -364,10 +382,11 @@ public final class PortalService {
         if(incidents)routes.add("\"incidents\":\"/read/incidents\"");
         return routes.toString();
     }
-    private static String developerManifest(Staff a,String environment){
+    private static String developerManifest(Staff a,String environment,boolean certification){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"developer\"],\"endpoints\":{\"developer\":{\"api\":\"/read/developer-api\"}},"+
+            "\",\"views\":[\"developer\"],\"endpoints\":{\"developer\":{\"api\":\"/read/developer-api\""+
+            (certification?",\"certification\":\"/read/developer-certification\"":"")+"}},"+
             "\"actions\":{\"developerCheck\":\"/developer/check\"}}";
     }
     private static boolean registrarPermission(String permission){

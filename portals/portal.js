@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -426,6 +426,28 @@ function buildDeveloper(token,signal){
  }
  connection.addEventListener("click",()=>check("connection"));credentials.addEventListener("click",()=>check("credentials"));
 }
+async function buildCertification(token,signal){
+ if(token!==epoch)return;
+ const p=el("article",undefined,"panel"),body=el("div","Verifying independently published test evidence…");
+ p.append(el("h2","Institutional integration evidence"),el("p","Original test reports and both issuer signatures are checked by the server. Evidence is from a designated test network; it does not grant production certification or approval.","muted"),body);
+ $("content").append(p);
+ try{
+  const raw=await readJson(sameOriginPath(session.endpoints.developer.certification,location.href),signal);
+  if(token!==epoch)return;
+  const data=parseIntegrationEvidence(raw,session.identity.scope),dl=el("dl",undefined,"evidence");
+  for(const [l,v] of [["Participant",data.participant],["Test network",data.testNetwork],["Build SHA",data.build],["Run UUID",data.run],["Independent publisher key",data.issuer],["Published at",data.publishedAt]])dl.append(el("dt",l),el("dd",v));
+  const table=el("table"),head=el("thead"),tr=el("tr");
+  for(const name of ["Test category","Tests","Failures","Errors","Skipped","Reported outcome","Report SHA-256"]){const th=el("th",name);th.scope="col";tr.append(th);}
+  head.append(tr);table.append(head);const tbody=el("tbody");
+  for(const row of data.checks){const r=el("tr");for(const v of [row.check,row.tests,row.failures,row.errors,row.skipped,row.result,row.sha256])r.append(el("td",String(v)));tbody.append(r);}
+  table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);
+  body.replaceChildren(dl,wrap,el("p","No-failure reports do not prove suite completeness or live readiness. Independent runner provenance and formal approval remain separate.","muted"));
+ }catch(e){
+  if(token!==epoch)return;
+  if(e instanceof AccessError||e instanceof ScopeError){invalidate("Certification evidence access denied or scope mismatch.");return;}
+  body.textContent="No current, verified evidence bundle available. Integration readiness is not established.";
+ }
+}
 async function openView(key){
  if(!session?.views.includes(key))return;
  const token=++epoch;aborter?.abort();aborter=new AbortController();const signal=aborter.signal;view=key;reset();
@@ -443,7 +465,8 @@ async function openView(key){
  if(key==="operator")buildGovernance(token,signal);
  if(key==="developer")buildDeveloper(token,signal);
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
- const work=spec.sections.map(section=>[section,buildPanel(section)]);
+ if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
+ const work=spec.sections.filter(section=>section!=="certification"||key!=="developer").map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
  if(token===epoch)notice((session.actions.review&&key==="participant"?"Authorized review workspace":session.actions.governance&&key==="operator"?"Authorized governance workspace":"Read-only view")+" · Individual sections show their source timestamp or availability.");

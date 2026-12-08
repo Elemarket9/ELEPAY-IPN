@@ -4,7 +4,7 @@ export const VIEWS = Object.freeze({
  participant:{title:"Institution overview",description:"Monitor your institution's authorized transactions, liquidity and risk alerts.",sections:["liquidity","events","risk","liquidityAlerts","directory","statements","certificates"]},
  operator:{title:"Network operations",description:"Monitor network health, participants and authorized operational evidence.",sections:["network","participants","settlements","incidents","governance","reconciliation","certificates"]},
  oversight:{title:"Regulatory oversight",description:"Review authorized financial, governance and reconciliation evidence.",sections:["network","statistics","reconciliation","governance","incidents"]},
- developer:{title:"Developer integration",description:"Review the native Java client contract and independently authenticated connection diagnostics.",sections:["api"]}
+ developer:{title:"Developer integration",description:"Review the native Java client contract and independently authenticated connection diagnostics.",sections:["api","certification"]}
 });
 export const SECTIONS=Object.freeze({
  liquidity:{title:"Settlement liquidity",type:"metrics",fields:[["available","Available liquidity","money"],["reserved","Reserved liquidity","money"],["openTransfers","Open transfers"],["lowLiquidity","Low liquidity"],["oldestPending","Oldest pending"]]},
@@ -414,4 +414,26 @@ export function parseDeveloperCheck(payload,scope,id,kind){
  const interval=Date.parse(payload.asOf)<Date.parse(payload.validFrom)?"NOT_YET_VALID":Date.parse(payload.asOf)<Date.parse(payload.validUntil)?"VALID_INTERVAL":"EXPIRED";
  if(payload.pinState!=="REVOKED_IN_LOCAL_PIN"&&payload.pinState!==interval)throw new Error("Invalid pin state");
  return [...fields,["Configured response key",payload.responseKeyId],["Valid from",payload.validFrom],["Valid until",payload.validUntil],["Local pin state",payload.pinState]];
+}
+
+export const INTEGRATION_CHECKS=Object.freeze(["authentication","signatures","replay","payment-lifecycle","finality","reconciliation","fault-recovery"]);
+export function parseIntegrationEvidence(payload,scope){
+ requireScope(payload,scope);
+ const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+ if(!object(payload)||payload.schema!=="ipn-integration-evidence-v1"||payload.scope!==scope||
+    typeof payload.participant!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(payload.participant)||
+    typeof payload.testNetwork!=="string"||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(payload.testNetwork)||
+    typeof payload.build!=="string"||!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(payload.build)||
+    typeof payload.issuer!=="string"||!/^[A-Za-z0-9._-]{1,64}$/.test(payload.issuer)||
+    typeof payload.publishedAt!=="string"||!Number.isFinite(Date.parse(payload.publishedAt))||
+    !Array.isArray(payload.checks)||payload.checks.length!==INTEGRATION_CHECKS.length)throw new Error("Invalid integration evidence");
+ reference(payload.run);
+ const checks=payload.checks.map((r,i)=>{
+   if(!object(r)||r.check!==INTEGRATION_CHECKS[i]||!hex(r.sha256)||
+      ![r.tests,r.failures,r.errors,r.skipped].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=10000)||
+      r.tests===0||r.failures+r.errors+r.skipped>r.tests)throw new Error("Invalid test evidence");
+   return {check:r.check,sha256:r.sha256,tests:r.tests,failures:r.failures,errors:r.errors,skipped:r.skipped,
+    result:r.failures+r.errors>0?"FAILURES_REPORTED":r.skipped>0?"SKIPS_REPORTED":"NO_FAILURES_REPORTED"};
+ });
+ return {participant:payload.participant,testNetwork:payload.testNetwork,build:payload.build,run:payload.run,issuer:payload.issuer,publishedAt:payload.publishedAt,checks};
 }

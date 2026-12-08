@@ -12,7 +12,7 @@ import java.util.*;
 public final class EvidencePublication {
     private EvidencePublication(){}
     private static String purpose(SigningDomain domain,String kind){
-        if(!Set.of("reconciliation","incidents","participant-lifecycle").contains(kind))throw new IllegalArgumentException("kind");
+        if(!Set.of("reconciliation","incidents","participant-lifecycle","integration-test-evidence").contains(kind))throw new IllegalArgumentException("kind");
         return domain.statement("OBSERVATION-"+kind.toUpperCase(Locale.ROOT));
     }
     public record Writer(String kind,String key,Path output,ResponseSigningBackend signer,SigningDomain domain){

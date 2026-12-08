@@ -233,3 +233,18 @@ test("developer diagnostics are scoped, correlated and not certification",async(
  assert.equal(parseSession(f,base).actions.developerCheck,"/developer/check");
  assert.throws(()=>parseSession({...f,views:["developer","participant"]},base));
 });
+
+test("integration evidence preserves failures and skips without declaring certification",async()=>{
+ const {parseIntegrationEvidence,INTEGRATION_CHECKS}=await import("./portal-model.mjs");
+ const run="12345678-1234-1234-1234-123456789abc";
+ const p={schema:"ipn-integration-evidence-v1",scope:"TEST-A",participant:"BANK-A",testNetwork:"isolated-test",build:"a".repeat(40),run,issuer:"review-1",publishedAt:"2026-01-01T00:00:00Z",
+ checks:INTEGRATION_CHECKS.map((check,i)=>({check,sha256:"b".repeat(64),tests:3,failures:i===1?1:0,errors:0,skipped:i===2?1:0}))};
+ const parsed=parseIntegrationEvidence(p,"TEST-A");
+ assert.equal(parsed.checks[0].result,"NO_FAILURES_REPORTED");
+ assert.equal(parsed.checks[1].result,"FAILURES_REPORTED");
+ assert.equal(parsed.checks[2].result,"SKIPS_REPORTED");
+ assert.throws(()=>parseIntegrationEvidence(p,"OTHER"),ScopeError);
+ assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.slice(1)},"TEST-A"));
+ assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.map(r=>({...r,tests:0}))},"TEST-A"));
+ assert.throws(()=>parseIntegrationEvidence({...p,checks:p.checks.map(r=>({...r,skipped:4}))},"TEST-A"));
+});
