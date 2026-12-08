@@ -77,6 +77,14 @@ public final class OnboardingCases {
     private static void sync(Path directory)throws IOException{
         try(var channel=FileChannel.open(directory,StandardOpenOption.READ)){channel.force(true);}
     }
+    /** Digest of the canonical durable intake, never a browser-supplied digest. */
+    public static String digest(Path directory,String reference)throws IOException{
+        requireDirectory(directory);id(reference);
+        var record=read(directory.resolve(reference+".case"),reference);
+        try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(record.encode().getBytes(StandardCharsets.US_ASCII)));}
+        catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+    }
     private static Case read(Path path,String reference)throws IOException{
         SecretFiles.requirePrivate(path);
         String raw;

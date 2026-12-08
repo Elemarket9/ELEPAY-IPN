@@ -72,6 +72,9 @@ public final class PortalService {
         boolean oversight=c.p.containsKey("publication.file");
         boolean registrar=c.p.containsKey("onboarding.challenge.directory");
         boolean cases=c.p.containsKey("onboarding.cases.directory");
+        boolean compliance=c.p.containsKey("onboarding.review.directory");
+        if(compliance&&(!registrar||!cases))throw new IllegalArgumentException("compliance requires registrar case intake");
+        if(compliance){OnboardingCases.requireDirectory(c.path("onboarding.review.directory"));if(Files.isSameFile(c.path("onboarding.review.directory"),c.path("onboarding.cases.directory")))throw new IllegalArgumentException("separate review directory required");}
         if(cases&&!registrar)throw new IllegalArgumentException("separate registrar required for cases");
         if(cases)OnboardingCases.requireDirectory(c.path("onboarding.cases.directory"));
         if(registrar&&(operator||oversight||c.p.containsKey("connector.origin")||c.p.containsKey("review.connector.origin")))throw new IllegalArgumentException("separate registrar portal required");
@@ -102,7 +105,7 @@ public final class PortalService {
             String fingerprint=peer(x);
             Staff account=staff.load().get(fingerprint);
             if(account==null||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator."))||
-                oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.contains("onboarding.verify"))throw new Denied(403);
+                oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.stream().anyMatch(PortalService::registrarPermission))throw new Denied(403);
             String authorization=x.getRequestHeaders().getFirst("Authorization");
             if(authorization==null){
                 x.getResponseHeaders().set("WWW-Authenticate","Basic realm=\"ELEPAY IPN institution\", charset=\"UTF-8\"");
@@ -118,20 +121,32 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,registrar?registrarManifest(account,c.get("environment.label"),cases):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
+                json(x,200,registrar?registrarManifest(account,c.get("environment.label"),cases,compliance):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents):manifest(account,c.get("environment.label"),reviewEnabled));return;
             }
             if("GET".equals(method)&&query==null&&((reconciliation&&"/read/reconciliation".equals(path))||(incidents&&"/read/incidents".equals(path)))){
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
                 json(x,200,readObservation(c,kind,account.scope));return;
             }
             if(registrar){
+                if(compliance&&"/onboarding/compliance".equals(path)){
+                    if(!"POST".equals(method)||query!=null)throw new Denied(404);
+                    if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
+                        !"onboarding-compliance".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
+                        !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                    String role=account.sections.iterator().next();
+                    audit(account.user,"onboarding.compliance");
+                    json(x,200,OnboardingReview.handle(c.path("onboarding.cases.directory"),c.path("onboarding.review.directory"),
+                        body(x),account.scope,role,account.user,fingerprint,Instant.now()));return;
+                }
                 if(cases&&"/onboarding/case".equals(path)){
                     if(!"POST".equals(method)||query!=null)throw new Denied(404);
                     if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
                         !"onboarding-case".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
                         !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
+                    String command=body(x);
+                    if(!account.sections.contains("onboarding.verify")&&!command.startsWith("lookup|"))throw new Denied(403);
                     audit(account.user,"onboarding.case");
-                    json(x,200,OnboardingCases.handle(c.path("onboarding.cases.directory"),body(x),account.scope,Instant.now()));return;
+                    json(x,200,OnboardingCases.handle(c.path("onboarding.cases.directory"),command,account.scope,Instant.now()));return;
                 }
                 if(!"POST".equals(method)||!"/onboarding/verify".equals(path)||query!=null)throw new Denied(404);
                 if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
@@ -139,6 +154,7 @@ public final class PortalService {
                     !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
                 byte[] bytes=x.getRequestBody().readNBytes(OnboardingPortal.MAX_BODY+1);
                 if(bytes.length>OnboardingPortal.MAX_BODY)throw new Denied(400);
+                if(!account.sections.contains("onboarding.verify"))throw new Denied(403);
                 audit(account.user,"onboarding.verify");
                 json(x,200,OnboardingPortal.verify(c.path("onboarding.challenge.directory"),bytes,account.scope,SigningDomain.current(),Instant.now()));return;
             }
@@ -274,11 +290,18 @@ public final class PortalService {
         if(incidents)routes.add("\"incidents\":\"/read/incidents\"");
         return routes.toString();
     }
-    private static String registrarManifest(Staff a,String environment,boolean cases){
+    private static boolean registrarPermission(String permission){
+        return Set.of("onboarding.verify","onboarding.maker","onboarding.checker").contains(permission);
+    }
+    private static String registrarManifest(Staff a,String environment,boolean cases,boolean compliance){
+        var actions=new StringJoiner(",","{","}");
+        if(a.sections.contains("onboarding.verify"))actions.add("\"onboarding\":\"/onboarding/verify\"");
+        if(cases)actions.add("\"onboardingCase\":\"/onboarding/case\"");
+        if(compliance)actions.add("\"onboardingCompliance\":\"/onboarding/compliance\"");
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"registrar\"],\"endpoints\":{},\"actions\":{\"onboarding\":\"/onboarding/verify\""+
-            (cases?",\"onboardingCase\":\"/onboarding/case\"":"")+"}}";
+            "\",\"views\":[\"registrar\"],\"endpoints\":{},\"actions\":"+actions+
+            ",\"registrarRole\":\""+a.sections.iterator().next()+"\"}";
     }
     private static String oversightManifest(Staff a,String environment,boolean reconciliation,boolean incidents){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
@@ -359,14 +382,19 @@ public final class PortalService {
                 if(iterations<MIN_KDF||iterations>2_000_000||salt.length<16||salt.length>64||hash.length!=32)
                     throw new IllegalArgumentException("invalid password verifier");
                 Set<String> permissions=Set.of(f[4].split(","));
-                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!"oversight.statistics".equals(p)&&!"onboarding.verify".equals(p)&&!OPERATOR.containsKey(p)&&
+                if(permissions.isEmpty()||permissions.stream().anyMatch(p->!READS.containsKey(p)&&!"review.submit".equals(p)&&!"oversight.statistics".equals(p)&&!registrarPermission(p)&&!OPERATOR.containsKey(p)&&
                     !(p.startsWith("inquiry.")&&INQUIRIES.containsKey(p.substring(8)))))throw new IllegalArgumentException("unknown staff permission");
-                if((permissions.contains("oversight.statistics")||permissions.contains("onboarding.verify"))&&permissions.size()!=1)throw new IllegalArgumentException("exclusive oversight account required");
+                if(permissions.contains("oversight.statistics")&&permissions.size()!=1)throw new IllegalArgumentException("exclusive oversight account required");
+                if(permissions.stream().anyMatch(PortalService::registrarPermission)&&permissions.size()!=1)
+                    throw new IllegalArgumentException("exclusive registrar role required");
                 if(permissions.stream().anyMatch(OPERATOR::containsKey)&&
                     (permissions.size()!=1||map.values().stream().anyMatch(a->a.user.equalsIgnoreCase(f[0]))))
                     throw new IllegalArgumentException("operator account must have exactly one independent role");
                 map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),new AuthThrottle(attempts,cooldown)));
             }
+            var registrarUsers=new HashSet<String>();
+            for(var entry:map.values())if(entry.sections.stream().anyMatch(PortalService::registrarPermission)&&
+                !registrarUsers.add(entry.user.toLowerCase(Locale.ROOT)))throw new IllegalArgumentException("duplicate registrar identity");
             accounts=Map.copyOf(map);digest=next;return accounts;
         }
     }

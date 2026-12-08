@@ -87,7 +87,7 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(["onboarding","onboardingCase"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(["onboarding","onboardingCase","onboardingCompliance"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
@@ -96,7 +96,10 @@ export function parseSession(value,base){
       value.governanceOperations.some(op=>!has(GOVERNANCE,op)))throw new Error("Invalid governance permissions");
    governanceOperations.push(...value.governanceOperations);
  }
- return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries,actions,governanceOperations};
+ const registrarRole=value.registrarRole??null;
+ if(registrarRole!==null&&(!["onboarding.verify","onboarding.maker","onboarding.checker"].includes(registrarRole)||value.views.length!==1||value.views[0]!=="registrar"))throw new Error("Invalid registrar role");
+ if(actions.onboardingCompliance&&!registrarRole)throw new Error("Missing registrar role");
+ return {identity:{displayName:value.identity.displayName,scope:value.identity.scope},environment:value.environment,views:[...value.views],endpoints,workflows,inquiries,actions,governanceOperations,registrarRole};
 }
 export function cursor(value){
  if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=String(value);
@@ -337,4 +340,23 @@ export function parseCaseResult(payload,scope,id,expected=null){
  if(expected!==null&&actual!==expected)throw new Error("Case receipt does not match submission");
  return [["Case reference",payload.reference],["Proposed participant ID",payload.participant],["Institution type",payload.category],
  ["Corporate registration reference",payload.registration],["Recorded at",payload.recordedAt],["Status","Intake recorded — no eligibility or approval decision"]];
+}
+
+export function parseCompliance(payload,scope,id){
+ requireScope(payload,scope);
+ const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+ if(!object(payload)||payload.schema!=="ipn-portal-compliance-v1"||payload.scope!==scope||
+    payload.reference!==reference(id)||!hex(payload.caseDigest))throw new Error("Invalid compliance record");
+ function entry(e,decisions){
+  if(e===null)return null;
+  if(!object(e)||!hex(e.digest)||!hex(e.proofDigest)||!decisions.includes(e.decision)||
+    typeof e.evidence!=="string"||!/^[A-Za-z0-9._/-]{1,128}$/.test(e.evidence)||
+    typeof e.staff!=="string"||!/^[A-Za-z0-9._@-]{1,100}$/.test(e.staff)||
+    typeof e.recordedAt!=="string"||!Number.isFinite(Date.parse(e.recordedAt)))throw new Error("Invalid review entry");
+  return {digest:e.digest,proofDigest:e.proofDigest,evidence:e.evidence,decision:e.decision,staff:e.staff,recordedAt:e.recordedAt};
+ }
+ const maker=entry(payload.maker,["RECOMMEND","DECLINE"]),checker=entry(payload.checker,["CONCUR","RETURN"]);
+ if(checker&&(!maker||checker.staff.toLowerCase()===maker.staff.toLowerCase()||checker.proofDigest!==maker.proofDigest||
+    checker.evidence!==maker.evidence||Date.parse(checker.recordedAt)<Date.parse(maker.recordedAt)))throw new Error("Inconsistent review");
+ return {caseDigest:payload.caseDigest,maker,checker};
 }

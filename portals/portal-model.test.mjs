@@ -181,3 +181,16 @@ test("case intake validates corporate identifiers and exact receipt correlation"
  assert.equal(parseSession(f,base).actions.onboardingCase,"/onboarding/case");
  assert.throws(()=>parseSession({...f,views:["participant"]},base));
 });
+
+test("independent compliance result binds scope, case and distinct reviewers",async()=>{
+ const {parseCompliance}=await import("./portal-model.mjs");
+ const ref="12345678-1234-1234-1234-123456789abc";
+ const maker={digest:"a".repeat(64),proofDigest:"b".repeat(64),evidence:"case/evidence",decision:"RECOMMEND",staff:"maker",recordedAt:"2026-01-01T00:00:00Z"};
+ const checker={...maker,digest:"c".repeat(64),decision:"CONCUR",staff:"checker"};
+ const p={schema:"ipn-portal-compliance-v1",scope:"TEST-A",reference:ref,caseDigest:"d".repeat(64),maker,checker};
+ assert.equal(parseCompliance(p,"TEST-A",ref).checker.decision,"CONCUR");
+ assert.throws(()=>parseCompliance(p,"TEST-B",ref),ScopeError);
+ assert.throws(()=>parseCompliance({...p,checker:{...checker,staff:"MAKER"}},"TEST-A",ref));
+ assert.throws(()=>parseCompliance({...p,checker:{...checker,proofDigest:"e".repeat(64)}},"TEST-A",ref));
+ assert.throws(()=>parseCompliance({...p,checker:{...checker,decision:"ACTIVATED"}},"TEST-A",ref));
+});

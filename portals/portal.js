@@ -1,4 +1,4 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
 let session=null,view=null,epoch=0,aborter=null;
 const panels=new Map();
@@ -12,7 +12,7 @@ function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("co
 function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
 async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+ const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers:inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"},body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
@@ -214,6 +214,7 @@ function buildInquiries(token,signal){
 }
 function buildCases(token,signal){
  if(!session.actions.onboardingCase)return;
+ const readOnly=session.registrarRole!==null&&session.registrarRole!=="onboarding.verify";
  const p=el("article",undefined,"panel");
  p.append(el("h2","Institutional application intake"),el("p","Record corporate identifiers only. No personal documents, bank account data or signing keys. Intake is not admission.","muted"));
  const participant=el("input"),category=el("select"),registration=el("input"),lookup=el("input"),submit=el("button","Record application","secondary"),find=el("button","Find recorded case","secondary"),result=el("div");
@@ -223,8 +224,9 @@ function buildCases(token,signal){
   if(input===lookup){p.append(submit,el("h3","Case lookup"),l,input,find);}else p.append(l,input);
  }
  for(const [value,label] of [["","Choose institution type"],["BANK","Bank"],["EMI","Electronic money issuer"],["PSP","Payment service provider"],["OTHER","Other institution"]]){const o=el("option",label);o.value=value;category.append(o);}
+ if(readOnly){for(const x of [participant,category,registration,submit]){x.disabled=true;} }
  result.setAttribute("role","status");p.append(result);
- let busy=false,submitted=false;
+ let busy=false,submitted=readOnly;
  async function sendCase(create){
   if(busy||token!==epoch||(create&&submitted))return;
   let id,command;
@@ -250,6 +252,54 @@ function buildCases(token,signal){
   }
  }
  submit.addEventListener("click",()=>sendCase(true));find.addEventListener("click",()=>sendCase(false));$("content").append(p);
+}
+function buildCompliance(token,signal){
+ if(!session.actions.onboardingCompliance)return;
+ const p=el("article",undefined,"panel"),id=el("input"),lookup=el("button","Load case review","secondary"),result=el("div"),controls=el("div");
+ p.append(el("h2","Independent compliance review"),el("p","Human review records only. Evidence references and proof digests must be checked in the independent case system. Concurrence is not scheme approval, attestation or activation.","muted"));
+ id.id="compliance-case";id.maxLength=36;id.autocomplete="off";const label=el("label","Original case UUID");label.htmlFor=id.id;
+ result.setAttribute("role","status");p.append(label,id,lookup,result,controls);$("content").append(p);
+ let busy=false,loaded=null;
+ function render(data,ref){
+  loaded={data,ref};result.replaceChildren();controls.replaceChildren();
+  const dl=el("dl",undefined,"evidence");dl.append(el("dt","Case SHA-256"),el("dd",data.caseDigest));
+  for(const [name,e] of [["Maker recommendation",data.maker],["Checker decision",data.checker]]){
+   dl.append(el("dt",name),el("dd",e?e.decision+" · "+e.staff+" · "+e.recordedAt:"Not recorded"));
+   if(e)for(const [l,v] of [["Record digest",e.digest],["Credential request digest",e.proofDigest],["External evidence reference",e.evidence]])dl.append(el("dt",l),el("dd",v));
+  }
+  result.append(dl);
+  if(session.registrarRole==="onboarding.maker"&&!data.maker){
+   const proof=el("input"),evidence=el("input"),choice=el("select"),button=el("button","Record recommendation","secondary");
+   for(const [input,k,l,max] of [[proof,"compliance-proof","Independently verified request SHA-256",64],[evidence,"compliance-evidence","External eligibility evidence reference",128]]){
+    input.id=k;input.maxLength=max;input.autocomplete="off";const lab=el("label",l);lab.htmlFor=k;controls.append(lab,input);
+   }
+   for(const v of ["","RECOMMEND","DECLINE"]){const o=el("option",v||"Select recommendation");o.value=v;choice.append(o);}
+   choice.setAttribute("aria-label","Recommendation");controls.append(choice,button);
+   button.addEventListener("click",()=>{if(!/^[a-f0-9]{64}$/.test(proof.value)||!/^[A-Za-z0-9._/-]{1,128}$/.test(evidence.value)||!choice.value){result.append(el("p","Valid independent evidence identifiers and recommendation required."));return;}
+    request(["propose",ref,data.caseDigest,proof.value,evidence.value,choice.value].join("|"),ref,true);
+   });
+  }
+  if(session.registrarRole==="onboarding.checker"&&data.maker&&!data.checker){
+   const choice=el("select"),button=el("button","Record independent decision","secondary");
+   for(const v of ["","CONCUR","RETURN"]){const o=el("option",v||"Select decision");o.value=v;choice.append(o);}
+   choice.setAttribute("aria-label","Checker decision");controls.append(choice,button);
+   button.addEventListener("click",()=>{if(choice.value)request(["decide",ref,data.maker.digest,choice.value].join("|"),ref,true);});
+  }
+ }
+ async function request(command,ref,write=false){
+  if(token!==epoch||busy||(write&&loaded?.ref!==ref))return;
+  busy=true;id.disabled=true;lookup.disabled=true;controls.replaceChildren();result.textContent="Retrieving review record for "+ref;
+  try{
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCompliance,location.href),signal,command,"onboarding-compliance");
+   if(token!==epoch)return;render(parseCompliance(raw,session.identity.scope,ref),ref);
+  }catch(e){
+   if(token!==epoch)return;
+   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Compliance access denied or scope mismatch.");return;}
+   loaded=null;result.textContent="Review outcome unavailable. Look up the original case before taking another action.";
+  }finally{if(token===epoch){busy=false;id.disabled=false;lookup.disabled=false;}}
+ }
+ id.addEventListener("input",()=>{loaded=null;controls.replaceChildren();result.replaceChildren();});
+ lookup.addEventListener("click",()=>{try{const ref=reference(id.value.trim());request("lookup|"+ref,ref);}catch{result.textContent="Enter a canonical case UUID.";}});
 }
 function buildOnboarding(token,signal){
  if(!session.actions.onboarding)return;
@@ -304,7 +354,7 @@ async function openView(key){
  }
  if(key==="participant"){buildReview(token,signal);buildInquiries(token,signal);}
  if(key==="operator")buildGovernance(token,signal);
- if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);}
+ if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);}
  const work=spec.sections.map(section=>[section,buildPanel(section)]);
  // Sequential requests bound gateway load and leave each section independently recoverable.
  for(const [section,state] of work){if(token!==epoch)break;await loadSection(section,state,"0",token,signal);}
