@@ -89,11 +89,11 @@ export function parseSession(value,base){
  if(has(value,"actions")){
    if(!object(value.actions))throw new Error("Unexpected action scope");
    for(const [key,path] of Object.entries(value.actions)){
-     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest","platformPayoutSubmit"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
+     if(!((key==="review"&&value.views.includes("participant"))||(key==="governance"&&value.views.includes("operator"))||(key==="developerCheck"&&value.views.length===1&&value.views[0]==="developer")||(["platformStatus","platformFxRequest","platformPayoutSubmit","platformBatchSubmit"].includes(key)&&value.views.length===1&&value.views[0]==="platform")||(["onboarding","onboardingCase","onboardingCompliance","onboardingTracking"].includes(key)&&value.views.length===1&&value.views[0]==="registrar")))throw new Error("Unknown action");
      actions[key]=sameOriginPath(path,base).pathname;
    }
  }
- if(["platformStatus","platformFxRequest","platformPayoutSubmit"].filter(k=>actions[k]).length>1)throw new Error("Separate platform intake and monitoring roles required");
+ if(["platformStatus","platformFxRequest","platformPayoutSubmit","platformBatchSubmit"].filter(k=>actions[k]).length>1)throw new Error("Separate platform intake and monitoring roles required");
  if(has(value,"governanceOperations")){
    if(!actions.governance||!Array.isArray(value.governanceOperations)||new Set(value.governanceOperations).size!==value.governanceOperations.length||
       value.governanceOperations.some(op=>!has(GOVERNANCE,op)))throw new Error("Invalid governance permissions");
@@ -663,5 +663,36 @@ export function parsePayoutReceipt(payload,scope,claim,ref,amount,expiry){
  const exact=v=>{if(!/^\d{1,16}(?:\.\d{1,4})?$/.test(v))throw new Error("Invalid receipt amount");const [w,f=""]=v.split(".");return BigInt(w)*10000n+BigInt(f.padEnd(4,"0"));};
  if(result.absent||fields.get("Claim")!==claim||fields.get("Expiry")!==expiry||
     !fields.get("Amount")?.startsWith("GHS ")||exact(fields.get("Amount").slice(4))!==exact(amount))throw new Error("Payout receipt correlation mismatch");
+ return result;
+}
+
+export const MAX_BATCH_ITEMS=100;
+/** Accept native seven-field rows separated by pipes, one payout per line. Never persist identity. */
+export function batchInstruction(batch,raw){
+ reference(batch);
+ if(typeof raw!=="string"||raw.length>65536)throw new Error("Invalid batch");
+ const lines=raw.replaceAll("\r\n","\n").trim().split("\n");
+ if(lines.length<1||lines.length>MAX_BATCH_ITEMS)throw new Error("Batch size");
+ const claims=new Set(),refs=new Set(),quotes=new Set(),commands=[],expected=[];
+ for(const line of lines){
+  const f=line.split("|").map(v=>v.trim());
+  if(f.length!==7)throw new Error("Invalid batch row");
+  const [claim,ref,card,amount,purpose,expiry,quote]=f;
+  const command=payoutInstruction(claim,ref,card,amount,purpose,expiry,quote==="-"?"":quote);
+  if(claims.has(claim)||refs.has(ref)||(quote&&quote!=="-"&&quotes.has(quote)))throw new Error("Duplicate batch reference");
+  claims.add(claim);refs.add(ref);if(quote&&quote!=="-")quotes.add(quote);
+  commands.push(command);expected.push({claim,ref,amount,expiry});
+ }
+ return {command:[batch,...commands].join("\n"),expected};
+}
+export function parseBatchSubmitReceipt(payload,scope,batch,expected){
+ reference(batch);
+ const result=parsePlatformStatus(payload,scope,batch,"batch");
+ if(result.absent||result.rows.length!==expected.length)throw new Error("Batch receipt count mismatch");
+ const exact=v=>{if(!/^\d{1,16}(?:\.\d{1,4})?$/.test(v))throw new Error("Invalid amount");const [w,f=""]=v.split(".");return BigInt(w)*10000n+BigInt(f.padEnd(4,"0"));};
+ for(let i=0;i<expected.length;i++){
+  const [ordinal,ref,claim,amount,,,expiry]=result.rows[i],e=expected[i];
+  if(ordinal!==String(i+1)||ref!==e.ref||claim!==e.claim||expiry!==e.expiry||!amount.startsWith("GHS ")||exact(amount.slice(4))!==exact(e.amount))throw new Error("Batch receipt correlation mismatch");
+ }
  return result;
 }
