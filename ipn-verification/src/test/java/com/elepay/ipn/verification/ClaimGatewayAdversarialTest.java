@@ -73,7 +73,29 @@ final class ClaimGatewayAdversarialTest extends AdversarialFixture {
         assertEquals("PENDING_FUNDING",submitted.state());
         assertEquals(claim.id(),submitted.claim());
         intake.submit(second);
-        for(var i:new ClaimIntent[]{claim,second}){funding.authorize(funding(i,sponsor));assertEquals(ClaimReservations.State.RESERVED,money.reserve(i.id()));}
+        var sponsorReads=new SponsorFundingReads(authorityDb,domain);
+        UUID originalFunding=null;
+        for(var i:new ClaimIntent[]{claim,second}){
+            var req=funding(i,sponsor);
+            if(i.id().equals(claim.id()))originalFunding=req.request();
+            var pending=sponsorReads.status(SPONSOR,sponsor.cert(),i.id(),req.request()).orElseThrow();
+            assertEquals("PENDING_FUNDING",pending.state());assertFalse(pending.requestRecorded());
+            assertEquals(i.digest(domain),pending.intentDigest());assertEquals(i.platformReference(),pending.platformReference());
+            assertFalse(pending.json().contains(tag.digest()));
+            assertTrue(sponsorReads.status(OTHER,other.cert(),i.id(),req.request()).isEmpty());
+            assertTrue(sponsorReads.status(SPONSOR,other.cert(),i.id(),req.request()).isEmpty());
+            funding.authorize(req);
+            var authorized=sponsorReads.status(SPONSOR,sponsor.cert(),i.id(),req.request()).orElseThrow();
+            assertEquals("AUTHORIZED_NOT_RESERVED",authorized.state());assertTrue(authorized.requestRecorded());
+            assertEquals(req.request(),authorized.effectiveRequest());assertNull(authorized.reservedAt());
+            assertEquals(ClaimReservations.State.RESERVED,money.reserve(i.id()));
+            var reserved=sponsorReads.status(SPONSOR,sponsor.cert(),i.id(),req.request()).orElseThrow();
+            assertEquals("RESERVED",reserved.state());assertNotNull(reserved.reservedAt());
+            var unmatched=sponsorReads.status(SPONSOR,sponsor.cert(),i.id(),UUID.randomUUID()).orElseThrow();
+            assertFalse(unmatched.requestRecorded());assertEquals("RESERVED",unmatched.state());
+        }
+        refused(runtime,"42501","SELECT * FROM claim_sponsor_funding_status('"+SPONSOR+"','"+sponsor.cert()+"','"+claim.id()+"','"+originalFunding+"')");
+        refused(intakeDb,"42501","SELECT * FROM claim_sponsor_funding_status('"+SPONSOR+"','"+sponsor.cert()+"','"+claim.id()+"','"+originalFunding+"')");
         var worker=new ClaimGatewayWorker(authorityDb,domain,anchor);worker.checkReady();
 
         // Step 1-2: find the payment by its claim reference, for the biometrically verified person only.
