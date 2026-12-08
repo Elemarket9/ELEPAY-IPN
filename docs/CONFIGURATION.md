@@ -169,3 +169,15 @@ Clearing, independent authority and finality validate all 64 journal shard tails
 Production financial writes through the direct ledger Java API require explicit runtime mode, production preflight and matching database identity, including bound transactions. Runtime isolation checks the protected authority, funding, ingress, recovery and participant state relations for direct write privileges. Gateway certificate registry prechecks validate database network identity. TLS alone is not a production marker: development must be able to test verified TLS without being trusted by a provisioned production database.
 
 Production CI capacity evidence separates deliberately overdue payments from normal payments and reports both p99 cohorts plus admission-to-hold and decision-to-settlement latency. PostgreSQL lock samples report observed wait age from pg_locks.waitstart, not cumulative lock time; unsampled waits are not measured. The manual Java verification workflow accepts a 30–300 second workload and 2–6 synthetic clients. No benchmark result is a production capacity guarantee.
+
+`claim_redemption_max_age_seconds` (default 300, range 10–900 seconds): maximum age of both independently signed identity and ownership proofs; capped by claim and key expiry. Used only for claim redemption authorization.
+
+`claim_institution_identity_verification` (default 1, range 0–1): 1 accepts a claim identity check signed by a bank or EMI under its own NIA identity-verification credential (`claim_ivsp_keys.operated_by`), for lookups and redemptions into that same institution only; 0 accepts only independent identity providers. Takes effect on the next lookup or redemption.
+
+`claim_gateway_lease_seconds` (default 30, range 5–600 seconds): how long a claim gateway authority process holds partner submissions it took from the queue. A submission that hit a temporary failure (database, recovery fence, pause, worker role) is retried after this; it is never released early, so a failing submission cannot hold up the queue.
+
+`claim_submission_retention_seconds` (default 2592000 = 30 days, range 1 day–10 years): signed claim lookup and redemption bodies carry the protected Ghana Card identity tag; `erase-personal-data` clears them after this once their outcome is recorded. Outcomes and the request trail stay.
+
+`claim-gateway-production` PRIVATE_CONFIG: `anchor.key.id`, `anchor.pq.file`, `anchor.ec.file`, `page.size` (1–100), `poll.millis` (100–60000). Uses only `IPN_AUTHORITY_DB` credentials.
+
+`claim_fx_markup_bps`: default 50 basis points, range 0–10000; deducted from gross GHS. `claim_fx_quote_lifetime_seconds`: default 120 seconds, range 10–900, capped by signed partner expiry and key validity. Approved FX routes and source currency scale are provisioned independently; no default provider or currency rates.

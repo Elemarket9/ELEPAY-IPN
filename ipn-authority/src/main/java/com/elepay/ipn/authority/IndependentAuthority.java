@@ -53,7 +53,6 @@ public final class IndependentAuthority {
             }catch(SQLException release){failure.addSuppressed(release);}
             throw failure;
         }
-        try(var c=db.getConnection()){com.elepay.ipn.kernel.Database.wakeAfterCommit(c,"SELECT authority_wake(?)",actor);}
     }
     private void verifyOnce(String actor,UUID request)throws SQLException{
         if(Settings.requireOperationalMode()==com.elepay.ipn.kernel.RuntimeMode.PRODUCTION&&fixtureOperations)throw new IllegalStateException("fixture authority forbidden in production");
@@ -64,12 +63,12 @@ public final class IndependentAuthority {
                 Settings.applyTransactionTimeouts(c);
                 try(var p=c.prepareStatement("SELECT authority_committed(?,?)")){
                     p.setString(1,actor);p.setObject(2,request);
-                    try(var r=p.executeQuery()){if(r.next()&&r.getBoolean(1)){c.commit();com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,"replay",started,null);return;}}
+                    try(var r=p.executeQuery()){if(r.next()&&r.getBoolean(1)){commitAndWake(c,actor);com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,"replay",started,null);return;}}
                 }
                 var e=VerifiedInbox.read(c,actor,request);
                 if(!e.valid()){
                     try(var p=c.prepareStatement("SELECT authority_ignore(?,?)")){p.setString(1,actor);p.setObject(2,request);p.execute();}
-                    c.commit();com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,"IGNORED",started,null);return;
+                    commitAndWake(c,actor);com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,"IGNORED",started,null);return;
                 }
                 var m=e.message();Map<String,String> f=new LinkedHashMap<>();f.put("operation",m.operation());
                 String kind="IGNORED";
@@ -110,11 +109,16 @@ public final class IndependentAuthority {
                 try(var p=c.prepareStatement("SELECT authority_record(?,?,?,?::jsonb)")){
                     p.setString(1,actor);p.setObject(2,request);p.setString(3,kind);p.setString(4,json(f));p.execute();
                 }
-                c.commit();com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,kind,started,m.operation());
+                commitAndWake(c,actor);com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,kind,started,m.operation());
             }catch(SQLException|RuntimeException|Error bad){try{c.rollback();}catch(SQLException rollback){bad.addSuppressed(rollback);}throw bad;}
         }catch(SQLException|RuntimeException|Error failure){
             com.elepay.ipn.kernel.AuditLog.event("authority.attempt",actor,request,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);throw failure;
         }
+    }
+    private static void commitAndWake(java.sql.Connection c,String actor)throws SQLException{
+        c.commit();
+        // Reuse the connection only after the verdict is durable; NOTIFY remains its own transaction.
+        Database.wakeAfterCommit(c,"SELECT authority_wake(?)",actor);
     }
     /**
      * Branch payments: the identity provider's signed result must verify against the scheme authority, be issued
@@ -175,11 +179,8 @@ public final class IndependentAuthority {
             throw new IllegalStateException("IPN_AUTHORITY_VERIFY_THREADS must be below IPN_POOL_AUTHORITY (one connection fetches work)");
         try(var db=Database.pooled("IPN_AUTHORITY_DB","authority",Settings.getInt(Settings.Key.POOL_AUTHORITY))){
         var service=new IndependentAuthority(db,new IsoProfile(),false,anchor);service.checkReady();
-        // One verifier per thread: message parsing state is not shared between threads.
-        var verifiers=ThreadLocal.withInitial(()->{
-            try{return new IndependentAuthority(db,new IsoProfile(),false,anchor);}
-            catch(java.io.IOException|org.xml.sax.SAXException e){throw new IllegalStateException("ISO profile unavailable",e);}
-        });
+        // Share only the precompiled, pinned schemas. Each validation still creates its own hardened
+        // parser and each verification opens its own database transaction.
         try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("authority",java.util.Map.of(
             "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",service::checkReady),()->Database.poolMetrics(db))){
         if(health!=null)System.out.println("Authority health endpoint active on port "+health.port());
@@ -199,7 +200,7 @@ public final class IndependentAuthority {
             var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
             for(var next:pending)jobs.add(pool.submit(()->{
                 long started=System.nanoTime();
-                try{verifiers.get().verify(next.getKey(),next.getValue());progressed.set(true);
+                try{service.verify(next.getKey(),next.getValue());progressed.set(true);
                     com.elepay.ipn.kernel.AuditLog.event("authority.verify",next.getKey(),next.getValue(),null,"VERIFIED",started,null);}
                 catch(SQLException e){failed.set(true);System.err.println("Authority deferred: "+e.getSQLState());}
                 catch(RuntimeException e){failed.set(true);System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank

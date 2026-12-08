@@ -27,6 +27,11 @@ public final class Ipn {
 
     private static final Map<String,Role> ROLES = new LinkedHashMap<>();
     static {
+        ROLES.put("claim-clearing-production", com.elepay.ipn.clearing.ClaimRecoveryWorker::main);
+        ROLES.put("platform-webhook-production", com.elepay.ipn.claims.ClaimWebhookWorker::main);
+        ROLES.put("platform-fx-production", com.elepay.ipn.claims.PlatformFxWorker::main);
+        ROLES.put("platform-claims-production", com.elepay.ipn.claims.PlatformClaimService::main);
+        ROLES.put("claim-gateway-production", com.elepay.ipn.claims.ClaimGatewayWorker::main);
         ROLES.put("gateway", NativeParticipantService::main);          // one per participant, its own gateway login
         ROLES.put("gateway-production", com.elepay.ipn.gateway.ProductionGatewayService::main); // IPN_ENV=production only; real interface, hardware signer
         ROLES.put("clearing-production", com.elepay.ipn.clearing.ProductionClearingService::main);
@@ -36,6 +41,10 @@ public final class Ipn {
         ROLES.put("finality-production", CoreFinalityService::productionMain);
         ROLES.put("finality", CoreFinalityService::main);              // independent core finality evidence
         ROLES.put("governance-production", com.elepay.ipn.operations.ProductionGovernance::main);
+        ROLES.put("portal-production", com.elepay.ipn.proof.PortalService::main);
+        ROLES.put("governance-connector-production", com.elepay.ipn.operations.GovernanceConnector::main);
+        ROLES.put("regulatory-publication-production", com.elepay.ipn.operations.RegulatoryPublication::main);
+        ROLES.put("incident-publication-production", com.elepay.ipn.monitoring.IncidentPublication::main);
         ROLES.put("security-monitor-production", SecurityMonitorService::productionMain);
         ROLES.put("risk-production", FinancialRiskService::productionMain);
         ROLES.put("audit-export-production", SecurityAuditExport::productionMain);
@@ -47,6 +56,7 @@ public final class Ipn {
         ROLES.put("recovery-checkpoint-production", RecoveryCheckpoint::productionMain);
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
         ROLES.put("scheme-authority", SchemeAuthorityTool::main);
+        ROLES.put("onboarding-production", com.elepay.ipn.proof.ProductionOnboarding::main);
         ROLES.put("settlement-agent", com.elepay.ipn.proof.SettlementAgentTool::main);   // settlement account holder only: keygen | fund
         ROLES.put("identity-provider", com.elepay.ipn.proof.IdentityProviderTool::main); // development IVSP stand-in: keygen | verify
         ROLES.put("witness", com.elepay.ipn.witness.WitnessService::main);             // outside witness, not run by the IPN operator       // key custodian only: keygen | attest

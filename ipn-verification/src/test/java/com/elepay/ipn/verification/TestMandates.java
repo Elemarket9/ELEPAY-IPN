@@ -71,6 +71,9 @@ final class TestMandates {
         }
         return authority;
     }
+    /** Initialize the shared disposable database role before starting parallel benchmark fixtures. */
+    void prepareAuthority()throws Exception{authority();}
+
     void verify(String actor,UUID request)throws SQLException{
         try{authority().verify(actor,request);}
         catch(SQLException e){throw e;}

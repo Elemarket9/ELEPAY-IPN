@@ -57,18 +57,22 @@ final class Reconciliation {
                 WITH legs AS (
                    SELECT debit AS participant,-amount AS delta FROM journal UNION ALL SELECT credit,amount FROM journal
                 ), booked AS (SELECT participant,sum(delta) AS delta FROM legs GROUP BY participant),
-                   holds AS (SELECT sender,sum(amount) AS amount FROM transfers WHERE state IN ('AWAITING','PENDING_INQUIRY')
-                             GROUP BY sender),
+                   claim_holds AS MATERIALIZED (SELECT * FROM claim_hold_accounting()),
+                   pending AS (SELECT sender,stripe,amount FROM transfers WHERE state IN ('AWAITING','PENDING_INQUIRY')
+                       UNION ALL SELECT sponsor,stripe,amount FROM claim_holds WHERE open),
+                   holds AS (SELECT sender,sum(amount) AS amount FROM pending GROUP BY sender),
                    streams AS (SELECT recipient,count(*) AS events,max(sequence) AS last FROM participant_event GROUP BY recipient),
-                   admissions AS (SELECT sender AS participant,admission_day AS business_day,stripe,sum(amount) AS admitted FROM transfers GROUP BY sender,admission_day,stripe)
-                SELECT NOT financial_debit_evidence_consistent() OR NOT customer_observation_evidence_consistent() OR EXISTS (
+                   admission_rows AS (SELECT sender AS participant,admission_day AS business_day,stripe,amount FROM transfers t WHERE NOT EXISTS(SELECT 1 FROM claim_converted_transfers() x WHERE x.transfer=t.id)
+                       UNION ALL SELECT sponsor,business_day,stripe,amount FROM claim_holds),
+                   admissions AS (SELECT participant,business_day,stripe,sum(amount) AS admitted FROM admission_rows GROUP BY participant,business_day,stripe)
+                SELECT NOT financial_debit_evidence_consistent() OR NOT customer_observation_evidence_consistent()
+                   OR EXISTS (SELECT 1 FROM claim_holds WHERE consistent IS DISTINCT FROM true) OR EXISTS (
                    SELECT 1 FROM positions p LEFT JOIN booked b USING(participant)
                    LEFT JOIN holds h ON h.sender=p.participant
                    WHERE p.available+p.reserved<>p.opening+coalesce(b.delta,0) OR p.reserved<>coalesce(h.amount,0)
                 ) OR EXISTS (
                    -- Striped positions (V047): each stripe's reservation equals the pending payments reserved on it.
-                   SELECT 1 FROM position_stripes s LEFT JOIN (SELECT sender,stripe,sum(amount) AS amount FROM transfers
-                     WHERE state IN ('AWAITING','PENDING_INQUIRY') GROUP BY sender,stripe) h ON h.sender=s.participant AND h.stripe=s.stripe
+                   SELECT 1 FROM position_stripes s LEFT JOIN (SELECT sender,stripe,sum(amount) AS amount FROM pending GROUP BY sender,stripe) h ON h.sender=s.participant AND h.stripe=s.stripe
                    WHERE s.reserved<>coalesce(h.amount,0)
                 ) OR EXISTS (
                    SELECT 1 FROM transfers t WHERE t.state IN ('AWAITING','PENDING_INQUIRY')
@@ -141,17 +145,21 @@ final class Reconciliation {
                       OR (e.kind='TRANSFER_REJECTED' AND t.state<>'REJECTED')
                       OR (e.kind='INQUIRY_REQUIRED' AND t.state='AWAITING')
                 ) OR EXISTS (
-                   SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
-                   WHERE NOT EXISTS (SELECT 1 FROM participant_event e WHERE e.transfer=t.id
-                     AND e.recipient=p.party AND e.kind='TRANSFER_RESERVED')
-                ) OR EXISTS (
-                   SELECT 1 FROM transfers t CROSS JOIN LATERAL unnest(ARRAY[t.sender,t.receiver]) p(party)
-                   WHERE NOT EXISTS (
-                     SELECT 1 FROM participant_event e WHERE e.transfer=t.id AND e.recipient=p.party
-                     AND e.kind=CASE t.state WHEN 'AWAITING' THEN 'TRANSFER_RESERVED'
-                       WHEN 'PENDING_INQUIRY' THEN 'INQUIRY_REQUIRED'
-                       WHEN 'SETTLED_FINAL' THEN 'TRANSFER_SETTLED' WHEN 'REJECTED' THEN 'TRANSFER_REJECTED' END
+                   -- Compare required receipts in bulk. Correlated lateral probes could rescan the
+                   -- growing event stream for each payment when the audit planner had stale statistics.
+                   WITH required AS (
+                      SELECT id AS transfer,sender,receiver,'TRANSFER_RESERVED'::text AS kind FROM transfers
+                      UNION ALL
+                      SELECT id,sender,receiver,CASE state
+                        WHEN 'PENDING_INQUIRY' THEN 'INQUIRY_REQUIRED'
+                        WHEN 'SETTLED_FINAL' THEN 'TRANSFER_SETTLED'
+                        WHEN 'REJECTED' THEN 'TRANSFER_REJECTED' END
+                      FROM transfers WHERE state<>'AWAITING'
                    )
+                   (SELECT transfer,sender AS recipient,kind FROM required
+                    UNION ALL
+                    SELECT transfer,receiver,kind FROM required)
+                   EXCEPT SELECT transfer,recipient,kind FROM participant_event
                 )
                 """,rs -> rs.getBoolean(1)));
     }

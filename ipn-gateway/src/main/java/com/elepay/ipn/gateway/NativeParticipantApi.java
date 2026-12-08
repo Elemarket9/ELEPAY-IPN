@@ -65,6 +65,12 @@ public final class NativeParticipantApi {
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
             case "/v1/liquidity/alerts" -> "ipn.liquidity.alerts".equals(op);
             case "/v1/finality" -> "ipn.finality".equals(op);
+            case "/v1/claims/local-dispatch" -> "ipn.claim.local.dispatch".equals(op);
+            case "/v1/claims/lookup" -> "ipn.claim.lookup".equals(op);
+            case "/v1/claims/redeem" -> "ipn.claim.redeem".equals(op);
+            case "/v1/claims/credit" -> "ipn.claim.credit.submit".equals(op);
+            case "/v1/claims/result" -> "ipn.claim.result".equals(op);
+            case "/v1/claims/status" -> "ipn.claim.status".equals(op);
             case "/v1/settlement-proof" -> "ipn.settlement.proof".equals(op);
             case "/v1/risk/customer-alerts" -> "ipn.customer.alerts".equals(op);
             case "/v1/risk/customer-review" -> "ipn.customer.review".equals(op);
@@ -93,6 +99,12 @@ public final class NativeParticipantApi {
             case "ipn.liquidity" -> liquidity(actor);
             case "ipn.liquidity.alerts" -> liquidityAlerts(actor,Long.parseLong(value));
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
+            case "ipn.claim.local.dispatch" -> localDispatch(actor,UUID.fromString(value));
+            // Evidence is verified by the separate claim gateway authority, never by this process.
+            case "ipn.claim.lookup","ipn.claim.redeem","ipn.claim.credit.submit" ->
+                new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(message.requestId().toString())+"}");
+            case "ipn.claim.result" -> claimResult(actor,UUID.fromString(value));
+            case "ipn.claim.status" -> claimStatus(actor,UUID.fromString(value));
             case "ipn.settlement.proof" -> settlementProof(actor,UUID.fromString(value));
             case "ipn.customer.alerts" -> customerAlerts(actor,Long.parseLong(value));
             case "ipn.customer.review" -> new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(message.requestId().toString())+"}");
@@ -100,7 +112,58 @@ public final class NativeParticipantApi {
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
     }
+    /** Outcome of this participant's own claim lookup, redemption or credit submission. 202 while queued. */
+    private Reply claimResult(String actor,UUID request)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM public.gateway_claim_result(?,?)")){
+            p.setString(1,actor);p.setObject(2,request);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                String outcome=r.getString("outcome");
+                if("QUEUED".equals(outcome))return new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(request.toString())+"}");
+                String result=r.getString("result");
+                return new Reply(200,"{\"processing\":\"COMPLETE\",\"requestId\":"+quote(request.toString())+",\"operation\":"+quote(r.getString("operation"))
+                    +",\"outcome\":"+quote(outcome)+",\"error\":"+quote(r.getString("error_code"))+",\"result\":"+(result==null?"null":result)+"}");
+            }
+        }
+    }
+    /** Where one redemption attempt stands, for the institution that requested it or the sponsor that funds it.
+     * PAID only after the receiving institution's verified customer-ledger credit receipt. */
+    private Reply claimStatus(String actor,UUID attempt)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM public.gateway_claim_status(?,?)")){
+            p.setString(1,actor);p.setObject(2,attempt);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                var until=r.getObject("usable_until",java.time.OffsetDateTime.class);
+                var paid=r.getObject("paid_at",java.time.OffsetDateTime.class);
+                return new Reply(200,"{\"claimId\":"+quote(r.getString("claim_id"))+",\"attemptId\":"+quote(attempt.toString())
+                    +",\"receiver\":"+quote(r.getString("receiver"))+",\"amount\":"+quote(r.getBigDecimal("amount").toPlainString())
+                    +",\"currency\":\"GHS\",\"route\":"+quote(r.getString("route"))+",\"state\":"+quote(r.getString("state"))
+                    +",\"usableUntil\":"+quote(until==null?null:until.toInstant().toString())
+                    +",\"paidAt\":"+quote(paid==null?null:paid.toInstant().toString())+"}");
+            }
+        }
+    }
     /** The bank's settlement proof for a settled credit it sent or received. The bank verifies it itself (ipn-proof). */
+    private Reply localDispatch(String actor,UUID attempt)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM public.gateway_claim_local_dispatch(?,?)")){
+            p.setString(1,actor);p.setObject(2,attempt);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                var deadline=r.getObject("post_until",java.time.OffsetDateTime.class);
+                String state=r.getString("state");
+                return new Reply(200,"{\"claimId\":"+quote(r.getString("claim_id"))+",\"attemptId\":"+quote(attempt.toString())+
+                    ",\"receiver\":"+quote(r.getString("receiver"))+",\"amount\":"+quote(r.getBigDecimal("amount").toPlainString())+
+                    ",\"currency\":\"GHS\",\"intentDigest\":"+quote(r.getString("intent_digest"))+",\"accountDigest\":"+quote(r.getString("account_digest"))+
+                    ",\"identityReference\":"+quote(r.getString("identity_reference"))+",\"ownershipReference\":"+quote(r.getString("ownership_reference"))+
+                    ",\"dispatchedAt\":"+quote(r.getObject("dispatched_at",java.time.OffsetDateTime.class).toInstant().toString())+
+                    ",\"postUntil\":"+quote(deadline==null?null:deadline.toInstant().toString())+
+                    ",\"action\":"+quote(deadline==null?"INQUIRY_ONLY":"POST_ONCE_IF_VERIFIED")+",\"state\":"+quote(state)+"}");
+            }
+        }
+    }
     private Reply settlementProof(String actor,UUID transfer)throws SQLException{
         try(var c=source.getConnection()){
             var proof=com.elepay.ipn.proof.SettlementProofs.load(c,actor,transfer);

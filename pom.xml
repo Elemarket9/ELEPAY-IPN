@@ -12,6 +12,7 @@
     <module>ipn-kernel</module>
     <module>ipn-iso20022</module>
     <module>ipn-proof</module>
+    <module>ipn-claims</module>
     <module>ipn-witness</module>
     <module>ipn-ledger</module>
     <module>ipn-clearing</module>
@@ -36,6 +37,7 @@
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-iso20022</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-proof</artifactId><version>${project.version}</version></dependency>
+      <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-claims</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-witness</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-ledger</artifactId><version>${project.version}</version></dependency>
       <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-clearing</artifactId><version>${project.version}</version></dependency>

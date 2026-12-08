@@ -17,12 +17,21 @@ public final class ParticipantProtocol {
     public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
     /** A requested wait: 0 to 99 seconds as written by the caller; the gateway caps it at GATEWAY_WAIT_MAX_SECONDS. */
     public static boolean waitSeconds(String value){return value.matches("0|[1-9][0-9]?");}
+    /** Shape only: exact field count and no empty field. The claim gateway authority parses and verifies the content. */
+    private static void claimFields(String value,int count){
+        String[] fields=value.split("\\|",-1);
+        if(fields.length!=count)throw new IllegalArgumentException("claim fields");
+        for(String f:fields)if(f.isEmpty())throw new IllegalArgumentException("claim field");
+    }
     public static void validateActor(String actor){
         if(actor==null||!ACTOR.matcher(actor).matches())throw new IllegalArgumentException("participant");
     }
+    /** Partner claim submissions carry independently signed evidence; the claim gateway authority verifies it. */
+    public static final Set<String> CLAIM_SUBMISSIONS=Set.of("ipn.claim.lookup","ipn.claim.redeem","ipn.claim.credit.submit");
     public static void validateBody(String op,byte[] body){
         if(NATIVE.contains(op))return;
-        if(body.length>ProtocolLimits.MAX_COMMAND_BYTES)throw new IllegalArgumentException("body");
+        if(body.length>(CLAIM_SUBMISSIONS.contains(op)?ProtocolLimits.MAX_CLAIM_EVIDENCE_BYTES:ProtocolLimits.MAX_COMMAND_BYTES))
+            throw new IllegalArgumentException("body");
         for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("body");
         String value=new String(body,StandardCharsets.US_ASCII);
         switch(op){
@@ -34,12 +43,20 @@ public final class ParticipantProtocol {
             case "ipn.cop.pending" -> {          // seconds to wait for a lookup; 0 answers at once
                 if(!waitSeconds(value))throw new IllegalArgumentException("wait");
             }
-            case "ipn.status","ipn.delivery","ipn.finality","ipn.customer.review.status","ipn.settlement.proof" -> {
+            case "ipn.status","ipn.delivery","ipn.finality","ipn.customer.review.status","ipn.settlement.proof","ipn.claim.local.dispatch",
+                 "ipn.claim.result","ipn.claim.status" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
             case "ipn.events","ipn.customer.alerts","ipn.liquidity.alerts" -> {
                 if(!value.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(value)<0)
                     throw new IllegalArgumentException("cursor");
+            }
+            case "ipn.claim.lookup" -> claimFields(value,ProtocolLimits.CLAIM_LOOKUP_FIELDS);
+            case "ipn.claim.redeem" -> claimFields(value,ProtocolLimits.CLAIM_REDEEM_FIELDS);
+            case "ipn.claim.credit.submit" -> {
+                if(value.startsWith("INTERBANK|"))claimFields(value,ProtocolLimits.CLAIM_INTERBANK_CREDIT_FIELDS);
+                else if(value.startsWith("LOCAL|"))claimFields(value,ProtocolLimits.CLAIM_LOCAL_CREDIT_FIELDS);
+                else throw new IllegalArgumentException("credit kind");
             }
             case "ipn.directory" -> validateActor(value);
             case "ipn.liquidity","ipn.directory.list" -> {

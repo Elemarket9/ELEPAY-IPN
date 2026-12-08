@@ -6,6 +6,7 @@
   <artifactId>ipn-verification</artifactId>
   <description>PostgreSQL integration and security checks across modules (test sources only).</description>
   <dependencies>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-claims</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-iso20022</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-proof</artifactId><scope>test</scope></dependency>

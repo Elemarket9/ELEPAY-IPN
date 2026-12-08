@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ELEPAY IPN | Institutional workspace</title>
+<link rel="stylesheet" href="portal.css">
+<script type="module" src="portal.js"></script>
+</head>
+<body>
+<header class="top"><a class="brand" href="./" aria-label="ELEPAY IPN home"><span class="brandmark">E</span><span>ELEPAY <b>IPN</b><small>Institutional network</small></span></a><div class="session"><span id="environment"></span><span id="identity">Not connected</span><button id="reconnect" class="secondary">Reconnect</button></div></header>
+<main class="layout">
+<aside><div class="side-label">WORKSPACE</div><nav id="navigation" aria-label="Authorized dashboards"></nav><p id="nav-empty" class="muted">Connect to an authorized institutional session.</p><div class="side-bottom"><strong>Secure operations</strong><p>Financial authorization remains with the existing IPN and the participating institution.</p></div></aside>
+<section class="workspace" aria-labelledby="heading">
+<div class="page-head"><div><div id="eyebrow" class="side-label">INSTITUTIONAL WORKSPACE</div><h1 id="heading">Connect to IPN</h1><p id="description" class="muted">Your authorized dashboards will appear after connection.</p></div><button id="refresh" class="secondary" hidden>Refresh data</button></div>
+<div id="notice" class="notice" role="status" aria-live="polite">Connecting to your institutional session…</div>
+<div id="cards" class="cards"></div><div id="content"></div>
+</section></main>
+<footer>ELEPAY IPN · Acknowledged requests are not proof of settlement. Data access is subject to institutional authorization.</footer>
+</body></html>
