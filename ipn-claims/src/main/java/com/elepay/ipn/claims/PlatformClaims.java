@@ -10,7 +10,7 @@ import javax.sql.DataSource;
 
 /** Platform-specific intake and status only. The certificate comes from the verified TLS peer, never a header. */
 public final class PlatformClaims{
-    private final DataSource db;private final SigningDomain domain;private final ClaimIdentity identity;
+    private final DataSource db;private final SigningDomain domain;private final ClaimIdentity identity;private final boolean monitoring;
     public record Instruction(UUID claim,UUID reference,String ghanaCard,BigDecimal netGhs,ClaimIntent.Purpose purpose,Instant expires,UUID quote){
         public Instruction{
             Objects.requireNonNull(claim);Objects.requireNonNull(reference);Objects.requireNonNull(purpose);Objects.requireNonNull(expires);
@@ -26,10 +26,21 @@ public final class PlatformClaims{
     }
     private record Scope(String platform,String sponsor,boolean domestic,boolean foreign){}
     public PlatformClaims(DataSource db,SigningDomain domain,ClaimIdentity identity){
-        this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.identity=Objects.requireNonNull(identity);
+
+        this(db,domain,Objects.requireNonNull(identity),false);
+    }
+    private PlatformClaims(DataSource db,SigningDomain domain,ClaimIdentity identity,boolean monitoring){
+        this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.identity=identity;this.monitoring=monitoring;
+    }
+    public static PlatformClaims monitoring(DataSource db,SigningDomain domain){
+        return new PlatformClaims(db,domain,null,true);
+    }
+    private void requireIntake()throws GeneralSecurityException{
+        if(monitoring)throw new GeneralSecurityException("monitoring credential cannot submit instructions");
     }
     public void check(String certificate)throws Exception{transaction(c->{scope(c,certificate);return null;});}
     public Status submit(String certificate,Instruction r)throws Exception{
+        requireIntake();
         return transaction(c->{
             var s=scope(c,certificate);
             if(r.quote()==null?!s.domestic():!s.foreign())throw new GeneralSecurityException("payout type unavailable");
@@ -49,6 +60,7 @@ public final class PlatformClaims{
         Objects.requireNonNull(reference);return transaction(c->{scope(c,certificate);return read(c,certificate,reference);});
     }
     public Batch submitBatch(String certificate,UUID batch,List<Instruction> instructions)throws Exception{
+        requireIntake();
         Objects.requireNonNull(batch);var items=List.copyOf(instructions);
         if(items.isEmpty()||items.size()>MAX_BATCH_ITEMS)throw new IllegalArgumentException("batch size");
         return transaction(c->{
@@ -95,6 +107,7 @@ public final class PlatformClaims{
     public record FxStatus(UUID quote,UUID claim,UUID reference,String currency,BigDecimal sourceAmount,BigDecimal rate,
         BigDecimal gross,Integer markupBps,BigDecimal markup,BigDecimal net,Instant expires,String state){}
     public FxStatus requestFx(String cert,UUID quote,UUID claim,UUID reference,String currency,BigDecimal source)throws Exception{
+        requireIntake();
         return transaction(c->{
             var scope=scope(c,cert);
             if(!scope.foreign())throw new GeneralSecurityException("FX scope unavailable");
@@ -163,7 +176,15 @@ public final class PlatformClaims{
     private <T>T transaction(Operation<T> op)throws Exception{
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
-            try{Settings.applyTransactionTimeouts(c);domain.requireDatabase(c);T result=op.run(c);c.commit();return result;}
+            try{
+                Settings.applyTransactionTimeouts(c);domain.requireDatabase(c);
+                // Enforce the selected service mode below transport, including startup and reconnects.
+                try(var p=c.prepareStatement(monitoring?"SELECT public.claim_platform_reader_ok()":"SELECT public.claim_intake_role_ok()")){
+                    p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                    try(var r=p.executeQuery()){if(!r.next()||!r.getBoolean(1))throw new SQLException("exclusive platform role required","42501");}
+                }
+                T result=op.run(c);c.commit();return result;
+            }
             catch(Exception e){try{c.rollback();}catch(SQLException failure){e.addSuppressed(failure);}throw e;}
         }
     }

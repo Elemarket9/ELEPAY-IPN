@@ -38,6 +38,19 @@ final class PortalStaffPolicyTest {
         assertSame(first.throttle(),changed.throttle());assertTrue(changed.throttle().blocked());
         file("");assertTrue(policy.load().isEmpty());
     }
+    @Test void invalidPolicyCannotReviveOldGeneration()throws Exception{
+        String original=entry(A,"staff","liquidity");
+        Path path=file(original);
+        var policy=new PortalService.StaffPolicy(path,2,Duration.ofMinutes(5));
+        var before=policy.load().get(A);
+        before.throttle().record(false);before.throttle().record(false);
+        file("invalid=policy");
+        assertThrows(IllegalArgumentException.class,policy::load);
+        file(original);
+        var after=policy.load().get(A);
+        assertNotEquals(before.scope(),after.scope());
+        assertSame(before.throttle(),after.throttle());assertTrue(after.throttle().blocked());
+    }
     @Test void rejectsDuplicateAndLegacyStaffPolicy()throws Exception{
         Path path=file(entry(A,"staff","liquidity"));
         var policy=new PortalService.StaffPolicy(path,2,Duration.ofMinutes(5));

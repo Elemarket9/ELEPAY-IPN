@@ -150,7 +150,7 @@ public final class PortalService {
         start(c,"staff.server",x->{
             requireHost(x,origin);
             String fingerprint=peer(x);
-            Staff account=staff.load().get(fingerprint);
+            Staff account=staff.current(fingerprint);
             if(account==null||!Instant.now().isBefore(account.validUntil)||operator!=account.sections.stream().anyMatch(p->p.startsWith("operator."))||
                 oversight!=account.sections.contains("oversight.statistics")||registrar!=account.sections.stream().anyMatch(PortalService::registrarPermission)||developer!=account.sections.contains("developer.integration")||platform!=account.sections.contains("platform.monitor"))throw new Denied(403);
             var authorizationHeaders=x.getRequestHeaders().get("Authorization");
@@ -166,7 +166,7 @@ public final class PortalService {
                 throw new Denied(401);
             }
             // Recheck after the password KDF: a policy replacement or expiry during authentication must deny access.
-            if(staff.load().get(fingerprint)!=account||!Instant.now().isBefore(account.validUntil))throw new Denied(403);
+            if(staff.current(fingerprint)!=account||!Instant.now().isBefore(account.validUntil))throw new Denied(403);
             String method=x.getRequestMethod(),path=x.getRequestURI().getRawPath(),query=x.getRequestURI().getRawQuery();
             if("GET".equals(method)&&query==null&&assets.containsKey(path)){
                 String name=ASSETS.get(path);
@@ -555,7 +555,17 @@ public final class PortalService {
     static final class StaffPolicy{
         private final Path file;private final int attempts;private final Duration cooldown;private byte[] digest;private Map<String,Staff> accounts=Map.of();
         StaffPolicy(Path file,int attempts,Duration cooldown){this.file=file;this.attempts=attempts;this.cooldown=cooldown;}
+        Staff current(String fingerprint)throws Denied{
+            try{return load().get(fingerprint);}catch(Exception failure){throw new Denied(403);}
+        }
         synchronized Map<String,Staff> load()throws Exception{
+            try{return readPolicy();}
+            catch(Exception failure){
+                // Retain throttles, but never revive the previous generation after an observed invalid policy.
+                digest=null;throw failure;
+            }
+        }
+        private Map<String,Staff> readPolicy()throws Exception{
             SecretFiles.requirePrivate(file);byte[] bytes=readBounded(file,MAX_REPLY);
             byte[] next=MessageDigest.getInstance("SHA-256").digest(bytes);
             if(MessageDigest.isEqual(next,digest==null?new byte[0]:digest))return accounts;

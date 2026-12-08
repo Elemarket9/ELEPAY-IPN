@@ -53,6 +53,26 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
         assertEquals(0,reserved(BANK).signum());
         assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
         verifyBatch(a,b,aDb,r);
+        String readCert="c".repeat(64);
+        var readDb=login("test_platform_read","disposable-platform-read-password",A,readCert,true,false,"ipn_claim_platform_reader");
+        var monitor=PlatformClaims.monitoring(readDb,domain);
+        assertEquals(claim,monitor.status(readCert,ref).orElseThrow().claim());
+        assertThrows(GeneralSecurityException.class,()->monitor.status(CERT_A,ref));
+        assertThrows(GeneralSecurityException.class,()->monitor.submit(readCert,r));
+        assertThrows(GeneralSecurityException.class,()->monitor.submitBatch(readCert,UUID.randomUUID(),java.util.List.of(r)));
+        assertThrows(GeneralSecurityException.class,()->monitor.requestFx(readCert,UUID.randomUUID(),claim,ref,"USD",BigDecimal.ONE));
+        assertThrows(SQLException.class,()->PlatformClaims.monitoring(aDb,domain).check(CERT_A));
+        assertThrows(SQLException.class,()->new PlatformClaims(readDb,domain,id).check(readCert));
+        refused(readDb,"42501","SELECT * FROM id_claim_intents");
+        refused(readDb,"42501","SELECT * FROM claim_platform_batch_submit('"+readCert+"',gen_random_uuid(),'[]'::jsonb)");
+        refused(readDb,"42501","SELECT * FROM claim_platform_fx_submit('"+readCert+"',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'USD',1)");
+        refused(readDb,"42501","SELECT ipn_claim_reserve('"+claim+"')");
+        exec(owner,"GRANT ipn_claim_intake TO test_platform_read");
+        assertThrows(SQLException.class,()->monitor.status(readCert,ref));
+        assertThrows(SQLException.class,()->new PlatformClaims(readDb,domain,id).check(readCert));
+        exec(owner,"REVOKE ipn_claim_intake FROM test_platform_read");
+        exec(owner,"UPDATE claim_platform_principals SET disabled_at=clock_timestamp() WHERE login='test_platform_read'");
+        assertThrows(GeneralSecurityException.class,()->monitor.status(readCert,ref));
         exec(owner,"UPDATE claim_platform_principals SET disabled_at=clock_timestamp() WHERE login='test_platform_a'");
         assertThrows(GeneralSecurityException.class,()->a.status(CERT_A,ref));
         assertThrows(GeneralSecurityException.class,()->a.submit(CERT_A,r));
@@ -90,6 +110,11 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
         assertEquals(0,reserved(BANK).signum());assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
     }
     @Test void exactWireFormatDoesNotIncludeTenantOrSponsor(){
+        for(String path:java.util.List.of("/v1/payouts","/v1/payouts/batches","/v1/fx/quotes")){
+            assertTrue(PlatformClaimService.allowedPath(path,false));assertFalse(PlatformClaimService.allowedPath(path,true));
+        }
+        for(String path:java.util.List.of("/v1/payouts/status","/v1/payouts/batches/status","/v1/fx/quotes/status","/v1/webhooks/status"))
+            assertTrue(PlatformClaimService.allowedPath(path,true));
         String claim=UUID.randomUUID().toString(),ref=UUID.randomUUID().toString();
         String wire=claim+"\n"+ref+"\nGHA-123456789-0\n100.00\nCREATOR_EARNINGS\n2099-01-01T00:00:00Z\n-";
         var r=PlatformClaimService.parse(wire);assertEquals(UUID.fromString(claim),r.claim());
@@ -107,7 +132,11 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
 
     }
     private PGSimpleDataSource login(String user,String password,String platform,String cert,boolean domestic,boolean foreign)throws Exception{
-        exec(owner,"CREATE ROLE "+user+" LOGIN NOSUPERUSER CONNECTION LIMIT 4 IN ROLE ipn_claim_intake PASSWORD '"+password+"'");
+
+        return login(user,password,platform,cert,domestic,foreign,"ipn_claim_intake");
+    }
+    private PGSimpleDataSource login(String user,String password,String platform,String cert,boolean domestic,boolean foreign,String role)throws Exception{
+        exec(owner,"CREATE ROLE "+user+" LOGIN NOSUPERUSER CONNECTION LIMIT 4 IN ROLE "+role+" PASSWORD '"+password+"'");
         try(var c=owner.getConnection();var p=c.prepareStatement("INSERT INTO claim_platform_principals(login,platform,sponsor,certificate,allow_domestic,allow_foreign,valid_from,valid_until) VALUES(?::name,?,?,?,?,?,now()-interval '1 hour',now()+interval '1 hour')")){
             p.setString(1,user);p.setString(2,platform);p.setString(3,BANK);p.setString(4,cert);p.setBoolean(5,domestic);p.setBoolean(6,foreign);p.executeUpdate();
         }

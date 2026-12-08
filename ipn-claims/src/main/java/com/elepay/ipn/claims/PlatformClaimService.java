@@ -19,16 +19,22 @@ import java.io.IOException;
 /** One separate process per platform/sponsor login. Production TLS terminates here. */
 public final class PlatformClaimService{
     private PlatformClaimService(){}
-    public static void main(String[] args)throws Exception{
+    public static void main(String[] args)throws Exception{start(args,false);}
+    public static void readOnlyMain(String[] args)throws Exception{start(args,true);}
+    private static void start(String[] args,boolean readOnly)throws Exception{
         Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
-        if(args.length!=1)throw new IllegalArgumentException("platform-claims-production PRIVATE_CONFIG");
+        if(args.length!=1)throw new IllegalArgumentException((readOnly?"platform-status-production":"platform-claims-production")+" PRIVATE_CONFIG");
         Path file=Path.of(args[0]);SecretFiles.requirePrivate(file);var config=new Properties();
         try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){config.load(in);}
         // This host must never receive another role's database credentials.
-        if(System.getenv().keySet().stream().anyMatch(k->k.endsWith("_DB_URL")&&!k.equals("IPN_CLAIM_INTAKE_DB_URL"))||
-            System.getenv().containsKey("IPN_OWNER_URL"))throw new IllegalStateException("isolated intake host required");
-        var domain=SigningDomain.current();var identity=identity(config,domain);
-        var service=new PlatformClaims(Database.dataSource("IPN_CLAIM_INTAKE_DB"),domain,identity);
+
+        String dbPrefix=readOnly?"IPN_CLAIM_PLATFORM_READ_DB":"IPN_CLAIM_INTAKE_DB";
+        if(System.getenv().keySet().stream().anyMatch(k->((k.endsWith("_DB_URL")||k.endsWith("_DB_USER")||
+            k.endsWith("_DB_PASSWORD")||k.endsWith("_DB_PASSWORD_FILE"))&&!k.startsWith(dbPrefix+"_"))||
+            k.startsWith("IPN_OWNER_")))throw new IllegalStateException("isolated platform host required");
+        var domain=SigningDomain.current();
+        var source=Database.dataSource(dbPrefix);
+        var service=readOnly?PlatformClaims.monitoring(source,domain):new PlatformClaims(source,domain,identity(config,domain));
         String pin=req(config,"platform.certificate.sha256");service.check(pin);
         String host=req(config,"bind.host");
         if(!host.matches("[0-9a-fA-F:.]+"))throw new IllegalArgumentException("literal bind address required");
@@ -47,11 +53,11 @@ public final class PlatformClaimService{
         });
         var executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),new ThreadPoolExecutor.AbortPolicy());
         server.setExecutor(executor);var limiter=new Rate(rate);
-        server.createContext("/",e->handle(e,service,pin,limiter));
+        server.createContext("/",e->handle(e,service,pin,limiter,readOnly));
         Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);executor.shutdownNow();}));
         server.start();
     }
-    private static void handle(HttpExchange e,PlatformClaims service,String pinned,Rate limiter)throws IOException{
+    private static void handle(HttpExchange e,PlatformClaims service,String pinned,Rate limiter,boolean readOnly)throws IOException{
         try(e){
             e.getResponseHeaders().set("Cache-Control","no-store");e.getResponseHeaders().set("X-Content-Type-Options","nosniff");
             try{
@@ -68,7 +74,7 @@ public final class PlatformClaimService{
                     respond(e,405,"{\"error\":\"method_not_allowed\"}");return;
                 }
                 String path=e.getRequestURI().getRawPath();
-                if(!Set.of("/v1/payouts","/v1/payouts/status","/v1/payouts/batches","/v1/payouts/batches/status","/v1/fx/quotes","/v1/fx/quotes/status","/v1/webhooks/status").contains(path)){
+                if(!allowedPath(path,readOnly)){
                     respond(e,404,"{\"error\":\"not_found\"}");return;
                 }
                 var types=e.getRequestHeaders().get("Content-Type");
@@ -111,6 +117,10 @@ public final class PlatformClaimService{
                 respond(e,code,"{\"error\":\""+(code==409?"conflict":code==403?"forbidden":code==400?"invalid_request":"unavailable")+"\"}");
             }catch(Exception unavailable){respond(e,503,"{\"error\":\"unavailable\"}");}
         }
+    }
+    public static boolean allowedPath(String path,boolean readOnly){
+        if(Set.of("/v1/payouts/status","/v1/payouts/batches/status","/v1/fx/quotes/status","/v1/webhooks/status").contains(path))return true;
+        return !readOnly&&Set.of("/v1/payouts","/v1/payouts/batches","/v1/fx/quotes").contains(path);
     }
     public static PlatformClaims.Instruction parse(String body){
         String[] v=body.split("\n",-1);
