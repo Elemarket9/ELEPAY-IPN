@@ -162,3 +162,7 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: bash scripts/check-failover-drill.sh
+      - name: Production TLS preflight and role-separation drill
+        # Own TLS-enabled Postgres 18 container with non-login ipn_schema_owner and exclusive service logins.
+        run: bash scripts/check-production-preflight.sh
+
