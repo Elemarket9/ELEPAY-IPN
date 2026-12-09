@@ -119,7 +119,7 @@ class AuthorityQueueAdversarialTest extends AdversarialFixture {
 
     /** Removes the copied history so later suites (backup checkpoint, witness) see the usual database size. */
     private void removeHistory() throws SQLException {
-        try (var c = owner.getConnection(); var s = c.createStatement()) {
+        try (var c = bulkOwner.getConnection(); var s = c.createStatement()) {
             c.setAutoCommit(false);
             s.execute("SET LOCAL session_replication_role=replica");     // append-only triggers bypassed for the fixture only
             for (String table : new String[]{"financial_authorizations", "ingress_inbox", "authenticated_requests"})
@@ -134,7 +134,7 @@ class AuthorityQueueAdversarialTest extends AdversarialFixture {
      * runs as one fixed PL/pgSQL block that quotes every identifier; values arrive through a bound statement.
      */
     private void copyVerifiedHistory(String participant, UUID seed, int n) throws SQLException {
-        try (var c = owner.getConnection(); var s = c.createStatement()) {
+        try (var c = bulkOwner.getConnection(); var s = c.createStatement()) {
             c.setAutoCommit(false);
             s.execute("SET LOCAL session_replication_role=replica");
             s.execute("DROP TABLE IF EXISTS adv_history");
@@ -156,6 +156,6 @@ class AuthorityQueueAdversarialTest extends AdversarialFixture {
                 END $$""");
             c.commit();
         }
-        exec(owner, "ANALYZE authenticated_requests"); exec(owner, "ANALYZE authority_queue");
+        exec(bulkOwner, "ANALYZE authenticated_requests"); exec(bulkOwner, "ANALYZE authority_queue");
     }
 }

@@ -1,7 +1,7 @@
 package com.elepay.ipn.verification;
 
 import com.elepay.ipn.kernel.*;
-import com.elepay.ipn.proof.IntegrationEvidence;
+import com.elepay.ipn.portal.IntegrationEvidence;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;

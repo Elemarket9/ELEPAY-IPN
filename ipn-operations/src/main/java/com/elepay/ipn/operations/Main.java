@@ -16,16 +16,32 @@ public final class Main {
             System.err.println("Usage: audit | sweep-overdue | erase-personal-data");
             System.exit(2);
         }
-        try { com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT); }
+        try { Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT); }
         catch (IllegalStateException refused) { System.err.println(refused.getMessage()); System.exit(2); }
+        execute(args[0]);
+    }
+
+    /** Production operator CLI: enforces production mode, preflight checks, and database network identity. */
+    public static void productionMain(String[] args) throws SQLException {
+        if (args.length != 1 || !(args[0].equals("audit") || args[0].equals("sweep-overdue") || args[0].equals("erase-personal-data"))) {
+            System.err.println("Usage: operator-production audit | sweep-overdue | erase-personal-data");
+            System.exit(2);
+        }
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        execute(args[0]);
+    }
+
+    private static void execute(String command) throws SQLException {
         var db = Database.dataSource("IPN_DB");
+        try (var c = db.getConnection()) { com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c); }
         RuntimeIsolation.check(db);
         var ledger = new JdbcClearingStore(db);
-        if (args[0].equals("audit")) {
+        if (command.equals("audit")) {
             boolean clean = ledger.reconcile();
             System.out.println(clean ? "PASS: journal, positions and event streams reconcile" : "FAIL: reconciliation");
             if (!clean) System.exit(1);
-        } else if (args[0].equals("erase-personal-data")) {
+        } else if (command.equals("erase-personal-data")) {
             // Run on a schedule (for example daily). Erases name enquiries older than name_enquiry_retention_seconds.
             long total = 0; int batch;
             do {

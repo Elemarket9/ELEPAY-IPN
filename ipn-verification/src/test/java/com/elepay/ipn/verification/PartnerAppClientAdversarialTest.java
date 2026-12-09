@@ -4,7 +4,7 @@ import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ProtocolLimits;
 import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.proof.ParticipantClient;
-import com.elepay.ipn.proof.PlatformPayoutClient;
+import com.elepay.ipn.portal.PlatformPayoutClient;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsExchange;
 import com.sun.net.httpserver.HttpsParameters;

@@ -90,12 +90,12 @@ public final class ParticipantClient {
         return prepareWithId(op,body,UUID.randomUUID());
     }
     /** Only the review connector may bind the transport UUID to a durable, independently issued grant. */
-    Prepared prepareReview(UUID id,byte[] body)throws GeneralSecurityException{
+    public Prepared prepareReview(UUID id,byte[] body)throws GeneralSecurityException{
         com.elepay.ipn.kernel.ParticipantProtocol.validateBody("ipn.customer.review",body);
         return prepareWithId(Operation.REVIEW,body,id);
     }
     /** Only the separate institution evidence connector may bind an independently approved claim request ID. */
-    Prepared prepareClaimSubmission(Operation op,UUID id,byte[] body)throws GeneralSecurityException{
+    public Prepared prepareClaimSubmission(Operation op,UUID id,byte[] body)throws GeneralSecurityException{
         if(!ParticipantProtocol.CLAIM_SUBMISSIONS.contains(op.code()))throw new IllegalArgumentException("claim submission only");
         ParticipantProtocol.validateBody(op.code(),body);
         return prepareWithId(op,body,Objects.requireNonNull(id));

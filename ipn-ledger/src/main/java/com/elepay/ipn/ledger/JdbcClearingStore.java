@@ -140,11 +140,11 @@ public final class JdbcClearingStore {
                 throw new ClearingException("decision_conflict");
 
             assertOpen(c,row.sender(),row.receiver());
-            try(var p=c.prepareStatement("SELECT native_assert_participants_active(?,?)")){
-                p.setString(1,row.sender());p.setString(2,row.receiver());p.execute();
-            }
             // The database settles to the transfer's own receiver or releases to its own sender, nothing else.
             try {
+                try(var p=c.prepareStatement("SELECT native_assert_participants_active(?,?)")){
+                    p.setString(1,row.sender());p.setString(2,row.receiver());p.execute();
+                }
                 return one(c, "SELECT * FROM ipn_decide(?,?,?)", JdbcClearingStore::readTransfer,
                     receiver, id, desired == State.SETTLED_FINAL);
             } catch (SQLException e) {
@@ -216,6 +216,7 @@ public final class JdbcClearingStore {
      * and a failure in one bank's pass (a lock timeout, say) does not stop the rest. No balance changes.
      */
     public SweepResult sweepOverdueBySender(int batch, int passes) throws SQLException {
+        if (batch < 1 || batch > 1000) throw new IllegalArgumentException("expiry batch limit must be 1–1000");
         if (passes < 1 || passes > 1000) throw new IllegalArgumentException("sweep passes must be 1–1000");
         int moved = 0; var failed = new java.util.TreeSet<String>();
         for (int pass = 0; pass < passes; pass++) {
@@ -258,7 +259,10 @@ public final class JdbcClearingStore {
         String code = switch (String.valueOf(e.getSQLState())) {
             case "P1001" -> "daily_limit";
             case "P1703" -> "velocity_limit";
-            case "P3402" -> "debit_not_authorized";
+            // P1901 (quarantined/inactive participant) and P3408 (stripe shrink race) are intentionally transient:
+            // leaving them unmapped preserves the lease so queued messages succeed once quarantine lifts or retries run.
+            case "P3402", "P3501" -> "debit_not_authorized";
+            case "P3502" -> "decision_not_authorized";
             case "P3409" -> "instruction_expired";
             case "P3101" -> "branch_identity_verification_required";
             case "P4001" -> "payee_name_not_confirmed";
@@ -269,7 +273,7 @@ public final class JdbcClearingStore {
             case "P3407" -> "decision_conflict";
             default -> null;
         };
-        if (code != null) throw new ClearingException(code);
+        if (code != null) throw new ClearingException(code, e);
         return e;
     }
 

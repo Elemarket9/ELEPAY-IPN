@@ -51,3 +51,7 @@ The actual production-mode Java roles are documented in [PORTAL_DEPLOYMENT.md](.
 ### Authorization generation
 
 After the authenticated `/session` bootstrap, API requests send `X-IPN-Portal-Scope` from `identity.scope`. It is a policy-generation identifier, not a credential. The production service rejects missing, duplicate and stale scope headers before dispatch; the UI invalidates on 401/403. Staff policy entries now require an explicit canonical expiry; see `docs/PORTAL_DEPLOYMENT.md`. Test harnesses that emulate the browser API must accept the scope header and reject stale values. External institution identity lifecycle and already-admitted requests remain outside this client contract.
+
+## Privacy boundary and available panels
+
+Single and batch identity-bearing payout initiation is backend-only. The browser refuses the former intake manifests; use the existing monitoring-only portal to inspect original references and keep Ghana Card values inside the authorized partner backend. FX intake without identity data remains available. Claim-result inquiries use a server-projected, correlated summary without intent digests or raw native bodies. Dashboard panels render only when the authenticated session provides their authorized data routes; configured routes that fail still display an explicit unavailable state. No new product capability or core financial operation is introduced.

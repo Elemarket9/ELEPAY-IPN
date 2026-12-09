@@ -140,4 +140,22 @@ public final class Database {
             System.err.println("Wake-up not sent (" + e.getSQLState() + "); the receiver will poll");
         }
     }
+
+    /** Shared transactional unit of work with standard lock/statement timeouts and rollback-with-suppressed. */
+    @FunctionalInterface public interface SqlWork<T> { T run(java.sql.Connection c) throws java.sql.SQLException; }
+
+    public static <T> T inTransaction(javax.sql.DataSource db, SqlWork<T> work) throws java.sql.SQLException {
+        try (var c = db.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                Settings.applyTransactionTimeouts(c);
+                T result = work.run(c);
+                c.commit();
+                return result;
+            } catch (java.sql.SQLException | RuntimeException | Error e) {
+                try { c.rollback(); } catch (java.sql.SQLException rb) { e.addSuppressed(rb); }
+                throw e;
+            }
+        }
+    }
 }

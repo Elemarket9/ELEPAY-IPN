@@ -110,20 +110,7 @@ const server=createServer(async(req,res)=>{
    assert.deepEqual([op,empty,participant,ticket],["pause","","BANK-A","INC-TEST"]);
    json({schema:"ipn-portal-governance-v1",scope,operation:op,requestId:id,state:"COMMITTED",outputBase64:Buffer.from("Test fixture receipt").toString("base64")});return;
   }
-  if(req.method==="POST"&&url.pathname==="/platform/batch/submit"){
-   assert.equal(mode,"batch-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-batch-submit");assert.equal(req.headers["content-type"],"text/plain");
-   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<2048);}
-   assert.equal(body,[missing,[receipt,second,"GHA-000000000-0","100.01","REMITTANCE","2035-01-01T00:00:00Z","-"].join("|")].join("\n"));
-   const native={batchId:missing,items:[{ordinal:1,reference:second,payout:{claimId:receipt,amount:"100.0100",currency:"GHS",expiresAt:"2035-01-01T00:00:00Z",status:"PENDING_FUNDING"}}]};
-   json({schema:"ipn-platform-status-v1",scope,reference:missing,kind:"batch",asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(native)).toString("base64")});return;
-  }
-  if(req.method==="POST"&&url.pathname==="/platform/payout/submit"){
-   assert.equal(mode,"payout-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-payout-submit");assert.equal(req.headers["content-type"],"text/plain");
-   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
-   assert.equal(body,[receipt,second,"GHA-000000000-0","100.01","REMITTANCE","2035-01-01T00:00:00Z","-"].join("|"));
-   const payout={claimId:receipt,amount:"100.0100",currency:"GHS",expiresAt:"2035-01-01T00:00:00Z",status:"PENDING_FUNDING"};
-   json({schema:"ipn-platform-status-v1",scope,reference:second,kind:"payout",asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(payout)).toString("base64")});return;
-  }
+  if(req.method==="POST"&&["/platform/batch/submit","/platform/payout/submit"].includes(url.pathname)){json({},403);return;}
   if(req.method==="POST"&&url.pathname==="/platform/fx/request"){
    assert.equal(mode,"fx-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-fx-request");
    assert.equal(req.headers["content-type"],"text/plain");
@@ -155,7 +142,7 @@ const server=createServer(async(req,res)=>{
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
    const q=JSON.parse(body);assert.equal(q.kind,"claimResult");
    const result=q.reference===receipt?{processing:"COMPLETE",requestId:receipt,operation:"ipn.claim.redeem",outcome:"COMPLETED",error:null,result:{claimId:missing,attemptId:second,state:"AUTHORIZED_NOT_PAID",usableUntil:stamp}}:{processing:"QUEUED",requestId:q.reference};
-   json({schema:"ipn-portal-native-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,nativeStatus:q.reference===receipt?200:202,nativeBodyBase64:Buffer.from(JSON.stringify(result)).toString("base64")});return;
+   json({schema:"ipn-portal-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,outcome:"found",data:result});return;
   }
   if(req.method==="POST"&&url.pathname==="/inquiry/request"){
    assert.equal(url.search,"");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");assert.equal(req.headers["x-ipn-portal-scope"],scope);
@@ -181,7 +168,7 @@ const profile=await mkdtemp(join(tmpdir(),"ipn-browser-"));
 const executable=process.env.IPN_TEST_CHROME||"google-chrome";
 let chrome,ws;
 try{
- chrome=spawn(executable,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+ chrome=spawn(executable,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
  let launchError,starting=true,launchDiagnostics="";
  chrome.on("error",e=>{launchError=e;});
  chrome.stderr.on("data",chunk=>{if(starting)launchDiagnostics=(launchDiagnostics+chunk.toString()).slice(-4096);});
@@ -190,9 +177,9 @@ try{
   while(Date.now()<stop){if(launchError)throw launchError;if(chrome.exitCode!==null||chrome.signalCode!==null)throw Error("Chrome exited before "+label+(starting?"\n"+launchDiagnostics:""));const v=await fn();if(v)return v;await sleep(80);}
   throw new Error("Timed out: "+label+(starting?"\n"+launchDiagnostics:""));
  }
- const port=await until(async()=>{try{return Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);}catch{return 0;}},"Chrome debug port",30000);
+ const port=await until(async()=>{try{const value=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);return Number.isInteger(value)&&value>=1&&value<=65535?value:0;}catch{return 0;}},"Chrome debug port",30000);
+ const tabs=await until(async()=>{try{const reply=await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(1000)});if(!reply.ok)return null;const data=await reply.json();return Array.isArray(data)&&data.some(x=>x.type==="page")?data:null;}catch{return null;}},"Chrome page discovery");
  starting=false;launchDiagnostics="";
- const tabs=await (await fetch("http://127.0.0.1:"+port+"/json/list")).json();
  const tab=tabs.find(x=>x.type==="page");assert.ok(tab);
  ws=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true});});
  let sequence=0;const pending=new Map();
@@ -254,7 +241,7 @@ try{
  async function fill(id,value){
   await evaluate("(()=>{const i=document.getElementById("+JSON.stringify(id)+");i.value="+JSON.stringify(value)+";i.dispatchEvent(new Event('input'));return true})()");
  }
- await dedicatedMode("operator-only","Network operational telemetry");await waitText("fixture-clearing");await waitText("2.50");
+ await dedicatedMode("operator-only","Network operational telemetry");assert.equal(await evaluate("document.querySelector(\'#content\').innerText.includes(\'Settlement records\')"),false);await waitText("fixture-clearing");await waitText("2.50");
  await dedicatedMode("incident-operator","Published security incident page","Authorized governance workspace");await waitText("BANK-A");
  const beforePause=counts["/action/governance"]||0;
  await evaluate("[...document.querySelectorAll('button[aria-label=\"View record in Published security incident page\"]')][0].click()");
@@ -322,29 +309,12 @@ try{
  await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='DENY';document.querySelector('#review-confirm').checked=true");
  await clickText("Submit authorized review");await waitText("Review queued; not settlement.");assert.equal(reviewRequests,1);
  await clickText("Open original review receipt inquiry");assert.equal(await evaluate("document.querySelector('#inquiry-review').value"),second);
- await dedicatedMode("batch-intake","Create a claimable payout batch","Authorized batch intake workspace");
- assert.equal(await evaluate("document.querySelector('#payout-card,#fx-quote-id,#platform-payout')===null"),true);
- const batchRow=[receipt,second,"GHA-000000000-0","100.01","REMITTANCE","2035-01-01T00:00:00Z","-"].join("|");
- await fill("batch-intake-id",missing);await fill("batch-intake-rows",batchRow+"\n"+batchRow);
- await clickText("Submit authorized batch");await waitText("Check the batch UUID, row format");
- assert.equal(counts["/platform/batch/submit"]||0,0);
- await fill("batch-intake-rows",batchRow);await clickText("Submit authorized batch");await waitText("Confirm authorization and record the original references before submission.");
- await evaluate("document.querySelector('#batch-intake-confirm').checked=true");await clickText("Submit authorized batch");await waitText("Batch intake receipt");
- assert.equal(counts["/platform/batch/submit"],1);assert.equal(await evaluate("document.querySelector('#batch-intake-rows').value"),"");
- assert.equal(await evaluate("document.body.innerText.includes('GHA-000000000-0')"),false);
- assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Submit authorized batch').disabled"),true);
- await dedicatedMode("payout-intake","Create a claimable payout","Authorized payout intake workspace");
- assert.equal(await evaluate("document.querySelector('#platform-payout,#fx-quote-id')===null"),true);
- for(const [id,v] of [["payout-claim-id",receipt],["payout-business-id",second],["payout-card","GHA-000000000-0"],["payout-amount","100.01"],["payout-purpose","REMITTANCE"],["payout-expiry","2035-01-01T00:00:00Z"]])await fill(id,v);
- await clickText("Submit authorized payout");await waitText("Confirm authorization and record the original references before submission.");
- assert.equal(counts["/platform/payout/submit"]||0,0);
- await evaluate("document.querySelector('#payout-retained').checked=true");await fill("payout-amount","100.01");
- assert.equal(await evaluate("document.querySelector('#payout-retained').checked"),false);
- await evaluate("document.querySelector('#payout-retained').checked=true");await clickText("Submit authorized payout");await waitText("PENDING_FUNDING");
- assert.equal(counts["/platform/payout/submit"],1);
- assert.equal(await evaluate("document.querySelector('#payout-card').value"),"");
- assert.equal(await evaluate("document.body.innerText.includes('GHA-000000000-0')"),false);
- assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Submit authorized payout').disabled"),true);
+ for(const unsafe of ["batch-intake","payout-intake"]){
+  mode=unsafe;await clickText("Reconnect");await waitText("No authorized browser data interface is connected");
+  assert.equal(await evaluate("document.querySelector('#payout-card,#batch-intake-rows')===null"),true);
+  assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
+ }
+ assert.equal(counts["/platform/batch/submit"]||0,0);assert.equal(counts["/platform/payout/submit"]||0,0);
  await dedicatedMode("fx-intake","Request an FX quote","Authorized FX intake workspace");
  assert.equal(await evaluate("document.querySelector('#platform-payout')===null"),true);
  for(const [id,v] of [["fx-quote-id",receipt],["fx-claim-id",second],["fx-business-id",missing],["fx-currency","USD"],["fx-amount","100.01"]])await fill(id,v);
@@ -386,6 +356,10 @@ try{
  }
 }finally{
  ws?.close();
- if(chrome&&chrome.exitCode===null&&!chrome.killed){chrome.kill("SIGTERM");await Promise.race([once(chrome,"exit").catch(()=>{}),sleep(1500)]);}
+ if(chrome&&chrome.pid&&chrome.exitCode===null&&chrome.signalCode===null){
+  const exited=once(chrome,"exit").catch(()=>{});
+  chrome.kill("SIGTERM");await Promise.race([exited,sleep(1500)]);
+  if(chrome.exitCode===null&&chrome.signalCode===null){chrome.kill("SIGKILL");await Promise.race([exited,sleep(1500)]);}
+ }
  if(!real){server.closeAllConnections();server.close();}await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
 }

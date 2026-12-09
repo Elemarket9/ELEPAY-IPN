@@ -508,10 +508,10 @@ public final class IngressChecks {
         var clock=java.time.Clock.systemUTC();
         var clientA=portalClient(portA,"BANK-A",tlsA,a,outboundA,clock);
         var clientB=portalClient(portB,"BANK-B",tlsB,b,outboundB,clock);
-        var portalA=com.elepay.ipn.proof.PortalReads.forClient(clientA,clock);
-        var portalB=com.elepay.ipn.proof.PortalReads.forClient(clientB,clock);
+        var portalA=com.elepay.ipn.portal.PortalReads.forClient(clientA,clock);
+        var portalB=com.elepay.ipn.portal.PortalReads.forClient(clientB,clock);
         var scopeA=UUID.randomUUID().toString();var scopeB=UUID.randomUUID().toString();
-        for(var section:com.elepay.ipn.proof.PortalReads.Read.values()){
+        for(var section:com.elepay.ipn.portal.PortalReads.Read.values()){
             String envelope=portalA.section(section,scopeA,"0");
             check(envelope.contains("\"scope\":\""+scopeA+"\""),"portal session scope preserved");
             String nativeBody=portalBody(envelope);
@@ -522,19 +522,19 @@ public final class IngressChecks {
                 case DIRECTORY -> "participants";
             };
             check(nativeBody.contains("\""+field+"\""),"native portal read: "+section);
-            if(section==com.elepay.ipn.proof.PortalReads.Read.DIRECTORY)
+            if(section==com.elepay.ipn.portal.PortalReads.Read.DIRECTORY)
                 check(nativeBody.contains("\"BANK-B\"")&&!nativeBody.contains("\"BANK-A\""),"native portal directory is participant scoped");
         }
-        var status=portalA.inquiry(com.elepay.ipn.proof.PortalReads.Inquiry.REQUEST,scopeA,requestA.toString());
+        var status=portalA.inquiry(com.elepay.ipn.portal.PortalReads.Inquiry.REQUEST,scopeA,requestA.toString());
         check(status.contains("\"reference\":\""+requestA+"\"")&&portalBody(status).contains("\"processing\""),"own admitted request visible through native portal client");
-        var foreign=portalB.inquiry(com.elepay.ipn.proof.PortalReads.Inquiry.REQUEST,scopeB,requestA.toString());
+        var foreign=portalB.inquiry(com.elepay.ipn.portal.PortalReads.Inquiry.REQUEST,scopeB,requestA.toString());
         check(foreign.contains("\"outcome\":\"absent\"")&&!foreign.contains("nativeBodyBase64"),"foreign request invisible through real gateway");
-        var absent=portalA.inquiry(com.elepay.ipn.proof.PortalReads.Inquiry.FINALITY,scopeA,UUID.randomUUID().toString());
+        var absent=portalA.inquiry(com.elepay.ipn.portal.PortalReads.Inquiry.FINALITY,scopeA,UUID.randomUUID().toString());
         check(absent.contains("\"outcome\":\"absent\""),"missing evidence not reported as settled");
         // Same participant and certificate but wrong pinned response keys: no verified read is returned.
-        var wrongTrust=com.elepay.ipn.proof.PortalReads.forClient(portalClient(portA,"BANK-A",tlsA,a,outboundB,clock),clock);
+        var wrongTrust=com.elepay.ipn.portal.PortalReads.forClient(portalClient(portA,"BANK-A",tlsA,a,outboundB,clock),clock);
         try{
-            wrongTrust.section(com.elepay.ipn.proof.PortalReads.Read.LIQUIDITY,scopeA,"0");
+            wrongTrust.section(com.elepay.ipn.portal.PortalReads.Read.LIQUIDITY,scopeA,"0");
             throw new AssertionError("portal accepted foreign response keys");
         }catch(java.security.GeneralSecurityException expected){/* fail closed */}
         System.out.println("PASS: portal read helper against real mTLS IPN gateways; own reads, foreign request isolation and response key rejection");

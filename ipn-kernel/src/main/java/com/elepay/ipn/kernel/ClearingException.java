@@ -9,5 +9,10 @@ public final class ClearingException extends RuntimeException {
         this.code = code;
     }
 
+    public ClearingException(String code, Throwable cause) {
+        super(code, cause);
+        this.code = code;
+    }
+
     public String code() { return code; }
 }

@@ -1,6 +1,6 @@
 package com.elepay.ipn.verification;
 
-import com.elepay.ipn.proof.PortalReads;
+import com.elepay.ipn.portal.PortalReads;
 import com.elepay.ipn.proof.ParticipantClient;
 import org.junit.jupiter.api.Test;
 import java.io.IOException;
@@ -99,8 +99,8 @@ final class PortalReadsAdversarialTest {
             return new ParticipantClient.VerifiedResponse(202,original);
         },CLOCK);
         String result=reads.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,request);
-        assertTrue(result.contains("\"nativeStatus\":202"));
-        assertTrue(result.contains(Base64.getEncoder().encodeToString(original)));
+        assertTrue(result.contains("\"processing\":\"QUEUED\""));
+        assertFalse(result.contains("nativeBodyBase64"));
         assertThrows(IllegalArgumentException.class,()->reads.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,"GHA-000000000-0"));
         assertEquals(1,calls.get());
         var absent=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(404,"{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8)),CLOCK);

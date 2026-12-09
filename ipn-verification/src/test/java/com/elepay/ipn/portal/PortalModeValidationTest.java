@@ -1,4 +1,6 @@
-package com.elepay.ipn.proof;
+package com.elepay.ipn.portal;
+
+import com.elepay.ipn.proof.*;
 
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
@@ -10,13 +12,13 @@ final class PortalModeValidationTest {
     }
     @Test void acceptsEachIsolatedMode(){
         for(String key:new String[]{"connector.origin","operator.connector.origin","publication.file",
-            "onboarding.challenge.directory","developer.connector.origin","platform.connector.origin","platform.fx.connector.origin","platform.payout.connector.origin","platform.batch.connector.origin"})
+            "onboarding.challenge.directory","developer.connector.origin","platform.connector.origin","platform.fx.connector.origin"})
             assertDoesNotThrow(()->PortalService.validatePortalMode(settings(key)));
         assertDoesNotThrow(()->PortalService.validatePortalMode(settings("connector.origin","review.connector.origin","review.connector.timeout.seconds")));
         assertDoesNotThrow(()->PortalService.validatePortalMode(settings("operator.connector.origin","network-telemetry.file","durable-telemetry.file")));
     }
     @Test void rejectsMixedAndIncompleteModes(){
-        for(Properties p:new Properties[]{settings(),settings("operator.connector.origin","connector.origin"),
+        for(Properties p:new Properties[]{settings(),settings("platform.payout.connector.origin"),settings("platform.batch.connector.origin"),settings("operator.connector.origin","connector.origin"),
             settings("publication.file","review.connector.origin"),settings("platform.connector.origin","developer.connector.origin"),settings("platform.connector.origin","platform.fx.connector.origin"),settings("platform.fx.connector.origin","platform.payout.connector.origin"),settings("platform.payout.connector.origin","platform.batch.connector.origin"),
             settings("connector.origin","durable-telemetry.file"),settings("operator.connector.origin","network-telemetry.trust.file"),
             settings("developer.connector.origin","developer.certification.trust.file"),
