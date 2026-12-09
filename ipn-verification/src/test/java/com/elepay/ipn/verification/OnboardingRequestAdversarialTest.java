@@ -1,6 +1,6 @@
 package com.elepay.ipn.verification;
 
-import com.elepay.ipn.proof.OnboardingRequest;
+import com.elepay.ipn.portal.OnboardingRequest;
 import com.elepay.ipn.kernel.SigningDomain;
 import org.junit.jupiter.api.Test;
 import java.security.*;
@@ -27,14 +27,14 @@ final class OnboardingRequestAdversarialTest {
             java.nio.file.Files.setPosixFilePermissions(file,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
             String scope=UUID.randomUUID().toString();
             byte[] upload=(challenge.id()+"\n"+request).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-            String response=com.elepay.ipn.proof.OnboardingPortal.verify(directory,upload,scope,domain,now);
+            String response=com.elepay.ipn.portal.OnboardingPortal.verify(directory,upload,scope,domain,now);
             assertTrue(response.contains(verified.digest()));
             assertTrue(response.contains("PROOF_VERIFIED"));
-            assertThrows(Exception.class,()->com.elepay.ipn.proof.OnboardingPortal.verify(directory,upload,scope,domain,challenge.expires()));
+            assertThrows(Exception.class,()->com.elepay.ipn.portal.OnboardingPortal.verify(directory,upload,scope,domain,challenge.expires()));
             byte[] wrong=(UUID.randomUUID()+"\n"+request).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-            assertThrows(Exception.class,()->com.elepay.ipn.proof.OnboardingPortal.verify(directory,wrong,scope,domain,now));
-            byte[] oversized=new byte[com.elepay.ipn.proof.OnboardingPortal.MAX_BODY+1];
-            assertThrows(IllegalArgumentException.class,()->com.elepay.ipn.proof.OnboardingPortal.verify(directory,oversized,scope,domain,now));
+            assertThrows(Exception.class,()->com.elepay.ipn.portal.OnboardingPortal.verify(directory,wrong,scope,domain,now));
+            byte[] oversized=new byte[com.elepay.ipn.portal.OnboardingPortal.MAX_BODY+1];
+            assertThrows(IllegalArgumentException.class,()->com.elepay.ipn.portal.OnboardingPortal.verify(directory,oversized,scope,domain,now));
         }finally{java.nio.file.Files.deleteIfExists(file);java.nio.file.Files.deleteIfExists(directory);}
         assertEquals("BANK-A",verified.challenge().participant());assertEquals("a".repeat(64),verified.certificateFingerprint());
         assertThrows(GeneralSecurityException.class,()->OnboardingRequest.verify(request,challenge,domain,challenge.expires()));

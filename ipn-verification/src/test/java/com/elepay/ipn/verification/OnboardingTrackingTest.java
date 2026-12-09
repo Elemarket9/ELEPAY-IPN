@@ -3,6 +3,7 @@ package com.elepay.ipn.verification;
 import com.elepay.ipn.kernel.EvidencePublication;
 import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.proof.*;
+import com.elepay.ipn.portal.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;

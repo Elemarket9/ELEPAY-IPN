@@ -1,4 +1,6 @@
-package com.elepay.ipn.proof;
+package com.elepay.ipn.portal;
+
+import com.elepay.ipn.proof.*;
 
 import java.util.Properties;
 import org.junit.jupiter.api.Test;

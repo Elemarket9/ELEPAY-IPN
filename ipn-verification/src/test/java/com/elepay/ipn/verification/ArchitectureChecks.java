@@ -19,6 +19,7 @@ public final class ArchitectureChecks {
         Map.entry("ipn-ledger",Set.of("ipn-kernel")),
         Map.entry("ipn-clearing",Set.of("ipn-kernel","ipn-iso20022","ipn-ledger")),
         Map.entry("ipn-proof",Set.of("ipn-kernel","ipn-iso20022")),
+        Map.entry("ipn-portal",Set.of("ipn-kernel","ipn-iso20022","ipn-proof")),
         Map.entry("ipn-claims",Set.of("ipn-kernel","ipn-proof")),
         Map.entry("ipn-witness",Set.of("ipn-kernel","ipn-iso20022","ipn-proof","ipn-claims")),
         Map.entry("ipn-gateway",Set.of("ipn-kernel","ipn-iso20022","ipn-proof")),
@@ -29,7 +30,7 @@ public final class ArchitectureChecks {
         Map.entry("ipn-schema",Set.of())
     );
     /** Modules that may not see the ledger, even transitively: the components a compromise of must not move money. */
-    private static final Set<String> NO_LEDGER=Set.of("ipn-gateway","ipn-authority","ipn-finality","ipn-monitoring","ipn-iso20022","ipn-kernel","ipn-proof","ipn-witness","ipn-claims");
+    private static final Set<String> NO_LEDGER=Set.of("ipn-gateway","ipn-authority","ipn-finality","ipn-monitoring","ipn-iso20022","ipn-kernel","ipn-proof","ipn-portal","ipn-witness","ipn-claims");
     private static final Pattern DEP=Pattern.compile("<groupId>com\\.elepay\\.ipn</groupId>\\s*<artifactId>(ipn-[a-z0-9-]+)</artifactId>");
 
     public static void main(String[] args)throws Exception{

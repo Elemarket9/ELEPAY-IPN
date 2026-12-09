@@ -10,6 +10,7 @@
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-kernel</artifactId></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-iso20022</artifactId></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-proof</artifactId></dependency>
+    <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-portal</artifactId></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-witness</artifactId></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-ledger</artifactId></dependency>
     <dependency><groupId>com.elepay.ipn</groupId><artifactId>ipn-clearing</artifactId></dependency>

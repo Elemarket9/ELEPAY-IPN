@@ -99,6 +99,18 @@ public final class Witness {
         return List.copyOf(found.values());
     }
 
+    /** Signs a verified shard head for bank-side inclusion checks; refuses if any standing alarm is active. */
+    public com.elepay.ipn.proof.WitnessHeadAttestation signShardHead(int shard,String witnessKeyId,
+            java.security.PublicKey mlDsa,java.security.PublicKey ecdsa,String attestation,
+            java.security.PrivateKey pq,java.security.PrivateKey ec,
+            com.elepay.ipn.kernel.SigningDomain domain)throws java.security.GeneralSecurityException{
+        if(shard<0||shard>=SHARDS)throw new IllegalArgumentException("invalid shard "+shard);
+        if(!standing.isEmpty())throw new IllegalStateException("refusing to attest shard head while standing alarms exist");
+        if(sequence[shard]<=0)throw new IllegalStateException("shard "+shard+" has no verified entries");
+        return com.elepay.ipn.proof.WitnessHeadAttestation.issue(shard,sequence[shard],head[shard],
+            java.time.Instant.now(),witnessKeyId,mlDsa,ecdsa,attestation,pq,ec,domain);
+    }
+
     private record Movement(java.time.Instant signedAt,BigDecimal amount){}
     private List<Movement> movements=List.of();
     private int statementsSeen,statementsMatched;

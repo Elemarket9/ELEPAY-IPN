@@ -42,11 +42,11 @@ public final class SchemeAuthorityTool {
                 ResponseSigningBackend.developmentFile(dir.resolve("authority-ec.pk8"),"EC"));
             System.out.println(attestation.encode());
         }else{
-            System.err.println("Usage: keygen DIR | attest DIR AUTHORITY_KEY_ID PARTICIPANT KEY_ID ML_DSA.spki EC.spki DAYS [PARTICIPANT|SETTLEMENT_AGENT|IDENTITY_PROVIDER]");
+            System.err.println("Usage: keygen DIR | attest DIR AUTHORITY_KEY_ID PARTICIPANT KEY_ID ML_DSA.spki EC.spki DAYS [PARTICIPANT|SETTLEMENT_AGENT|IDENTITY_PROVIDER|WITNESS]");
             System.exit(2);
         }
     }
-    static PublicKey publicKey(Path spki,String algorithm)throws Exception{
+    public static PublicKey publicKey(Path spki,String algorithm)throws Exception{
         return KeyFactory.getInstance(algorithm).generatePublic(new X509EncodedKeySpec(Files.readAllBytes(spki)));
     }
     private static void writeSecret(Path file,byte[] bytes)throws Exception{

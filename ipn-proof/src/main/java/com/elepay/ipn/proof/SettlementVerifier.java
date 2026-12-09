@@ -93,6 +93,44 @@ public final class SettlementVerifier {
         return new Verdict(true,"verified",p.transfer(),p.sender(),p.receiver(),p.amount(),sem.dedupKey());
     }
 
+    /**
+     * Verifies a settlement proof AND anchors its journal entry to an outside-witness-signed shard head.
+     *
+     * Supply an empty {@code suffix} when the proof's entry is the witness-signed head itself, or the ordered
+     * subsequent ledger entries ({@code proof.journalSequence() + 1 .. witnessHead.sequence()}) on the same shard.
+     * Trust comes solely from the pinned scheme authority: IPN cannot fabricate ledger inclusion for an unsettled
+     * payment or a replayed return without breaking SHA-256 or the witness's attested keys.
+     */
+    public Verdict verifyAnchored(byte[] encodedProof,String me,Role role,
+                                  WitnessHeadAttestation witnessHead,
+                                  java.util.List<WitnessHeadAttestation.ChainLink> suffix){
+        Verdict base=verify(encodedProof,me,role);
+        if(!base.valid())return base;
+        if(witnessHead==null)return Verdict.fail("witness head attestation required");
+        String headErr=witnessHead.verify(anchor,domain,clock,maxProofAge,revocations);
+        if(headErr!=null)return Verdict.fail("witness head: "+headErr);
+        SettlementProof p=SettlementProof.decode(encodedProof);
+        if(witnessHead.shard()!=p.journalShard())
+            return Verdict.fail("witness head is for journal shard "+witnessHead.shard()+", not "+p.journalShard());
+        if(p.journalSequence()>witnessHead.sequence())
+            return Verdict.fail("settlement proof sequence exceeds witness-signed head");
+        byte[] running=SettlementProof.hex(p.journalHash());
+        long seq=p.journalSequence();
+        if(suffix!=null){
+            for(var link:suffix){
+                if(link==null||link.sequence()!=seq+1)
+                    return Verdict.fail("journal chain suffix is not contiguous at sequence "+(seq+1));
+                seq=link.sequence();
+                running=JournalDigest.hash(p.journalShard(),running,seq,link.transfer(),link.debit(),link.credit(),link.amount());
+            }
+        }
+        if(seq!=witnessHead.sequence())
+            return Verdict.fail("journal chain suffix ends at sequence "+seq+", expected witness head "+witnessHead.sequence());
+        if(!MessageDigest.isEqual(running,SettlementProof.hex(witnessHead.headHash())))
+            return Verdict.fail("settlement proof does not chain to the witness-signed ledger head");
+        return base;
+    }
+
     /** Null when the record is the named participant's own valid, unrevoked, fresh, scheme-attested signature. */
     private String signedBy(SettlementProof.Signed s,String participant){
         if(!s.participant().equals(participant))return "signed by "+s.participant()+", not "+participant;
