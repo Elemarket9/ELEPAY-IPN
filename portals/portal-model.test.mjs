@@ -384,6 +384,13 @@ test("claim result requires redacted connector envelope, exact request and expli
  assert.equal(parse(rejected).attempt,undefined);assert.throws(()=>parse({...rejected,result:{}}));
  const credit={...redemption,operation:"ipn.claim.credit.submit",result:{claimId:claim,attemptId:attempt,evidence:id,state:"BENEFICIARY_CREDIT_ATTESTED"}};
  assert.equal(parse(credit).attempt,attempt);
+ const noncredit={...redemption,operation:"ipn.claim.credit.submit",result:{claimId:claim,attemptId:attempt,closure:id,state:"LOCAL_NONCREDIT_ATTESTED"}};
+ const noncreditParsed=parse(noncredit);
+ assert.equal(noncreditParsed.attempt,attempt);
+ assert.ok(noncreditParsed.fields.some(([k,v])=>k==="State"&&v==="LOCAL_NONCREDIT_ATTESTED"));
+ assert.ok(noncreditParsed.fields.some(([k,v])=>k==="Closure reference"&&v===id));
+ assert.throws(()=>parse({...noncredit,result:{claimId:claim,attemptId:attempt,evidence:id,state:"LOCAL_NONCREDIT_ATTESTED"}}));
+ assert.throws(()=>parse({...noncredit,result:{claimId:claim,attemptId:attempt,closure:id,state:"LOCAL_CREDIT_ATTESTED"}}));
  assert.throws(()=>parseInquiry("claimResult",{schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimResult",reference:id,asOf,outcome:"found",data:{} },"TEST-A",id));
 });
 
@@ -398,8 +405,13 @@ test("local dispatch summary correlates original attempt and never exposes proof
  assert.throws(()=>parse({...data,attemptId:claim}));
  assert.throws(()=>parse({...data,action:"POST_ONCE_IF_VERIFIED"}));
  assert.throws(()=>parse({...data,action:"POST_ONCE_IF_VERIFIED",state:"LOCAL_COMPLETED",postUntil:"2026-12-08T10:01:00Z"}));
+ assert.throws(()=>parse({...data,action:"POST_ONCE_IF_VERIFIED",state:"LOCAL_NONCREDIT_ATTESTED",postUntil:"2026-12-08T10:01:00Z"}));
  assert.throws(()=>parseInquiry("claimLocalDispatch",env(data),"TEST-B",id),ScopeError);
  assert.equal(parse({...data,state:"LOCAL_COMPLETED"}).outcome,"found");
+ const noncreditDispatch=parse({...data,state:"LOCAL_NONCREDIT_ATTESTED"});
+ assert.equal(noncreditDispatch.outcome,"found");
+ assert.ok(noncreditDispatch.fields.some(([k,v])=>k==="Recorded state"&&v==="LOCAL_NONCREDIT_ATTESTED"));
+ assert.ok(noncreditDispatch.fields.some(([k,v])=>k==="Meaning"&&v==="Not credited; funds remain held, no retry"));
 });
 
 test("claim submission only accepts original request reference and correlated receipt",async()=>{
