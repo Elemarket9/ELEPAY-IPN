@@ -68,6 +68,7 @@ public final class Ipn {
         ROLES.put("settlement-agent-production", com.elepay.ipn.proof.ProductionSettlementAgent::main);
         ROLES.put("settlement-agent", com.elepay.ipn.proof.SettlementAgentTool::main);   // settlement account holder only: keygen | fund
         ROLES.put("identity-provider", com.elepay.ipn.proof.IdentityProviderTool::main); // development IVSP stand-in: keygen | verify
+        ROLES.put("iso8583-translate", com.elepay.ipn.iso.iso8583.Iso8583Tool::main);   // stateless ISO 8583 <-> ISO 20022 translator
         ROLES.put("witness", com.elepay.ipn.witness.WitnessService::main);             // outside witness, not run by the IPN operator       // key custodian only: keygen | attest
     }
 
