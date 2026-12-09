@@ -39,7 +39,7 @@ final class IsoBridgesTest {
         envelope = new IsoEnvelope(profile);
     }
 
-    @Test void frameCodecAndGhanaMsisdnNormalizationWork() throws Exception {
+    @Test void frameCodecRoundTripsAndRejectsZeroLength() throws Exception {
         var msg = Iso8583Message.builder("0210").field(11, "000001").field(39, "00").build();
         var baos = new ByteArrayOutputStream();
         Iso8583EdgeBridge.writeFrame(baos, msg.encode());
@@ -48,22 +48,17 @@ final class IsoBridgesTest {
 
         // Zero-length frame rejected
         assertThrows(IOException.class, () -> Iso8583EdgeBridge.readFrame(new ByteArrayInputStream(new byte[]{0, 0})));
-
-        // Ghana MSISDN normalization
-        assertEquals("233241234567", Iso8583EdgeBridge.normalizeGhanaAccount("0241234567"));
-        assertEquals("233551234567", Iso8583EdgeBridge.normalizeGhanaAccount("+233551234567"));
-        assertEquals("233241234567", Iso8583EdgeBridge.normalizeGhanaAccount("233241234567"));
-        assertEquals("GB29NWBK60161331926819", Iso8583EdgeBridge.normalizeGhanaAccount("GB29NWBK60161331926819"));
     }
 
-    @Test void momoOutbound0200AndCopEnquiryBridgeToIpn() throws Exception {
+    @Test void outbound0200AndCopEnquiryBridgeToIpnWithPluggableNormalizer() throws Exception {
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         Clock fixed = Clock.fixed(now, ZoneOffset.UTC);
         List<ParticipantClient.Operation> ops = new ArrayList<>();
         List<byte[]> payloads = new ArrayList<>();
         UUID reqId = UUID.randomUUID();
 
-        var bridge = new Iso8583EdgeBridge("MOMO-MTN", profile, (op, body) -> {
+        // Caller supplies its own account normalizer; core bridge hard-codes no scheme/country rules.
+        var bridge = new Iso8583EdgeBridge("PSP-EDGE", profile, (op, body) -> {
             ops.add(op);
             payloads.add(body);
             if (op == ParticipantClient.Operation.COP_REQUEST) {
@@ -72,13 +67,13 @@ final class IsoBridgesTest {
             }
             return new ParticipantClient.VerifiedResponse(202,
                     ("{\"admission\":\"ACCEPTED\",\"requestId\":\"" + reqId + "\"}").getBytes(StandardCharsets.UTF_8));
-        }, fixed);
+        }, fixed, null, acct -> acct.startsWith("0") ? "233" + acct.substring(1) : acct);
 
-        // 1) MoMo Name Enquiry (0100 / DE 3=300000)
+        // 1) Name Enquiry (0100 / DE 3=300000)
         var copReq = Iso8583Message.builder("0100")
                 .field(3, Iso8583EdgeBridge.PROC_COP_ENQUIRY)
                 .field(11, "000101")
-                .field(32, "MOMO-MTN")
+                .field(32, "PSP-EDGE")
                 .field(33, "BANK-A")
                 .field(37, "RRNCOP000001")
                 .field(103, "0241234567")
@@ -89,15 +84,15 @@ final class IsoBridgesTest {
         assertTrue(copReply.field(48).contains("NAME=Kwame Mensah"));
         assertEquals("BANK-A|233241234567", new String(payloads.getFirst(), StandardCharsets.US_ASCII));
 
-        // 2) MoMo Credit Transfer (0200) -> XSD-verified pacs.008 BAH envelope
+        // 2) Credit Transfer (0200) -> XSD-verified pacs.008 BAH envelope
         UUID uetr = UUID.randomUUID();
         var transfer = Iso8583Message.builder("0200")
                 .field(3, Iso8583Translator.PROC_CREDIT)
                 .field(4, "000000015000")
                 .field(11, "000102")
-                .field(32, "MOMO-MTN")
+                .field(32, "PSP-EDGE")
                 .field(33, "BANK-A")
-                .field(37, "RRNMOMO00001")
+                .field(37, "RRNEDGE00001")
                 .field(48, "UETR=" + uetr + ";CH=DIGITAL;PAYEE_ADDED=UNKNOWN")
                 .field(49, "936")
                 .field(102, "0241234567")
@@ -107,61 +102,61 @@ final class IsoBridgesTest {
         assertEquals("0210", reply.mti());
         assertEquals("00", reply.field(39));
         assertTrue(reply.field(48).contains("REQ_ID=" + reqId));
-        var verified = (IsoProfile.Credit) envelope.verify("pacs.008", "MOMO-MTN", now, payloads.get(1));
+        var verified = (IsoProfile.Credit) envelope.verify("pacs.008", "PSP-EDGE", now, payloads.get(1));
         assertEquals(uetr, verified.uetr());
         assertEquals("LOCAL:233241234567", verified.debtorAccount());
         assertEquals(0, verified.amount().compareTo(new BigDecimal("150.00")));
     }
 
-    @Test void inboundPacs008ToMomoAndBackToPacs002Decision() throws Exception {
+    @Test void inboundPacs008ToIso8583SwitchAndBackToPacs002Decision() throws Exception {
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         Clock fixed = Clock.fixed(now, ZoneOffset.UTC);
         var translator = new Iso8583Translator(profile);
         UUID uetr = UUID.randomUUID();
 
-        // Bank-A sends pacs.008 to MOMO-MTN
+        // BANK-A sends pacs.008 to PSP-EDGE
         var bankCredit = translator.toIso20022(Iso8583Message.builder("0200")
                 .field(3, Iso8583Translator.PROC_CREDIT)
                 .field(4, "000000007550")
                 .field(11, "000201")
                 .field(32, "BANK-A")
-                .field(33, "MOMO-MTN")
+                .field(33, "PSP-EDGE")
                 .field(37, "RRNBANK00001")
                 .field(48, "UETR=" + uetr + ";MSGID=MSG-BANK-1;E2E=E2E-BANK-1;TXID=TX-BANK-1;CH=DIGITAL;PAYEE_ADDED=UNKNOWN")
                 .field(49, "936")
                 .field(102, "ACC-BANK-A")
-                .field(103, "233241234567")
+                .field(103, "WALLET-001")
                 .build(), "BANK-A", now);
 
         List<byte[]> submittedDecisions = new ArrayList<>();
-        var bridge = new Iso8583EdgeBridge("MOMO-MTN", profile, (op, body) -> {
+        var bridge = new Iso8583EdgeBridge("PSP-EDGE", profile, (op, body) -> {
             assertEquals(ParticipantClient.Operation.DECISION, op);
             submittedDecisions.add(body);
             return new ParticipantClient.VerifiedResponse(202, "{\"admission\":\"ACCEPTED\"}".getBytes(StandardCharsets.UTF_8));
         }, fixed);
 
-        // Case 1: MoMo approves (0210 DE 39=00) -> pacs.002 ACSP
-        bridge.processInboundDelivery("pacs.008", "BANK-A", bankCredit.envelope(), momoReq -> {
-            assertEquals("0200", momoReq.mti());
-            assertEquals("000000007550", momoReq.field(4));
-            assertEquals("233241234567", momoReq.field(103));
-            return Iso8583Message.builder("0210").field(11, momoReq.field(11)).field(39, "00").build();
+        // Case 1: Peer switch approves (0210 DE 39=00) -> pacs.002 ACSP
+        bridge.processInboundDelivery("pacs.008", "BANK-A", bankCredit.envelope(), peerReq -> {
+            assertEquals("0200", peerReq.mti());
+            assertEquals("000000007550", peerReq.field(4));
+            assertEquals("WALLET-001", peerReq.field(103));
+            return Iso8583Message.builder("0210").field(11, peerReq.field(11)).field(39, "00").build();
         });
-        var acsp = (IsoProfile.Status) envelope.verify("pacs.002", "MOMO-MTN", now, submittedDecisions.get(0));
+        var acsp = (IsoProfile.Status) envelope.verify("pacs.002", "PSP-EDGE", now, submittedDecisions.get(0));
         assertEquals("ACSP", acsp.code());
         assertEquals(uetr, acsp.uetr());
 
-        // Case 2: MoMo declines (0210 DE 39=51) -> pacs.002 RJCT/AM04
-        bridge.processInboundDelivery("pacs.008", "BANK-A", bankCredit.envelope(), momoReq ->
-                Iso8583Message.builder("0210").field(11, momoReq.field(11)).field(39, "51").build());
-        var rjct = (IsoProfile.Status) envelope.verify("pacs.002", "MOMO-MTN", now, submittedDecisions.get(1));
+        // Case 2: Peer switch declines (0210 DE 39=51) -> pacs.002 RJCT/AM04
+        bridge.processInboundDelivery("pacs.008", "BANK-A", bankCredit.envelope(), peerReq ->
+                Iso8583Message.builder("0210").field(11, peerReq.field(11)).field(39, "51").build());
+        var rjct = (IsoProfile.Status) envelope.verify("pacs.002", "PSP-EDGE", now, submittedDecisions.get(1));
         assertEquals("RJCT", rjct.code());
         assertEquals("AM04", rjct.reason());
     }
 
     @Test void socketFramingEndToEndOverLoopback() throws Exception {
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-        var bridge = new Iso8583EdgeBridge("MOMO-MTN", profile, (op, body) ->
+        var bridge = new Iso8583EdgeBridge("PSP-EDGE", profile, (op, body) ->
                 new ParticipantClient.VerifiedResponse(202, "{\"admission\":\"ACCEPTED\"}".getBytes(StandardCharsets.UTF_8)),
                 Clock.fixed(now, ZoneOffset.UTC));
         try (var server = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
@@ -175,7 +170,7 @@ final class IsoBridgesTest {
             try (var client = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort())) {
                 var req = Iso8583Message.builder("0200")
                         .field(3, Iso8583Translator.PROC_CREDIT).field(4, "000000001000").field(11, "000301")
-                        .field(32, "MOMO-MTN").field(33, "BANK-A").field(37, "RRNSOCK00001")
+                        .field(32, "PSP-EDGE").field(33, "BANK-A").field(37, "RRNSOCK00001")
                         .field(49, "936").field(102, "0241234567").field(103, "ACC-01").build();
                 Iso8583EdgeBridge.writeFrame(client.getOutputStream(), req.encode());
                 var reply = Iso8583Message.decode(Iso8583EdgeBridge.readFrame(client.getInputStream()));
@@ -252,7 +247,7 @@ final class IsoBridgesTest {
 
     @Test void securityHardeningRejectsPlaintextPinnedPeerXxeAndAmountSmuggling() throws Exception {
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-        var pinnedBridge = new Iso8583EdgeBridge("MOMO-MTN", profile, (op, body) ->
+        var pinnedBridge = new Iso8583EdgeBridge("PSP-EDGE", profile, (op, body) ->
                 new ParticipantClient.VerifiedResponse(200,
                         "{\"outcome\":\"FOUND\",\"name\":\"Ama;INJECT=1\\u0007\"}".getBytes(StandardCharsets.UTF_8)),
                 Clock.fixed(now, ZoneOffset.UTC), "a".repeat(64));
@@ -274,7 +269,7 @@ final class IsoBridgesTest {
         // CoP name sanitization strips delimiters and control characters from DE 48
         var copReq = Iso8583Message.builder("0100")
                 .field(3, Iso8583EdgeBridge.PROC_COP_ENQUIRY).field(11, "000999")
-                .field(32, "MOMO-MTN").field(33, "BANK-A").field(37, "RRNSEC000001").field(103, "0241234567").build();
+                .field(32, "PSP-EDGE").field(33, "BANK-A").field(37, "RRNSEC000001").field(103, "0241234567").build();
         var copReply = pinnedBridge.handleOutbound(copReq);
         assertEquals("00", copReply.field(39));
         var meta = Iso8583Translator.parsePrivateData(copReply.field(48));

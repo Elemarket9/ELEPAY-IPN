@@ -31,14 +31,14 @@ import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 
 /**
- * Participant-side edge bridge connecting an ISO 8583-only MoMo or legacy bank switch to ELEPAY-IPN's
- * native ISO 20022 mTLS gateway.
+ * Participant-side edge bridge connecting any ISO 8583 institution switch (bank, wallet, card/payment switch)
+ * to ELEPAY-IPN's native ISO 20022 mTLS gateway.
  *
  * Runs strictly at the participant edge (zero database or ledger access; holds only the participant's own
  * {@link ParticipantClient} transport). Supports:
- *   - 2-byte big-endian length-prefixed ISO 8583 framing over TLS 1.3
- *   - Outbound (MoMo -> IPN): 0200 (pacs.008), 0420/0400 (pacs.004), 0100/310000 (pacs.028), 0100/300000 (CoP name enquiry)
- *   - Inbound  (IPN -> MoMo): pacs.008 / pacs.004 -> ISO 8583 0200 / 0420 -> MoMo 0210 -> pacs.002 (ACSP/RJCT)
+ *   - 2-byte big-endian length-prefixed ISO 8583 framing over TLS 1.3 mTLS (with optional SHA-256 peer pin)
+ *   - Outbound (Switch -> IPN): 0200 (pacs.008), 0420/0400 (pacs.004), 0100/310000 (pacs.028), 0100/300000 (CoP name enquiry)
+ *   - Inbound  (IPN -> Switch): pacs.008 / pacs.004 -> ISO 8583 0200 / 0420 -> Switch 0210 -> pacs.002 (ACSP/RJCT)
  */
 public final class Iso8583EdgeBridge {
     public static final String PROC_COP_ENQUIRY = "300000";
@@ -64,12 +64,18 @@ public final class Iso8583EdgeBridge {
     private final GatewayTransport gateway;
     private final Clock clock;
     private final String pinnedPeerSha256;
+    private final java.util.function.UnaryOperator<String> accountNormalizer;
 
     public Iso8583EdgeBridge(String participant, IsoProfile profile, GatewayTransport gateway, Clock clock) {
-        this(participant, profile, gateway, clock, null);
+        this(participant, profile, gateway, clock, null, java.util.function.UnaryOperator.identity());
     }
 
     public Iso8583EdgeBridge(String participant, IsoProfile profile, GatewayTransport gateway, Clock clock, String pinnedPeerSha256) {
+        this(participant, profile, gateway, clock, pinnedPeerSha256, java.util.function.UnaryOperator.identity());
+    }
+
+    public Iso8583EdgeBridge(String participant, IsoProfile profile, GatewayTransport gateway, Clock clock,
+                             String pinnedPeerSha256, java.util.function.UnaryOperator<String> accountNormalizer) {
         ParticipantProtocol.validateActor(participant);
         if (pinnedPeerSha256 != null && !pinnedPeerSha256.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("pinned peer SHA-256 must be 64 lowercase hex characters");
@@ -79,6 +85,7 @@ public final class Iso8583EdgeBridge {
         this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.pinnedPeerSha256 = pinnedPeerSha256;
+        this.accountNormalizer = Objects.requireNonNull(accountNormalizer, "accountNormalizer");
     }
 
     public static GatewayTransport fromClient(ParticipantClient client) {
@@ -86,7 +93,7 @@ public final class Iso8583EdgeBridge {
         return (op, body) -> client.send(client.prepare(op, body));
     }
 
-    /** Connects to a downstream MoMo/bank ISO 8583 switch over TLS 1.3 with strict hostname verification and 2-byte framing. */
+    /** Connects to a downstream ISO 8583 switch over TLS 1.3 with strict hostname verification and 2-byte framing. */
     public static SwitchPeer tlsPeer(String host, int port, SSLContext tls, int timeoutMs) {
         Objects.requireNonNull(host, "host");
         Objects.requireNonNull(tls, "tls");
@@ -107,16 +114,7 @@ public final class Iso8583EdgeBridge {
         };
     }
 
-    /** Normalizes Ghanaian MoMo MSISDNs (0XXXXXXXXX / +233XXXXXXXXX / 233XXXXXXXXX) to 233XXXXXXXXX; leaves bank accounts untouched. */
-    public static String normalizeGhanaAccount(String raw) {
-        if (raw == null || raw.isBlank()) throw new IllegalArgumentException("account required");
-        String trimmed = raw.strip();
-        if (trimmed.matches("0[235][0-9]{8}")) return "233" + trimmed.substring(1);
-        if (trimmed.matches("\\+233[235][0-9]{8}")) return trimmed.substring(1);
-        return trimmed;
-    }
-
-    /** Handles an outbound ISO 8583 message from the MoMo/legacy switch and submits it to ELEPAY-IPN. */
+    /** Handles an outbound ISO 8583 message from the participant's switch and submits it to ELEPAY-IPN. */
     public Iso8583Message handleOutbound(Iso8583Message request) {
         Objects.requireNonNull(request, "request");
         String responseMti = responseMti(request.mti());
@@ -143,22 +141,22 @@ public final class Iso8583EdgeBridge {
         }
     }
 
-    /** Handles an inbound ISO 20022 delivery (pacs.008 or pacs.004) from ELEPAY-IPN, forwards ISO 8583 to MoMo, and submits pacs.002 back. */
+    /** Handles an inbound ISO 20022 delivery (pacs.008 or pacs.004) from ELEPAY-IPN, forwards ISO 8583 to the peer switch, and submits pacs.002 back. */
     public ParticipantClient.VerifiedResponse processInboundDelivery(
-            String operation, String sender, byte[] packedEnvelope, SwitchPeer momoSwitch) throws Exception {
+            String operation, String sender, byte[] packedEnvelope, SwitchPeer peerSwitch) throws Exception {
         ParticipantProtocol.validateActor(sender);
-        Objects.requireNonNull(momoSwitch, "momoSwitch");
+        Objects.requireNonNull(peerSwitch, "peerSwitch");
         Instant now = clock.instant();
-        Iso8583Message outboundToMomo = translator.envelopeToIso8583(operation, sender, now, packedEnvelope);
-        if (!participant.equals(outboundToMomo.field(33))) {
+        Iso8583Message outboundToPeer = translator.envelopeToIso8583(operation, sender, now, packedEnvelope);
+        if (!participant.equals(outboundToPeer.field(33))) {
             throw new ClearingException("inbound_receiver_mismatch");
         }
-        Iso8583Message momoReply = momoSwitch.exchange(outboundToMomo);
-        if (!"0210".equals(momoReply.mti()) && !"0430".equals(momoReply.mti())) {
-            throw new ClearingException("invalid_momo_response_mti");
+        Iso8583Message peerReply = peerSwitch.exchange(outboundToPeer);
+        if (!"0210".equals(peerReply.mti()) && !"0430".equals(peerReply.mti())) {
+            throw new ClearingException("invalid_peer_response_mti");
         }
-        // Preserve original pacs.008/pacs.004 correlation metadata if the MoMo switch omitted DE 48.
-        Iso8583Message enrichedReply = enrichDecisionReply(operation, outboundToMomo, momoReply);
+        // Preserve original pacs.008/pacs.004 correlation metadata if the downstream switch omitted DE 48.
+        Iso8583Message enrichedReply = enrichDecisionReply(operation, outboundToPeer, peerReply);
         var pacs002 = translator.toIso20022(enrichedReply, participant, clock.instant());
         return gateway.submit(ParticipantClient.Operation.DECISION, pacs002.envelope());
     }
@@ -243,7 +241,7 @@ public final class Iso8583EdgeBridge {
             throws IOException, GeneralSecurityException, InterruptedException {
         String target = request.requiredField(33);
         ParticipantProtocol.validateActor(target);
-        String acct = normalizeGhanaAccount(request.requiredField(103));
+        String acct = normalizeAccount(request.requiredField(103));
         byte[] body = (target + "|" + acct).getBytes(StandardCharsets.US_ASCII);
         var reply = gateway.submit(ParticipantClient.Operation.COP_REQUEST, body);
         String json = new String(reply.body(), StandardCharsets.UTF_8);
@@ -272,11 +270,18 @@ public final class Iso8583EdgeBridge {
         return sb.toString().strip();
     }
 
-    private static Iso8583Message normalizeAccounts(Iso8583Message msg) {
+    private String normalizeAccount(String raw) {
+        if (raw == null || raw.isBlank()) throw new IllegalArgumentException("account required");
+        String normalized = accountNormalizer.apply(raw.strip());
+        if (normalized == null || normalized.isBlank()) throw new IllegalArgumentException("account required");
+        return normalized;
+    }
+
+    private Iso8583Message normalizeAccounts(Iso8583Message msg) {
         if (!msg.hasField(102) && !msg.hasField(103)) return msg;
         var updated = new TreeMap<>(msg.fields());
-        if (updated.containsKey(102)) updated.put(102, normalizeGhanaAccount(updated.get(102)));
-        if (updated.containsKey(103)) updated.put(103, normalizeGhanaAccount(updated.get(103)));
+        if (updated.containsKey(102)) updated.put(102, normalizeAccount(updated.get(102)));
+        if (updated.containsKey(103)) updated.put(103, normalizeAccount(updated.get(103)));
         return new Iso8583Message(msg.mti(), updated);
     }
 
