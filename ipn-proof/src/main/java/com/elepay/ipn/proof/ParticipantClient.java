@@ -144,8 +144,10 @@ public final class ParticipantClient {
         var values=h.allValues(name);if(values.size()!=1)throw new GeneralSecurityException("missing or ambiguous response proof");
         return values.getFirst();
     }
-    /** Deadline covers the entire response, not only headers. Never retries an ambiguous request. */
-    /** Shared bounded response transport; callers still enforce TLS, endpoint and response authentication. */
+    /**
+     * Shared bounded response transport; callers still enforce TLS, endpoint and response authentication.
+     * Deadline covers the entire response, not only headers. Never retries an ambiguous request.
+     */
     public static HttpResponse<byte[]> sendBounded(HttpClient client,HttpRequest request,Duration timeout)
             throws java.io.IOException,InterruptedException{
         return awaitResponse(client.sendAsync(request,info->boundedReply()),timeout);
