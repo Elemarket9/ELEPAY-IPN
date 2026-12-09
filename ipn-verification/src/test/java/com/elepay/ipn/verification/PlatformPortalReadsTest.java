@@ -1,6 +1,6 @@
 package com.elepay.ipn.verification;
 
-import com.elepay.ipn.proof.PlatformPortalReads;
+import com.elepay.ipn.portal.PlatformPortalReads;
 import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

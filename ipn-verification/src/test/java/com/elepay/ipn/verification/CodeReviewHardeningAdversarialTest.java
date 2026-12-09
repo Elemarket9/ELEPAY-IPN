@@ -121,6 +121,46 @@ class CodeReviewHardeningAdversarialTest extends AdversarialFixture {
         var prodVerifier = new SettlementVerifier(anchor, new IsoProfile(), SigningDomain.production("gh-prod-1"),
             Clock.fixed(now.plusSeconds(5), ZoneOffset.UTC), Duration.ofHours(1), KeyRevocationList.empty());
         assertFalse(prodVerifier.verify(proof, "CRH-B", SettlementVerifier.Role.RECEIVER).valid());
+
+        // 8. Witness-signed ledger head anchoring (exact head + chained suffix + forged/uncommitted rejection).
+        var witPq = mlDsa(); var witEc = ec();
+        var witAtt = KeyAttestation.issue(KeyAttestation.Role.WITNESS, com.elepay.ipn.proof.WitnessHeadAttestation.WITNESS, "wit-1",
+            witPq.getPublic(), witEc.getPublic(), from, until, "auth-1", authPq.getPrivate(), authEc.getPrivate(), domain);
+        SettlementProof decoded = SettlementProof.decode(proof);
+        byte[] entry1Hash = HexFormat.of().parseHex(decoded.journalHash());
+        var headAt1 = com.elepay.ipn.proof.WitnessHeadAttestation.issue(0, 1L, entry1Hash, now.plusSeconds(2), "wit-1",
+            witPq.getPublic(), witEc.getPublic(), witAtt.encode(domain), witPq.getPrivate(), witEc.getPrivate(), domain);
+        var roundTripHead = com.elepay.ipn.proof.WitnessHeadAttestation.decode(headAt1.encode(domain), domain);
+        assertTrue(freshVerifier.verifyAnchored(proof, "CRH-B", SettlementVerifier.Role.RECEIVER, roundTripHead, List.of()).valid());
+
+        // Chained suffix: proof at seq 1 anchored to witness head at seq 2 via ChainLink.
+        UUID tid2 = UUID.randomUUID();
+        var link2 = new com.elepay.ipn.proof.WitnessHeadAttestation.ChainLink(2L, tid2, "CRH-B", "CRH-A", new BigDecimal("5.0000"));
+        byte[] entry2Hash = JournalDigest.hash(0, entry1Hash, 2L, tid2, "CRH-B", "CRH-A", new BigDecimal("5.0000"));
+        var headAt2 = com.elepay.ipn.proof.WitnessHeadAttestation.issue(0, 2L, entry2Hash, now.plusSeconds(3), "wit-1",
+            witPq.getPublic(), witEc.getPublic(), witAtt.encode(domain), witPq.getPrivate(), witEc.getPrivate(), domain);
+        assertTrue(freshVerifier.verifyAnchored(proof, "CRH-B", SettlementVerifier.Role.RECEIVER, headAt2, List.of(link2)).valid());
+
+        // An uncommitted/forged proof (different transfer UUID) fails to chain to the witness-signed head.
+        byte[] forgedProof = buildTransferProof(UUID.randomUUID(), "CRH-A", "CRH-B", amt, now, now.plusSeconds(1),
+            senderPq, senderEc, senderAtt.encode(domain), recvPq, recvEc, recvAtt.encode(domain), domain);
+        var unanchored = freshVerifier.verifyAnchored(forgedProof, "CRH-B", SettlementVerifier.Role.RECEIVER, headAt2, List.of(link2));
+        assertFalse(unanchored.valid());
+        assertTrue(unanchored.reason().contains("does not chain"), unanchored.reason());
+
+        // A participant-role key cannot sign a witness head attestation.
+        var badWitAtt = KeyAttestation.issue(KeyAttestation.Role.PARTICIPANT, com.elepay.ipn.proof.WitnessHeadAttestation.WITNESS, "wit-1",
+            witPq.getPublic(), witEc.getPublic(), from, until, "auth-1", authPq.getPrivate(), authEc.getPrivate(), domain);
+        var badHead = com.elepay.ipn.proof.WitnessHeadAttestation.issue(0, 1L, entry1Hash, now.plusSeconds(2), "wit-1",
+            witPq.getPublic(), witEc.getPublic(), badWitAtt.encode(domain), witPq.getPrivate(), witEc.getPrivate(), domain);
+        assertFalse(freshVerifier.verifyAnchored(proof, "CRH-B", SettlementVerifier.Role.RECEIVER, badHead, List.of()).valid());
+
+        // A revoked witness key is rejected.
+        var witCrl = KeyRevocationList.issue(List.of(new KeyRevocationList.Entry(com.elepay.ipn.proof.WitnessHeadAttestation.WITNESS, "wit-1", now)),
+            now, "auth-1", authPq.getPrivate(), authEc.getPrivate(), domain);
+        var witRevVerifier = new SettlementVerifier(anchor, new IsoProfile(), domain,
+            Clock.fixed(now.plusSeconds(5), ZoneOffset.UTC), Duration.ofHours(1), witCrl);
+        assertFalse(witRevVerifier.verifyAnchored(proof, "CRH-B", SettlementVerifier.Role.RECEIVER, headAt1, List.of()).valid());
     }
 
     @Test @DisplayName("positions_opening_guard cannot be bypassed with SET LOCAL ipn.signed_funding alone")

@@ -23,8 +23,8 @@ import java.util.regex.Pattern;
  */
 public record KeyAttestation(Role role,String participant,String keyId,byte[] mlDsaSha256,byte[] ecdsaSha256,
                              Instant validFrom,Instant validUntil,String authorityKeyId,byte[] pqSignature,byte[] ecSignature) {
-    /** Distinct key purposes so an attested settlement-agent or identity-provider key can never verify as a bank. */
-    public enum Role { PARTICIPANT, SETTLEMENT_AGENT, IDENTITY_PROVIDER }
+    /** Distinct key purposes so an attested settlement-agent, identity-provider, or witness key can never verify as a bank. */
+    public enum Role { PARTICIPANT, SETTLEMENT_AGENT, IDENTITY_PROVIDER, WITNESS }
 
     private static String domain(SigningDomain domain){return domain.statement("KEY-ATTESTATION");}
     private static final Pattern KEY_ID=Pattern.compile("[A-Za-z0-9_.-]{1,64}");
@@ -41,6 +41,7 @@ public record KeyAttestation(Role role,String participant,String keyId,byte[] ml
     /** Infers the canonical role for well-known identities when callers use legacy overloads. */
     public static Role inferRole(String participant){
         if(FundingInstruction.AGENT.equals(participant))return Role.SETTLEMENT_AGENT;
+        if(WitnessHeadAttestation.WITNESS.equals(participant))return Role.WITNESS;
         if(participant!=null&&participant.startsWith("IVSP-"))return Role.IDENTITY_PROVIDER;
         return Role.PARTICIPANT;
     }
@@ -125,7 +126,7 @@ public record KeyAttestation(Role role,String participant,String keyId,byte[] ml
 
     public static KeyAttestation decode(String encoded){return decode(encoded,SigningDomain.current());}
 
-    static byte[] sha256(PublicKey key)throws GeneralSecurityException{return MessageDigest.getInstance("SHA-256").digest(key.getEncoded());}
+    public static byte[] sha256(PublicKey key)throws GeneralSecurityException{return MessageDigest.getInstance("SHA-256").digest(key.getEncoded());}
     private static byte[] sign(String alg,PrivateKey key,byte[] data)throws GeneralSecurityException{
         var s=Signature.getInstance(alg);s.initSign(key);s.update(data);return s.sign();
     }
