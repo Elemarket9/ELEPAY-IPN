@@ -1,0 +1,290 @@
+package com.elepay.ipn.proof;
+
+import com.elepay.ipn.iso.IsoProfile;
+import com.elepay.ipn.iso.iso8583.Iso8583Message;
+import com.elepay.ipn.iso.iso8583.Iso8583Translator;
+import com.elepay.ipn.kernel.ClearingException;
+import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.ProtocolLimits;
+import com.elepay.ipn.kernel.Settings;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import java.util.concurrent.ExecutorService;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+
+/**
+ * Participant-side edge bridge connecting an ISO 8583-only MoMo or legacy bank switch to ELEPAY-IPN's
+ * native ISO 20022 mTLS gateway.
+ *
+ * Runs strictly at the participant edge (zero database or ledger access; holds only the participant's own
+ * {@link ParticipantClient} transport). Supports:
+ *   - 2-byte big-endian length-prefixed ISO 8583 framing over TLS 1.3
+ *   - Outbound (MoMo -> IPN): 0200 (pacs.008), 0420/0400 (pacs.004), 0100/310000 (pacs.028), 0100/300000 (CoP name enquiry)
+ *   - Inbound  (IPN -> MoMo): pacs.008 / pacs.004 -> ISO 8583 0200 / 0420 -> MoMo 0210 -> pacs.002 (ACSP/RJCT)
+ */
+public final class Iso8583EdgeBridge {
+    public static final String PROC_COP_ENQUIRY = "300000";
+    private static final Pattern JSON_OUTCOME = Pattern.compile("\"outcome\":\"([A-Z_]+)\"");
+    private static final Pattern JSON_NAME = Pattern.compile("\"name\":\"([^\"]*)\"");
+    private static final Pattern JSON_REQ_ID = Pattern.compile("\"requestId\":\"([0-9a-f-]{36})\"");
+
+    /** Abstraction over {@link ParticipantClient} for clean testing and live mTLS transport. */
+    @FunctionalInterface
+    public interface GatewayTransport {
+        ParticipantClient.VerifiedResponse submit(ParticipantClient.Operation operation, byte[] body)
+                throws IOException, GeneralSecurityException, InterruptedException;
+    }
+
+    /** Abstraction over the participant's downstream ISO 8583 switch (live TLS socket or test peer). */
+    @FunctionalInterface
+    public interface SwitchPeer {
+        Iso8583Message exchange(Iso8583Message request) throws IOException;
+    }
+
+    private final String participant;
+    private final Iso8583Translator translator;
+    private final GatewayTransport gateway;
+    private final Clock clock;
+
+    public Iso8583EdgeBridge(String participant, IsoProfile profile, GatewayTransport gateway, Clock clock) {
+        ParticipantProtocol.validateActor(participant);
+        this.participant = participant;
+        this.translator = new Iso8583Translator(Objects.requireNonNull(profile, "profile"));
+        this.gateway = Objects.requireNonNull(gateway, "gateway");
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    public static GatewayTransport fromClient(ParticipantClient client) {
+        Objects.requireNonNull(client, "client");
+        return (op, body) -> client.send(client.prepare(op, body));
+    }
+
+    /** Connects to a downstream MoMo/bank ISO 8583 switch over TLS 1.3 using 2-byte length-prefixed framing. */
+    public static SwitchPeer tlsPeer(String host, int port, SSLContext tls, int timeoutMs) {
+        Objects.requireNonNull(host, "host");
+        Objects.requireNonNull(tls, "tls");
+        if (port < 1 || port > 65535 || timeoutMs < 100) throw new IllegalArgumentException("invalid peer config");
+        return request -> {
+            byte[] wire = request.encode();
+            try (var sock = (SSLSocket) tls.getSocketFactory().createSocket()) {
+                sock.setEnabledProtocols(new String[]{"TLSv1.3"});
+                sock.connect(new InetSocketAddress(host, port), timeoutMs);
+                sock.setSoTimeout(timeoutMs);
+                sock.startHandshake();
+                writeFrame(sock.getOutputStream(), wire);
+                return Iso8583Message.decode(readFrame(sock.getInputStream()));
+            }
+        };
+    }
+
+    /** Normalizes Ghanaian MoMo MSISDNs (0XXXXXXXXX / +233XXXXXXXXX / 233XXXXXXXXX) to 233XXXXXXXXX; leaves bank accounts untouched. */
+    public static String normalizeGhanaAccount(String raw) {
+        if (raw == null || raw.isBlank()) throw new IllegalArgumentException("account required");
+        String trimmed = raw.strip();
+        if (trimmed.matches("0[235][0-9]{8}")) return "233" + trimmed.substring(1);
+        if (trimmed.matches("\\+233[235][0-9]{8}")) return trimmed.substring(1);
+        return trimmed;
+    }
+
+    /** Handles an outbound ISO 8583 message from the MoMo/legacy switch and submits it to ELEPAY-IPN. */
+    public Iso8583Message handleOutbound(Iso8583Message request) {
+        Objects.requireNonNull(request, "request");
+        String responseMti = responseMti(request.mti());
+        Instant now = clock.instant();
+        try {
+            if ("0100".equals(request.mti()) && PROC_COP_ENQUIRY.equals(request.field(3))) {
+                return handleCopEnquiry(request);
+            }
+            Iso8583Message normalized = normalizeAccounts(request);
+            var translated = translator.toIso20022(normalized, participant, now);
+            var op = operationFor(translated.operation());
+            var reply = gateway.submit(op, translated.envelope());
+            String respCode = (reply.status() == 202 || reply.status() == 200) ? "00" : "96";
+            var meta = new LinkedHashMap<String, String>();
+            meta.put("OP", translated.operation());
+            meta.put("MSGID", translated.messageId());
+            String reqId = extract(JSON_REQ_ID, new String(reply.body(), StandardCharsets.UTF_8));
+            if (reqId != null) meta.put("REQ_ID", reqId);
+            return buildReply(responseMti, request, respCode, Iso8583Translator.encodePrivateData(meta));
+        } catch (ClearingException | IllegalArgumentException e) {
+            return buildReply(responseMti, request, "30", "ERR=INVALID_MESSAGE");
+        } catch (Exception e) {
+            return buildReply(responseMti, request, "96", "ERR=GATEWAY_UNAVAILABLE");
+        }
+    }
+
+    /** Handles an inbound ISO 20022 delivery (pacs.008 or pacs.004) from ELEPAY-IPN, forwards ISO 8583 to MoMo, and submits pacs.002 back. */
+    public ParticipantClient.VerifiedResponse processInboundDelivery(
+            String operation, String sender, byte[] packedEnvelope, SwitchPeer momoSwitch) throws Exception {
+        ParticipantProtocol.validateActor(sender);
+        Objects.requireNonNull(momoSwitch, "momoSwitch");
+        Instant now = clock.instant();
+        Iso8583Message outboundToMomo = translator.envelopeToIso8583(operation, sender, now, packedEnvelope);
+        if (!participant.equals(outboundToMomo.field(33))) {
+            throw new ClearingException("inbound_receiver_mismatch");
+        }
+        Iso8583Message momoReply = momoSwitch.exchange(outboundToMomo);
+        if (!"0210".equals(momoReply.mti()) && !"0430".equals(momoReply.mti())) {
+            throw new ClearingException("invalid_momo_response_mti");
+        }
+        // Preserve original pacs.008/pacs.004 correlation metadata if the MoMo switch omitted DE 48.
+        Iso8583Message enrichedReply = enrichDecisionReply(operation, outboundToMomo, momoReply);
+        var pacs002 = translator.toIso20022(enrichedReply, participant, clock.instant());
+        return gateway.submit(ParticipantClient.Operation.DECISION, pacs002.envelope());
+    }
+
+    /** Serves a single 2-byte length-prefixed ISO 8583 request/response on an accepted socket. */
+    public void serveConnection(Socket socket) throws IOException {
+        int timeoutMs = Math.toIntExact(Settings.get(Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS) * 1000L);
+        socket.setSoTimeout(timeoutMs);
+        byte[] frame = readFrame(socket.getInputStream());
+        Iso8583Message request = Iso8583Message.decode(frame);
+        Iso8583Message reply = handleOutbound(request);
+        writeFrame(socket.getOutputStream(), reply.encode());
+    }
+
+    /** Runs an accept loop on a TLS 1.3 server socket until interrupted or closed. */
+    public void serveLoop(SSLServerSocket server, ExecutorService workers) throws IOException {
+        server.setEnabledProtocols(new String[]{"TLSv1.3"});
+        while (!Thread.currentThread().isInterrupted() && !server.isClosed()) {
+            Socket client = server.accept();
+            workers.execute(() -> {
+                try (client) {
+                    serveConnection(client);
+                } catch (IOException | RuntimeException ignored) {
+                    // Fail closed: malformed or timed-out client connections are dropped without affecting other peers.
+                }
+            });
+        }
+    }
+
+    public static byte[] readFrame(InputStream in) throws IOException {
+        var dis = new DataInputStream(in);
+        int len = dis.readUnsignedShort();
+        if (len == 0 || len > ProtocolLimits.MAX_MESSAGE_BYTES) {
+            throw new IOException("Invalid ISO 8583 frame length: " + len);
+        }
+        byte[] buf = new byte[len];
+        dis.readFully(buf);
+        return buf;
+    }
+
+    public static void writeFrame(OutputStream out, byte[] payload) throws IOException {
+        if (payload == null || payload.length == 0 || payload.length > ProtocolLimits.MAX_MESSAGE_BYTES) {
+            throw new IOException("Invalid ISO 8583 frame payload length");
+        }
+        var dos = new DataOutputStream(out);
+        dos.writeShort(payload.length);
+        dos.write(payload);
+        dos.flush();
+    }
+
+    private Iso8583Message handleCopEnquiry(Iso8583Message request)
+            throws IOException, GeneralSecurityException, InterruptedException {
+        String target = request.requiredField(33);
+        ParticipantProtocol.validateActor(target);
+        String acct = normalizeGhanaAccount(request.requiredField(103));
+        byte[] body = (target + "|" + acct).getBytes(StandardCharsets.US_ASCII);
+        var reply = gateway.submit(ParticipantClient.Operation.COP_REQUEST, body);
+        String json = new String(reply.body(), StandardCharsets.UTF_8);
+        String outcome = extract(JSON_OUTCOME, json);
+        if ("FOUND".equals(outcome)) {
+            String name = extract(JSON_NAME, json);
+            var meta = new LinkedHashMap<String, String>();
+            meta.put("OUTCOME", "FOUND");
+            if (name != null && !name.isBlank()) meta.put("NAME", name.replace(';', ' '));
+            return buildReply("0110", request, "00", Iso8583Translator.encodePrivateData(meta));
+        }
+        if ("PENDING".equals(outcome) || "QUEUED".equals(outcome)) {
+            return buildReply("0110", request, "09", "OUTCOME=PENDING");
+        }
+        return buildReply("0110", request, "14", "OUTCOME=NOT_FOUND");
+    }
+
+    private static Iso8583Message normalizeAccounts(Iso8583Message msg) {
+        if (!msg.hasField(102) && !msg.hasField(103)) return msg;
+        var updated = new TreeMap<>(msg.fields());
+        if (updated.containsKey(102)) updated.put(102, normalizeGhanaAccount(updated.get(102)));
+        if (updated.containsKey(103)) updated.put(103, normalizeGhanaAccount(updated.get(103)));
+        return new Iso8583Message(msg.mti(), updated);
+    }
+
+    private Iso8583Message enrichDecisionReply(String originalOp, Iso8583Message sentToMomo, Iso8583Message momoReply) {
+        var sentMeta = Iso8583Translator.parsePrivateData(sentToMomo.field(48));
+        var replyMeta = new LinkedHashMap<>(Iso8583Translator.parsePrivateData(momoReply.field(48)));
+        replyMeta.putIfAbsent("ORIG_VER", IsoProfile.versionFor(originalOp));
+        replyMeta.putIfAbsent("ORIG_MSG", sentMeta.get("MSGID"));
+        if ("pacs.004".equals(originalOp)) {
+            replyMeta.putIfAbsent("ORIG_TX", sentMeta.get("RTR_ID"));
+        } else {
+            replyMeta.putIfAbsent("ORIG_E2E", sentMeta.get("E2E"));
+            replyMeta.putIfAbsent("ORIG_TX", sentMeta.get("TXID"));
+            replyMeta.putIfAbsent("UETR", sentMeta.get("UETR"));
+        }
+        return Iso8583Message.builder("0210")
+                .field(3, sentToMomo.field(3))
+                .field(11, momoReply.hasField(11) ? momoReply.field(11) : sentToMomo.requiredField(11))
+                .field(32, participant)
+                .field(37, momoReply.hasField(37) ? momoReply.field(37) : sentToMomo.field(37))
+                .field(39, momoReply.requiredField(39))
+                .field(48, Iso8583Translator.encodePrivateData(replyMeta))
+                .build();
+    }
+
+    private Iso8583Message buildReply(String mti, Iso8583Message req, String responseCode, String privateData) {
+        var b = Iso8583Message.builder(mti)
+                .field(3, req.field(3))
+                .field(4, req.field(4))
+                .field(11, req.field(11))
+                .field(32, participant)
+                .field(33, req.field(33))
+                .field(37, req.field(37))
+                .field(39, responseCode)
+                .field(49, req.field(49));
+        if (privateData != null && !privateData.isEmpty()) b.field(48, privateData);
+        return b.build();
+    }
+
+    private static ParticipantClient.Operation operationFor(String op) {
+        return switch (op) {
+            case "pacs.008" -> ParticipantClient.Operation.CREDIT;
+            case "pacs.002" -> ParticipantClient.Operation.DECISION;
+            case "pacs.028" -> ParticipantClient.Operation.INQUIRY;
+            case "pacs.004" -> ParticipantClient.Operation.RETURN;
+            default -> throw new ClearingException("unsupported_iso_operation");
+        };
+    }
+
+    private static String responseMti(String mti) {
+        return switch (mti) {
+            case "0100" -> "0110";
+            case "0200" -> "0210";
+            case "0400" -> "0410";
+            case "0420" -> "0430";
+            default -> "0210";
+        };
+    }
+
+    private static String extract(Pattern p, String text) {
+        Matcher m = p.matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+}
