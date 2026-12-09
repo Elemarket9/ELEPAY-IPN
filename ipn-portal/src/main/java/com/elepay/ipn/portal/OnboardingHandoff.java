@@ -1,4 +1,6 @@
-package com.elepay.ipn.proof;
+package com.elepay.ipn.portal;
+
+import com.elepay.ipn.proof.*;
 
 import com.elepay.ipn.kernel.SecretFiles;
 import com.elepay.ipn.kernel.SigningDomain;

@@ -71,13 +71,17 @@ public record IdentityVerification(UUID reference,String provider,String bank,St
     }
 
     /** Null when the provider signed it under a key the pinned scheme authority attested to that provider. */
-    public String verify(TrustAnchor anchor){
+    public String verify(TrustAnchor anchor){return verify(anchor,SigningDomain.current());}
+
+    /** Null when the provider signed it under an explicit trust domain and IDENTITY_PROVIDER role. */
+    public String verify(TrustAnchor anchor,SigningDomain domain){
         try{
             PublicKey ml=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(mlDsaSpki));
             PublicKey ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(ecdsaSpki));
-            var a=KeyAttestation.decode(attestation);
-            if(!a.signedBy(anchor))return "provider key is not attested by the pinned scheme authority";
-            if(!a.covers(provider,providerKeyId,ml,ec,verifiedAt))return "attestation does not cover this provider key at the verification time";
+            var a=KeyAttestation.decode(attestation,domain);
+            if(!a.signedBy(anchor,domain))return "provider key is not attested by the pinned scheme authority";
+            if(!a.covers(KeyAttestation.Role.IDENTITY_PROVIDER,provider,providerKeyId,ml,ec,verifiedAt))
+                return "attestation does not cover this provider key at the verification time";
             byte[] s=statement();
             if(!check("ML-DSA-65",ml,s,pqSignature)||!check("SHA256withECDSA",ec,s,ecSignature))return "provider signature does not verify";
             return null;
