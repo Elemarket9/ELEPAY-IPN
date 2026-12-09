@@ -106,7 +106,7 @@ public final class SettlementVerifier {
             KeyAttestation a=KeyAttestation.decode(s.attestation(),domain);
             if(!a.signedBy(anchor,domain))return "key attestation is not signed by the pinned scheme authority";
             if(!a.covers(KeyAttestation.Role.PARTICIPANT,participant,s.keyId(),ml,ec,at))
-                return "key attestation does not cover this participant key at the signing time";
+                return "key attestation does not cover this key at the signing time";
             if(revocations.isRevoked(participant,s.keyId(),at))return "signing key is revoked";
             var message=new HybridVerifier.Message(participant,s.keyId(),s.operation(),s.requestId(),at,s.body());
             var keys=new HybridVerifier.Keys(participant,s.keyId(),ml,ec,a.validFrom(),a.validUntil(),false);

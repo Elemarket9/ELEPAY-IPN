@@ -108,7 +108,7 @@ class CodeReviewHardeningAdversarialTest extends AdversarialFixture {
             senderPq, senderEc, agentAtt.encode(domain), recvPq, recvEc, recvAtt.encode(domain), domain);
         var wr = freshVerifier.verify(wrongRoleProof, "CRH-B", SettlementVerifier.Role.RECEIVER);
         assertFalse(wr.valid());
-        assertTrue(wr.reason().contains("does not cover this participant key"), wr.reason());
+        assertTrue(wr.reason().contains("does not cover this key"), wr.reason());
 
         // Role separation in the reverse direction: a PARTICIPANT key attested for SETTLEMENT-AGENT cannot verify funding.
         var fakeAgentAtt = KeyAttestation.issue(KeyAttestation.Role.PARTICIPANT, FundingInstruction.AGENT, "agent-1",
