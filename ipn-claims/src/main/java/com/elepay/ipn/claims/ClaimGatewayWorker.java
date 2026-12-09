@@ -67,8 +67,7 @@ public final class ClaimGatewayWorker{
         for(var item:items){
             long started=System.nanoTime();
             try{
-                String json;
-                try{json=process(item.actor(),item.request(),item.operation());}
+                try{process(item.actor(),item.request(),item.operation());}
                 catch(RecordedInTransaction done){
                     completed++;AuditLog.event("claim.gateway",item.actor(),item.request(),null,"COMPLETED",started,item.operation());continue;
                 }
@@ -76,8 +75,6 @@ public final class ClaimGatewayWorker{
                     record(item.actor(),item.request(),"REJECTED",refusal.code,null);rejected++;
                     AuditLog.event("claim.gateway",item.actor(),item.request(),null,"REJECTED",started,refusal.code);continue;
                 }
-                record(item.actor(),item.request(),"COMPLETED",null,json);completed++;
-                AuditLog.event("claim.gateway",item.actor(),item.request(),null,"COMPLETED",started,item.operation());
             }catch(SQLException|RuntimeException transientFailure){
                 // Keep the lease: the item is retried after claim_gateway_lease_seconds, so a submission that keeps
                 // failing cannot spin or hold up the rest of the queue.
@@ -87,7 +84,7 @@ public final class ClaimGatewayWorker{
         }
         return new Result(items.size(),completed,rejected,deferred);
     }
-    private String process(String actor,UUID request,String queued)throws Rejected,RecordedInTransaction,SQLException{
+    private void process(String actor,UUID request,String queued)throws Rejected,RecordedInTransaction,SQLException{
         HybridVerifier.Message message;
         try(var c=db.getConnection()){
             c.setAutoCommit(false);
@@ -102,12 +99,12 @@ public final class ClaimGatewayWorker{
         if(!actor.equals(message.participant())||!queued.equals(message.operation()))throw new Rejected("operation_mismatch",null);
         String[] f=new String(message.body(),StandardCharsets.US_ASCII).split("\\|",-1);
         try{
-            return switch(queued){
+            switch(queued){
                 case "ipn.claim.lookup" -> {lookup(actor,request,f);throw new RecordedInTransaction();}
-                case "ipn.claim.redeem" -> redeem(actor,f);
-                case "ipn.claim.credit.submit" -> creditReceipt(actor,f);
+                case "ipn.claim.redeem" -> {redeem(actor,request,f);throw new RecordedInTransaction();}
+                case "ipn.claim.credit.submit" -> {creditReceipt(actor,request,f);throw new RecordedInTransaction();}
                 default -> throw new Rejected("unsupported_operation",null);
-            };
+            }
         }catch(Rejected|RecordedInTransaction r){throw r;}
         catch(GeneralSecurityException e){throw new Rejected("evidence_rejected",e);}
         catch(IllegalArgumentException|DateTimeException|ArrayIndexOutOfBoundsException e){throw new Rejected("malformed",e);}
@@ -150,26 +147,30 @@ public final class ClaimGatewayWorker{
         }
         return out.append("],\"nextAfter\":").append(page.nextAfter()==null?"null":q(page.nextAfter().toString())).append('}').toString();
     }
-    private String redeem(String actor,String[] f)throws Exception{
+    /** Records the gateway outcome in the same transaction as the authorization so a crash can never commit
+     * an authorization and later report REJECTED when the evidence expires on retry. */
+    private void redeem(String actor,UUID request,String[] f)throws Exception{
         var attempt=new RedemptionEvidence.Attempt(uuid(f[0]),uuid(f[1]),f[2],new ClaimIdentity.Tag(Integer.parseInt(f[3]),f[4]),actor,f[5]);
         var identity=new RedemptionEvidence.Signed(uuid(f[9]),instant(f[10]),b64(f[11]),b64(f[12]));
         var ownership=new RedemptionEvidence.Signed(uuid(f[13]),instant(f[14]),b64(f[15]),b64(f[16]));
-        var receipt=redemption.authorize(new ClaimRedemptionAuthority.Request(attempt,f[6],f[7],f[8],identity,ownership));
-        return "{\"claimId\":"+q(receipt.claim().toString())+",\"attemptId\":"+q(receipt.attempt().toString())+
-            ",\"state\":"+q(receipt.state())+",\"usableUntil\":"+q(receipt.usableUntil().toString())+"}";
+        redemption.authorize(new ClaimRedemptionAuthority.Request(attempt,f[6],f[7],f[8],identity,ownership),
+            (c,receipt)->record(c,actor,request,"COMPLETED",null,
+                "{\"claimId\":"+q(receipt.claim().toString())+",\"attemptId\":"+q(receipt.attempt().toString())+
+                ",\"state\":"+q(receipt.state())+",\"usableUntil\":"+q(receipt.usableUntil().toString())+"}"));
     }
-    private String creditReceipt(String actor,String[] f)throws Exception{
+    private void creditReceipt(String actor,UUID request,String[] f)throws Exception{
         if("INTERBANK".equals(f[0])){
             var r=new ClaimCreditReceipt(uuid(f[1]),uuid(f[2]),actor,f[3],uuid(f[4]),uuid(f[5]),f[6],f[7],amount(f[8]),f[9],f[10],instant(f[11]),instant(f[12]));
-            var receipt=credit.confirm(r,b64(f[13]),b64(f[14]));
-            return "{\"claimId\":"+q(receipt.claim().toString())+",\"attemptId\":"+q(receipt.attempt().toString())+
-                ",\"evidence\":"+q(receipt.evidence().toString())+",\"state\":"+q(receipt.state())+"}";
+            credit.confirm(r,b64(f[13]),b64(f[14]),(c,receipt)->record(c,actor,request,"COMPLETED",null,
+                "{\"claimId\":"+q(receipt.claim().toString())+",\"attemptId\":"+q(receipt.attempt().toString())+
+                ",\"evidence\":"+q(receipt.evidence().toString())+",\"state\":"+q(receipt.state())+"}"));
+            return;
         }
         if(!"LOCAL".equals(f[0]))throw new IllegalArgumentException("credit kind");
         var r=new LocalClaimCredit(uuid(f[1]),uuid(f[2]),actor,f[3],uuid(f[4]),uuid(f[5]),f[6],f[7],amount(f[8]),instant(f[9]),instant(f[10]));
-        var evidence=local.confirm(r,b64(f[11]),b64(f[12]));
-        return "{\"claimId\":"+q(r.claim().toString())+",\"attemptId\":"+q(r.attempt().toString())+
-            ",\"evidence\":"+q(evidence.toString())+",\"state\":\"LOCAL_CREDIT_ATTESTED\"}";
+        local.confirm(r,b64(f[11]),b64(f[12]),(c,evidence)->record(c,actor,request,"COMPLETED",null,
+            "{\"claimId\":"+q(r.claim().toString())+",\"attemptId\":"+q(r.attempt().toString())+
+            ",\"evidence\":"+q(evidence.toString())+",\"state\":\"LOCAL_CREDIT_ATTESTED\"}"));
     }
     private void record(String actor,UUID request,String outcome,String code,String json)throws SQLException{
         try(var c=db.getConnection()){record(c,actor,request,outcome,code,json);}
@@ -220,7 +221,7 @@ public final class ClaimGatewayWorker{
                 var result=worker.runOnce(limit);
                 if(result.examined()>0)System.out.println("Claim gateway pass: "+result);
                 if(result.examined()==limit&&result.deferred()==0)continue;
-            }catch(SQLException|RuntimeException e){System.err.println("Claim gateway pass unavailable");}
+            }catch(SQLException|RuntimeException e){System.err.println("Claim gateway pass unavailable: "+AuditLog.failureCode(e));}
             Thread.sleep(poll);
         }
     }

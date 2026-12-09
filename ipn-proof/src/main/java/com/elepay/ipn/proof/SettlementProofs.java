@@ -15,6 +15,7 @@ public final class SettlementProofs {
     /** The proof, or null when the transfer is not a settled credit of this participant (or lacks an attestation). */
     public static SettlementProof load(Connection c,String actor,UUID transfer)throws SQLException{
         try(var p=c.prepareStatement("SELECT * FROM settlement_proof_material(?,?)")){
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());
             p.setString(1,actor);p.setObject(2,transfer);
             try(var r=p.executeQuery()){
                 if(!r.next())return null;

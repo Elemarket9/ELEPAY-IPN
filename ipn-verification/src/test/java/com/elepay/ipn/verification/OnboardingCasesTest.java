@@ -1,6 +1,6 @@
 package com.elepay.ipn.verification;
 
-import com.elepay.ipn.proof.OnboardingCases;
+import com.elepay.ipn.portal.OnboardingCases;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;

@@ -38,11 +38,14 @@ public final class NativeDispatch {
             // because every failed attempt rolled back.
             // An infrastructure failure is not a financial decision. Production retains the leased
             // request for recovery even after the warning threshold, rather than inventing a final receipt.
+            boolean isExhausted=false;
+            try{isExhausted=exhausted(actor,request);}
+            catch(SQLException secondary){failure.addSuppressed(secondary);throw failure;}
             if(com.elepay.ipn.kernel.RuntimeMode.isProduction()){
-                if(exhausted(actor,request))System.err.println("Production dispatch requires operator investigation: "+actor+" request "+request);
+                if(isExhausted)System.err.println("Production dispatch requires operator investigation: "+actor+" request "+request);
                 throw failure;
             }
-            if(!exhausted(actor,request))throw failure;
+            if(!isExhausted)throw failure;
             try(var c=source.getConnection();var p=c.prepareStatement(
                     "INSERT INTO iso_processing_results(participant,request_id,uetr,status,error_code) VALUES(?,?,NULL,NULL,'processing_failed') ON CONFLICT DO NOTHING")){
                 p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,request);p.executeUpdate();

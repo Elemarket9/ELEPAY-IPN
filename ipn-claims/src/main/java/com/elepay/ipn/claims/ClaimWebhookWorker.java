@@ -41,7 +41,10 @@ public final class ClaimWebhookWorker{
                 !NativeResponseSigner.verify(l.pq(),l.ec(),input,proof))throw new GeneralSecurityException("webhook signing proof unavailable");
             ok=delivery.send(l.event(),proof);
         }catch(InterruptedException stop){Thread.currentThread().interrupt();throw stop;}
-        catch(Exception failure){ok=false;}
+        catch(Exception failure){
+            ok=false;
+            System.err.println("Webhook delivery failed for "+l.event().event()+": "+AuditLog.failureCode(failure));
+        }
         int delay=(int)Math.min(retryMax,(long)retryBase*(1L<<Math.min(20,Math.max(0,l.attempts()-1))));
         return finish(l,ok,delay)?(ok?Result.ACKNOWLEDGED:Result.RETRY):Result.LEASE_LOST;
     }
@@ -124,7 +127,7 @@ public final class ClaimWebhookWorker{
                     });
                     if(result==Result.EMPTY||result==Result.RETRY||result==Result.LEASE_LOST)Thread.sleep(poll);
                 }catch(InterruptedException stop){Thread.currentThread().interrupt();break;}
-                catch(Exception e){System.err.println("webhook delivery unavailable");Thread.sleep(poll);}
+                catch(Exception e){System.err.println("webhook delivery unavailable: "+AuditLog.failureCode(e));Thread.sleep(poll);}
             }
         }
     }

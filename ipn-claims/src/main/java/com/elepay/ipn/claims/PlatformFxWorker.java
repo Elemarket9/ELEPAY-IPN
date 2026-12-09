@@ -35,7 +35,10 @@ public final class PlatformFxWorker{
                     if(!partnerId.equals(offer.partner()))throw new java.security.GeneralSecurityException("FX partner mismatch");return offer;});
                 recorded++;
             }catch(InterruptedException stop){Thread.currentThread().interrupt();throw stop;}
-            catch(Exception failure){unavailable++;}
+            catch(Exception failure){
+                unavailable++;
+                System.err.println("FX quote unavailable for "+r.quote()+": "+AuditLog.failureCode(failure));
+            }
         }
         return new Result(requests.size(),recorded,unavailable);
     }
@@ -58,7 +61,7 @@ public final class PlatformFxWorker{
             while(!Thread.currentThread().isInterrupted()){
                 try{var result=worker.runOnce(partner,http,limit);if(result.examined()>0)System.out.println("FX quote pass: "+result);}
                 catch(InterruptedException e){Thread.currentThread().interrupt();break;}
-                catch(Exception e){System.err.println("FX quote pass unavailable");}
+                catch(Exception e){System.err.println("FX quote pass unavailable: "+AuditLog.failureCode(e));}
                 Thread.sleep(poll);
             }
         }
