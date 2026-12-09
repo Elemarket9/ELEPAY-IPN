@@ -12,10 +12,14 @@ import javax.sql.DataSource;
 /** Independent evidence admission, never a money release. */
 public final class LocalNoncreditAuthority{
     private final DataSource db;private final SigningDomain domain;private final TrustAnchor anchor;
+    @FunctionalInterface public interface InTransaction { void record(Connection c,UUID closure)throws SQLException; }
     public LocalNoncreditAuthority(DataSource db,SigningDomain domain,TrustAnchor anchor){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.anchor=Objects.requireNonNull(anchor);
     }
     public UUID confirm(LocalNoncreditEvidence e,byte[] cpq,byte[] cec,byte[] rpq,byte[] rec)throws Exception{
+        return confirm(e,cpq,cec,rpq,rec,null);
+    }
+    public UUID confirm(LocalNoncreditEvidence e,byte[] cpq,byte[] cec,byte[] rpq,byte[] rec,InTransaction onCommit)throws Exception{
         Objects.requireNonNull(e);
         if(!domain.equals(SigningDomain.current())||!size(cpq,cec)||!size(rpq,rec))throw new GeneralSecurityException("invalid noncredit signatures");
         byte[] a=cpq.clone(),b=cec.clone(),x=rpq.clone(),y=rec.clone();
@@ -40,6 +44,7 @@ public final class LocalNoncreditAuthority{
                     p.setBytes(14,a);p.setBytes(15,b);p.setBytes(16,x);p.setBytes(17,y);p.setQueryTimeout(Settings.queryTimeoutSeconds());
                     try(var r=p.executeQuery()){if(!r.next()||!e.closure().equals(r.getObject(1,UUID.class)))throw new SQLException("noncredit receipt mismatch");}
                 }
+                if(onCommit!=null)onCommit.record(c,e.closure());
                 c.commit();return e.closure();
             }catch(Exception failure){try{c.rollback();}catch(SQLException rollback){failure.addSuppressed(rollback);}throw failure;}
         }

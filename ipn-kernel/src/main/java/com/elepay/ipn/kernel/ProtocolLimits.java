@@ -19,7 +19,8 @@ public final class ProtocolLimits {
     public static final int MAX_CLAIM_EVIDENCE_BYTES = 16384;
     /** Fields in each claim evidence submission body ('|'-separated printable ASCII). */
     public static final int CLAIM_LOOKUP_FIELDS = 16, CLAIM_REDEEM_FIELDS = 17,
-        CLAIM_INTERBANK_CREDIT_FIELDS = 15, CLAIM_LOCAL_CREDIT_FIELDS = 13;
+        CLAIM_INTERBANK_CREDIT_FIELDS = 15, CLAIM_LOCAL_CREDIT_FIELDS = 13,
+        CLAIM_LOCAL_NONCREDIT_FIELDS = 17, CLAIM_FX_EXECUTION_FIELDS = 27;
     /** Largest clock difference accepted between a signer's timestamp and the verifier's clock. */
     public static final Duration MAX_SIGNATURE_SKEW = Duration.ofSeconds(30);
     /** ML-DSA-65 signature length in bytes (FIPS 204). */

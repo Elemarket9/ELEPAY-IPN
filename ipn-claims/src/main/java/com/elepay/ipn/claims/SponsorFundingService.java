@@ -19,7 +19,20 @@ public final class SponsorFundingService {
     private SponsorFundingService(){}
     public static final String PATH="/v1/claims/funding";
     public static final String STATUS_PATH="/v1/claims/funding/status";
+    public static final String FX_EXECUTION_PATH="/v1/claims/fx-execution";
     public static final int MAX_BODY=8192;
+
+    public record FxSubmission(FxExecutionEvidence evidence,byte[] partnerPq,byte[] partnerEc,byte[] sponsorPq,byte[] sponsorEc){
+        public FxSubmission{
+            Objects.requireNonNull(evidence);
+            partnerPq=Objects.requireNonNull(partnerPq).clone();partnerEc=Objects.requireNonNull(partnerEc).clone();
+            sponsorPq=Objects.requireNonNull(sponsorPq).clone();sponsorEc=Objects.requireNonNull(sponsorEc).clone();
+        }
+        public byte[] partnerPq(){return partnerPq.clone();}
+        public byte[] partnerEc(){return partnerEc.clone();}
+        public byte[] sponsorPq(){return sponsorPq.clone();}
+        public byte[] sponsorEc(){return sponsorEc.clone();}
+    }
 
     public static ClaimFundingAuthorization.Request parse(byte[] body,String sponsor,String fingerprint){
         if(body.length>MAX_BODY)throw new IllegalArgumentException("funding body size");
@@ -39,6 +52,30 @@ public final class SponsorFundingService {
         return String.join("|",r.claim().toString(),r.request().toString(),r.keyId(),r.issued().toString(),r.intentDigest(),
             Base64.getEncoder().encodeToString(r.pq()),Base64.getEncoder().encodeToString(r.ec())).getBytes(StandardCharsets.US_ASCII);
     }
+    public static FxSubmission parseFxExecution(byte[] body,String sponsor){
+        if(body.length>ProtocolLimits.MAX_CLAIM_EVIDENCE_BYTES)throw new IllegalArgumentException("fx execution body size");
+        for(byte b:body)if(b<33||b>126)throw new IllegalArgumentException("fx execution body encoding");
+        String[] f=new String(body,StandardCharsets.US_ASCII).split("\\|",-1);
+        if(f.length!=ProtocolLimits.CLAIM_FX_EXECUTION_FIELDS)throw new IllegalArgumentException("fx execution fields");
+        var req=new ClaimFxQuote.Request(uuid(f[0]),uuid(f[1]),f[2],uuid(f[3]),sponsor,f[4],decimal(f[5]));
+        var price=new ClaimFxQuote.Price(decimal(f[9]),decimal(f[11]),decimal(f[12]),Integer.parseInt(f[10]));
+        var evidence=new FxExecutionEvidence(req,f[6],uuid(f[7]),decimal(f[8]),price,f[13],f[14],f[15],
+            uuid(f[16]),uuid(f[17]),uuid(f[18]),uuid(f[19]),instant(f[20]),instant(f[21]),instant(f[22]));
+        var decoder=Base64.getDecoder();
+        byte[] ppq=decoder.decode(f[23]),pec=decoder.decode(f[24]),spq=decoder.decode(f[25]),sec=decoder.decode(f[26]);
+        try{return new FxSubmission(evidence,ppq,pec,spq,sec);}
+        finally{Arrays.fill(ppq,(byte)0);Arrays.fill(pec,(byte)0);Arrays.fill(spq,(byte)0);Arrays.fill(sec,(byte)0);}
+    }
+    public static byte[] encodeFxExecution(FxExecutionEvidence e,byte[] partnerPq,byte[] partnerEc,byte[] sponsorPq,byte[] sponsorEc){
+        var r=e.request();var b64=Base64.getEncoder();
+        return String.join("|",r.quote().toString(),r.claim().toString(),r.platform(),r.platformReference().toString(),
+            r.currency(),r.sourceAmount().toPlainString(),e.partner(),e.partnerReference().toString(),e.rate().toPlainString(),
+            e.price().gross().toPlainString(),Integer.toString(e.price().markupBps()),e.price().markup().toPlainString(),
+            e.price().net().toPlainString(),e.intentDigest(),e.partnerKey(),e.sponsorKey(),e.executionReference().toString(),
+            e.allocationReference().toString(),e.partnerProof().toString(),e.sponsorProof().toString(),e.executedAt().toString(),
+            e.allocatedAt().toString(),e.signedAt().toString(),b64.encodeToString(partnerPq),b64.encodeToString(partnerEc),
+            b64.encodeToString(sponsorPq),b64.encodeToString(sponsorEc)).getBytes(StandardCharsets.US_ASCII);
+    }
     public static UUID[] parseStatus(byte[] body){
         if(body.length!=73)throw new IllegalArgumentException("status body size");
         String[] parts=new String(body,StandardCharsets.US_ASCII).split("\\|",-1);
@@ -46,6 +83,8 @@ public final class SponsorFundingService {
         return new UUID[]{uuid(parts[0]),uuid(parts[1])};
     }
     private static UUID uuid(String s){UUID id=UUID.fromString(s);if(!id.toString().equals(s))throw new IllegalArgumentException("canonical UUID required");return id;}
+    private static Instant instant(String s){Instant t=Instant.parse(s);if(!t.toString().equals(s))throw new IllegalArgumentException("canonical instant required");return t;}
+    private static java.math.BigDecimal decimal(String s){if(!s.matches("[0-9]{1,16}(\\.[0-9]{1,8})?"))throw new IllegalArgumentException("decimal required");return new java.math.BigDecimal(s);}
     public static void main(String[] args)throws Exception{
         Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
         if(args.length!=1)throw new IllegalArgumentException("sponsor-funding-production PRIVATE_CONFIG");
@@ -69,6 +108,7 @@ public final class SponsorFundingService {
             }
         }
         var authority=new ClaimFundingAuthority(db,domain,anchor);
+        var fxExecution=new FxExecutionAuthority(db,domain,anchor);
         var reads=new SponsorFundingReads(db,domain);
         String bind=PlatformClaimService.req(p,"bind.host");
         if(!bind.matches("[0-9a-fA-F:.]+"))throw new IllegalArgumentException("literal private bind required");
@@ -91,11 +131,12 @@ public final class SponsorFundingService {
         var executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),new ThreadPoolExecutor.AbortPolicy());
         server.setExecutor(executor);
         var limiter=new Rate(rate);
-        server.createContext("/",e->handle(e,sponsor,pin,limiter,authority,reads));
+        server.createContext("/",e->handle(e,sponsor,pin,limiter,authority,fxExecution,reads));
         Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);executor.shutdownNow();}));
         server.start();
     }
-    private static void handle(HttpExchange e,String sponsor,String pin,Rate limiter,ClaimFundingAuthority authority,SponsorFundingReads reads)throws IOException{
+    private static void handle(HttpExchange e,String sponsor,String pin,Rate limiter,ClaimFundingAuthority authority,
+            FxExecutionAuthority fxExecution,SponsorFundingReads reads)throws IOException{
         try(e){
             e.getResponseHeaders().set("Cache-Control","no-store");
             e.getResponseHeaders().set("X-Content-Type-Options","nosniff");
@@ -110,19 +151,27 @@ public final class SponsorFundingService {
                 }
                 if(!limiter.allow()){error(e,429,"rate_limited");return;}
                 String path=e.getRequestURI().getRawPath();
-                if(!"POST".equals(e.getRequestMethod())||!Set.of(PATH,STATUS_PATH).contains(path)||e.getRequestURI().getRawQuery()!=null){
+                if(!"POST".equals(e.getRequestMethod())||!Set.of(PATH,STATUS_PATH,FX_EXECUTION_PATH).contains(path)||e.getRequestURI().getRawQuery()!=null){
                     error(e,404,"not_found");return;
                 }
                 var types=e.getRequestHeaders().get("Content-Type");
                 if(types==null||types.size()!=1||!"text/plain; charset=us-ascii".equalsIgnoreCase(types.getFirst())){
                     error(e,415,"unsupported_media_type");return;
                 }
-                byte[] bytes=e.getRequestBody().readNBytes((STATUS_PATH.equals(path)?73:MAX_BODY)+1);
+                int maxBody=STATUS_PATH.equals(path)?73:FX_EXECUTION_PATH.equals(path)?ProtocolLimits.MAX_CLAIM_EVIDENCE_BYTES:MAX_BODY;
+                byte[] bytes=e.getRequestBody().readNBytes(maxBody+1);
                 try{
                     if(STATUS_PATH.equals(path)){
                         var ids=parseStatus(bytes);
                         var status=reads.status(sponsor,fingerprint,ids[0],ids[1]);
                         if(status.isEmpty())error(e,404,"not_found");else respond(e,200,status.orElseThrow().json());
+                        return;
+                    }
+                    if(FX_EXECUTION_PATH.equals(path)){
+                        var fx=parseFxExecution(bytes,sponsor);
+                        UUID recorded=fxExecution.confirm(fx.evidence(),fx.partnerPq(),fx.partnerEc(),fx.sponsorPq(),fx.sponsorEc());
+                        if(!fx.evidence().request().claim().equals(recorded))throw new IllegalStateException("fx execution receipt mismatch");
+                        respond(e,200,fxExecutionReceipt(fx.evidence()));
                         return;
                     }
                     var request=parse(bytes,sponsor,fingerprint);
@@ -138,6 +187,9 @@ public final class SponsorFundingService {
     }
     static String receipt(ClaimFundingAuthorization.Request r){
         return "{\"claimId\":\""+r.claim()+"\",\"requestId\":\""+r.request()+"\",\"state\":\"AUTHORIZED_NOT_RESERVED\"}";
+    }
+    static String fxExecutionReceipt(FxExecutionEvidence e){
+        return "{\"claimId\":\""+e.request().claim()+"\",\"quoteId\":\""+e.request().quote()+"\",\"state\":\"FX_EXECUTION_RECORDED\"}";
     }
     private static void error(HttpExchange e,int status,String code)throws IOException{respond(e,status,"{\"error\":\""+code+"\"}");}
     private static void respond(HttpExchange e,int status,String body)throws IOException{

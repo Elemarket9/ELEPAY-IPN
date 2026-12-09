@@ -51,6 +51,25 @@ public final class SponsorFundingClient {
         catch(IOException uncertain){return Outcome.UNKNOWN;}
         finally{Arrays.fill(body,(byte)0);}
     }
+    public enum FxOutcome { FX_EXECUTION_RECORDED, UNKNOWN }
+    public FxOutcome submitFxExecution(FxExecutionEvidence e,byte[] partnerPq,byte[] partnerEc,byte[] sponsorPq,byte[] sponsorEc)
+            throws IOException,InterruptedException{
+        Objects.requireNonNull(e);
+        if(!sponsor.equals(e.request().sponsor()))throw new IllegalArgumentException("sponsor mismatch");
+        byte[] body=SponsorFundingService.encodeFxExecution(e,partnerPq,partnerEc,sponsorPq,sponsorEc);
+        try{
+            var request=HttpRequest.newBuilder(origin.resolve(SponsorFundingService.FX_EXECUTION_PATH)).timeout(timeout)
+                .header("Content-Type","text/plain; charset=us-ascii").header("Accept","application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+            var response=ParticipantClient.sendBounded(http,request,timeout);
+            if(!response.headers().firstValue("Content-Type").orElse("").equalsIgnoreCase("application/json; charset=utf-8"))
+                return FxOutcome.UNKNOWN;
+            return response.statusCode()==200&&Arrays.equals(response.body(),SponsorFundingService.fxExecutionReceipt(e).getBytes(StandardCharsets.US_ASCII))
+                ?FxOutcome.FX_EXECUTION_RECORDED:FxOutcome.UNKNOWN;
+        }catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
+        catch(IOException uncertain){return FxOutcome.UNKNOWN;}
+        finally{Arrays.fill(body,(byte)0);}
+    }
     public Optional<ClaimFundingAuthorization.Request> original(UUID claim)throws IOException{return journal.original(claim);}
     public static Outcome classify(int status,byte[] body,ClaimFundingAuthorization.Request r){
         return status==200&&Arrays.equals(body,SponsorFundingService.receipt(r).getBytes(StandardCharsets.US_ASCII))
