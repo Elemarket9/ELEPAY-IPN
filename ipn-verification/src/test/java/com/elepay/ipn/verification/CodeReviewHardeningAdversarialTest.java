@@ -140,17 +140,24 @@ class CodeReviewHardeningAdversarialTest extends AdversarialFixture {
 
     @Test @DisplayName("V094 indexes and SKIP LOCKED dispatch functions are present")
     void sqlIndexesAndSkipLockedPresent() throws Exception {
-        for (String idx : List.of("fa_pacs008_message_idx", "fa_pacs008_tx_idx",
-                "fa_pacs004_return_idx", "fa_pacs004_global_msg_ret_idx", "fa_pacs004_original_uuid_idx")) {
-            assertEquals(BigDecimal.ONE,
-                scalar(owner, "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname='" + idx + "'"),
-                "missing index " + idx);
-        }
-        try (var c = owner.getConnection(); var s = c.createStatement()) {
-            for (String fn : List.of("claim_customer_review(text)", "claim_verified_cop(text)")) {
-                try (var r = s.executeQuery("SELECT pg_get_functiondef('" + fn + "'::regprocedure)")) {
-                    assertTrue(r.next());
-                    assertTrue(r.getString(1).contains("SKIP LOCKED"), fn + " must use SKIP LOCKED");
+        try (var c = owner.getConnection()) {
+            try (var p = c.prepareStatement("SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname=?")) {
+                for (String idx : List.of("fa_pacs008_message_idx", "fa_pacs008_tx_idx",
+                        "fa_pacs004_return_idx", "fa_pacs004_global_msg_ret_idx", "fa_pacs004_original_uuid_idx")) {
+                    p.setString(1, idx);
+                    try (var r = p.executeQuery()) {
+                        assertTrue(r.next());
+                        assertEquals(1L, r.getLong(1), "missing index " + idx);
+                    }
+                }
+            }
+            try (var p = c.prepareStatement("SELECT pg_get_functiondef(?::regprocedure)")) {
+                for (String fn : List.of("claim_customer_review(text)", "claim_verified_cop(text)")) {
+                    p.setString(1, fn);
+                    try (var r = p.executeQuery()) {
+                        assertTrue(r.next());
+                        assertTrue(r.getString(1).contains("SKIP LOCKED"), fn + " must use SKIP LOCKED");
+                    }
                 }
             }
         }
