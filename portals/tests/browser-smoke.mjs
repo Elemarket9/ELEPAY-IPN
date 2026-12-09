@@ -181,7 +181,7 @@ const profile=await mkdtemp(join(tmpdir(),"ipn-browser-"));
 const executable=process.env.IPN_TEST_CHROME||"google-chrome";
 let chrome,ws;
 try{
- chrome=spawn(executable,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+ chrome=spawn(executable,["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","pipe"]});
  let launchError,starting=true,launchDiagnostics="";
  chrome.on("error",e=>{launchError=e;});
  chrome.stderr.on("data",chunk=>{if(starting)launchDiagnostics=(launchDiagnostics+chunk.toString()).slice(-4096);});
@@ -190,9 +190,9 @@ try{
   while(Date.now()<stop){if(launchError)throw launchError;if(chrome.exitCode!==null||chrome.signalCode!==null)throw Error("Chrome exited before "+label+(starting?"\n"+launchDiagnostics:""));const v=await fn();if(v)return v;await sleep(80);}
   throw new Error("Timed out: "+label+(starting?"\n"+launchDiagnostics:""));
  }
- const port=await until(async()=>{try{return Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);}catch{return 0;}},"Chrome debug port",30000);
+ const port=await until(async()=>{try{const value=Number((await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0]);return Number.isInteger(value)&&value>=1&&value<=65535?value:0;}catch{return 0;}},"Chrome debug port",30000);
+ const tabs=await until(async()=>{try{const reply=await fetch("http://127.0.0.1:"+port+"/json/list",{signal:AbortSignal.timeout(1000)});if(!reply.ok)return null;const data=await reply.json();return Array.isArray(data)&&data.some(x=>x.type==="page")?data:null;}catch{return null;}},"Chrome page discovery");
  starting=false;launchDiagnostics="";
- const tabs=await (await fetch("http://127.0.0.1:"+port+"/json/list")).json();
  const tab=tabs.find(x=>x.type==="page");assert.ok(tab);
  ws=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true});});
  let sequence=0;const pending=new Map();
@@ -386,6 +386,10 @@ try{
  }
 }finally{
  ws?.close();
- if(chrome&&chrome.exitCode===null&&!chrome.killed){chrome.kill("SIGTERM");await Promise.race([once(chrome,"exit").catch(()=>{}),sleep(1500)]);}
+ if(chrome&&chrome.pid&&chrome.exitCode===null&&chrome.signalCode===null){
+  const exited=once(chrome,"exit").catch(()=>{});
+  chrome.kill("SIGTERM");await Promise.race([exited,sleep(1500)]);
+  if(chrome.exitCode===null&&chrome.signalCode===null){chrome.kill("SIGKILL");await Promise.race([exited,sleep(1500)]);}
+ }
  if(!real){server.closeAllConnections();server.close();}await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
 }
