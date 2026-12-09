@@ -54,6 +54,7 @@ public final class GovernanceConnector {
         server.setExecutor(exec);server.createContext("/action/governance",exchange->{
             try{
                 var x=(HttpsExchange)exchange;
+                if(!"TLSv1.3".equals(x.getSSLSession().getProtocol())){send(x,403,"{}");return;}
                 var cert=(X509Certificate)x.getSSLSession().getPeerCertificates()[0];cert.checkValidity();
                 String pin=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
                 if(!MessageDigest.isEqual(portalPin.getBytes(StandardCharsets.US_ASCII),pin.getBytes(StandardCharsets.US_ASCII))
