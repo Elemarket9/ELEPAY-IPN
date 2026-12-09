@@ -249,4 +249,68 @@ final class IsoBridgesTest {
         assertEquals("pain.013", ParticipantClient.Operation.RTP.code());
         assertEquals("pain.014", ParticipantClient.Operation.RTP_DECISION.code());
     }
+
+    @Test void securityHardeningRejectsPlaintextPinnedPeerXxeAndAmountSmuggling() throws Exception {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        var pinnedBridge = new Iso8583EdgeBridge("MOMO-MTN", profile, (op, body) ->
+                new ParticipantClient.VerifiedResponse(200,
+                        "{\"outcome\":\"FOUND\",\"name\":\"Ama;INJECT=1\\u0007\"}".getBytes(StandardCharsets.UTF_8)),
+                Clock.fixed(now, ZoneOffset.UTC), "a".repeat(64));
+
+        // Plaintext socket refused when peer pin is configured
+        try (var server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress());
+             var exec = Executors.newSingleThreadExecutor()) {
+            var fut = exec.submit(() -> {
+                try (var accepted = server.accept()) {
+                    assertThrows(IOException.class, () -> pinnedBridge.serveConnection(accepted));
+                }
+                return null;
+            });
+            try (var _ = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort())) {
+                fut.get();
+            }
+        }
+
+        // CoP name sanitization strips delimiters and control characters from DE 48
+        var copReq = Iso8583Message.builder("0100")
+                .field(3, Iso8583EdgeBridge.PROC_COP_ENQUIRY).field(11, "000999")
+                .field(32, "MOMO-MTN").field(33, "BANK-A").field(37, "RRNSEC000001").field(103, "0241234567").build();
+        var copReply = pinnedBridge.handleOutbound(copReq);
+        assertEquals("00", copReply.field(39));
+        var meta = Iso8583Translator.parsePrivateData(copReply.field(48));
+        assertFalse(meta.containsKey("INJECT"));
+        assertTrue(meta.get("NAME").startsWith("Ama"));
+
+        // Cross-border XXE / DOCTYPE rejected and CtrlSum amount mismatch rejected
+        var cb = new CrossBorderIso20022Bridge(profile);
+        String xxe = "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08\"/>";
+        assertThrows(ClearingException.class, () -> cb.parseForeignCredit(xxe.getBytes(StandardCharsets.UTF_8)));
+
+        UUID uetr = UUID.randomUUID();
+        String smuggled = """
+                <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08">
+                  <FIToFICstmrCdtTrf>
+                    <GrpHdr>
+                      <MsgId>US-SMUG-1</MsgId>
+                      <CreDtTm>%s</CreDtTm>
+                      <NbOfTxs>1</NbOfTxs>
+                      <CtrlSum>999.00</CtrlSum>
+                      <SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>
+                    </GrpHdr>
+                    <CdtTrfTxInf>
+                      <PmtId><EndToEndId>E1</EndToEndId><TxId>T1</TxId><UETR>%s</UETR></PmtId>
+                      <IntrBkSttlmAmt Ccy="USD">10.00</IntrBkSttlmAmt>
+                      <IntrBkSttlmDt>2026-12-09</IntrBkSttlmDt>
+                      <ChrgBr>SLEV</ChrgBr>
+                      <Dbtr><Nm>Sender</Nm></Dbtr>
+                      <DbtrAgt><FinInstnId><BICFI>CHASUS33XXX</BICFI></FinInstnId></DbtrAgt>
+                      <CdtrAgt><FinInstnId><BICFI>GCBLGHACXXX</BICFI></FinInstnId></CdtrAgt>
+                      <Cdtr><Nm>Receiver</Nm></Cdtr>
+                      <CdtrAcct><Id><Othr><Id>233241234567</Id></Othr></Id></CdtrAcct>
+                    </CdtTrfTxInf>
+                  </FIToFICstmrCdtTrf>
+                </Document>
+                """.formatted(now, uetr);
+        assertThrows(ClearingException.class, () -> cb.parseForeignCredit(smuggled.getBytes(StandardCharsets.UTF_8)));
+    }
 }

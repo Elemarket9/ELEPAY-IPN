@@ -58,8 +58,12 @@ public final class CrossBorderIso20022Bridge {
         public byte[] toPayoutBody(UUID claimId, String recipientIdentifier, BigDecimal netGhsAmount,
                                    String purpose, Instant expiresAt, UUID fxQuoteId) {
             Objects.requireNonNull(claimId, "claimId");
-            if (recipientIdentifier == null || recipientIdentifier.isBlank() || recipientIdentifier.indexOf('\n') >= 0) {
+            if (recipientIdentifier == null || recipientIdentifier.isBlank() || recipientIdentifier.length() > 128) {
                 throw new IllegalArgumentException("recipient identifier required");
+            }
+            for (int i = 0; i < recipientIdentifier.length(); i++) {
+                char c = recipientIdentifier.charAt(i);
+                if (c < 0x20 || c > 0x7E) throw new IllegalArgumentException("printable ASCII recipient identifier required");
             }
             BigDecimal ghs = Money.parse(Objects.requireNonNull(netGhsAmount, "netGhsAmount").toPlainString());
             if (purpose == null || !purpose.matches("[A-Z_]{1,40}")) {
@@ -110,6 +114,15 @@ public final class CrossBorderIso20022Bridge {
                 throw new ClearingException("cross_border_foreign_currency_required");
             }
             BigDecimal amount = Money.parse(amtEl.getTextContent());
+            Element ctrlSum = firstChild(grpHdr, "CtrlSum");
+            if (ctrlSum != null && Money.parse(ctrlSum.getTextContent()).compareTo(amount) != 0) {
+                throw new ClearingException("cross_border_amount_mismatch");
+            }
+            Element ttlAmt = firstChild(grpHdr, "TtlIntrBkSttlmAmt");
+            if (ttlAmt != null && (!currency.equals(ttlAmt.getAttribute("Ccy"))
+                    || Money.parse(ttlAmt.getTextContent()).compareTo(amount) != 0)) {
+                throw new ClearingException("cross_border_amount_mismatch");
+            }
 
             String debtorBic = extractAgentIdentifier(one(tx, "DbtrAgt"));
             String debtorName = nonblank(text(one(tx, "Dbtr"), "Nm"));

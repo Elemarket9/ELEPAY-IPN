@@ -63,13 +63,22 @@ public final class Iso8583EdgeBridge {
     private final Iso8583Translator translator;
     private final GatewayTransport gateway;
     private final Clock clock;
+    private final String pinnedPeerSha256;
 
     public Iso8583EdgeBridge(String participant, IsoProfile profile, GatewayTransport gateway, Clock clock) {
+        this(participant, profile, gateway, clock, null);
+    }
+
+    public Iso8583EdgeBridge(String participant, IsoProfile profile, GatewayTransport gateway, Clock clock, String pinnedPeerSha256) {
         ParticipantProtocol.validateActor(participant);
+        if (pinnedPeerSha256 != null && !pinnedPeerSha256.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("pinned peer SHA-256 must be 64 lowercase hex characters");
+        }
         this.participant = participant;
         this.translator = new Iso8583Translator(Objects.requireNonNull(profile, "profile"));
         this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.pinnedPeerSha256 = pinnedPeerSha256;
     }
 
     public static GatewayTransport fromClient(ParticipantClient client) {
@@ -158,24 +167,54 @@ public final class Iso8583EdgeBridge {
     public void serveConnection(Socket socket) throws IOException {
         int timeoutMs = Math.toIntExact(Settings.get(Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS) * 1000L);
         socket.setSoTimeout(timeoutMs);
+        if (socket instanceof SSLSocket ssl) {
+            verifyTlsPeer(ssl);
+        } else if (pinnedPeerSha256 != null) {
+            throw new IOException("TLSv1.3 mutual authentication required when peer pin is configured");
+        }
         byte[] frame = readFrame(socket.getInputStream());
         Iso8583Message request = Iso8583Message.decode(frame);
         Iso8583Message reply = handleOutbound(request);
         writeFrame(socket.getOutputStream(), reply.encode());
     }
 
-    /** Runs an accept loop on a TLS 1.3 server socket until interrupted or closed. */
+    /** Runs an accept loop on a TLS 1.3 mTLS server socket until interrupted or closed. */
     public void serveLoop(SSLServerSocket server, ExecutorService workers) throws IOException {
         server.setEnabledProtocols(new String[]{"TLSv1.3"});
+        server.setNeedClientAuth(true);
         while (!Thread.currentThread().isInterrupted() && !server.isClosed()) {
             Socket client = server.accept();
             workers.execute(() -> {
                 try (client) {
                     serveConnection(client);
                 } catch (IOException | RuntimeException ignored) {
-                    // Fail closed: malformed or timed-out client connections are dropped without affecting other peers.
+                    // Fail closed: malformed, unauthenticated, or timed-out client connections are dropped.
                 }
             });
+        }
+    }
+
+    private void verifyTlsPeer(SSLSocket ssl) throws IOException {
+        var session = ssl.getSession();
+        if (!"TLSv1.3".equals(session.getProtocol())) {
+            throw new IOException("TLSv1.3 required");
+        }
+        try {
+            var cert = (java.security.cert.X509Certificate) session.getPeerCertificates()[0];
+            cert.checkValidity();
+            if (pinnedPeerSha256 != null) {
+                String fp = java.util.HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+                if (!java.security.MessageDigest.isEqual(
+                        fp.getBytes(StandardCharsets.US_ASCII),
+                        pinnedPeerSha256.getBytes(StandardCharsets.US_ASCII))) {
+                    throw new IOException("TLS peer certificate pin mismatch");
+                }
+            }
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("TLS peer certificate verification failed", e);
         }
     }
 
@@ -210,16 +249,27 @@ public final class Iso8583EdgeBridge {
         String json = new String(reply.body(), StandardCharsets.UTF_8);
         String outcome = extract(JSON_OUTCOME, json);
         if ("FOUND".equals(outcome)) {
-            String name = extract(JSON_NAME, json);
+            String name = sanitizePrivateValue(extract(JSON_NAME, json));
             var meta = new LinkedHashMap<String, String>();
             meta.put("OUTCOME", "FOUND");
-            if (name != null && !name.isBlank()) meta.put("NAME", name.replace(';', ' '));
+            if (!name.isEmpty()) meta.put("NAME", name);
             return buildReply("0110", request, "00", Iso8583Translator.encodePrivateData(meta));
         }
         if ("PENDING".equals(outcome) || "QUEUED".equals(outcome)) {
             return buildReply("0110", request, "09", "OUTCOME=PENDING");
         }
         return buildReply("0110", request, "14", "OUTCOME=NOT_FOUND");
+    }
+
+    private static String sanitizePrivateValue(String raw) {
+        if (raw == null) return "";
+        var sb = new StringBuilder(Math.min(raw.length(), 140));
+        for (int i = 0; i < raw.length() && sb.length() < 140; i++) {
+            char c = raw.charAt(i);
+            if (c >= 0x20 && c <= 0x7E && c != ';' && c != '=') sb.append(c);
+            else sb.append(' ');
+        }
+        return sb.toString().strip();
     }
 
     private static Iso8583Message normalizeAccounts(Iso8583Message msg) {
