@@ -122,10 +122,33 @@ public final class NativeParticipantApi {
                 String outcome=r.getString("outcome");
                 if("QUEUED".equals(outcome))return new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(request.toString())+"}");
                 String result=r.getString("result");
+                if(result!=null&&!validJsonObject(result))throw new SQLException("invalid stored claim result json","22023");
                 return new Reply(200,"{\"processing\":\"COMPLETE\",\"requestId\":"+quote(request.toString())+",\"operation\":"+quote(r.getString("operation"))
                     +",\"outcome\":"+quote(outcome)+",\"error\":"+quote(r.getString("error_code"))+",\"result\":"+(result==null?"null":result)+"}");
             }
         }
+    }
+    /** Minimal strict validator ensuring a stored JSON object cannot inject outer keys into a gateway-signed response. */
+    static boolean validJsonObject(String s){
+        if(s==null||s.length()<2||s.charAt(0)!='{'||s.charAt(s.length()-1)!='}')return false;
+        int depth=0;boolean inStr=false,esc=false;
+        for(int i=0;i<s.length();i++){
+            char c=s.charAt(i);
+            if(c<0x20)return false;
+            if(inStr){
+                if(esc){esc=false;}
+                else if(c=='\\'){esc=true;}
+                else if(c=='"'){inStr=false;}
+            }else{
+                if(c=='"'){inStr=true;}
+                else if(c=='{'||c=='['){depth++;}
+                else if(c=='}'||c==']'){
+                    depth--;
+                    if(depth<0||(depth==0&&i!=s.length()-1))return false;
+                }
+            }
+        }
+        return !inStr&&!esc&&depth==0;
     }
     /** Where one redemption attempt stands, for the institution that requested it or the sponsor that funds it.
      * PAID only after the receiving institution's verified customer-ledger credit receipt. */
@@ -166,6 +189,7 @@ public final class NativeParticipantApi {
     }
     private Reply settlementProof(String actor,UUID transfer)throws SQLException{
         try(var c=source.getConnection()){
+            com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
             var proof=com.elepay.ipn.proof.SettlementProofs.load(c,actor,transfer);
             if(proof==null)return new Reply(404,"{\"error\":\"proof_unavailable\"}");
             return new Reply(200,"{\"transferId\":"+quote(transfer.toString())+",\"proofBase64\":"+quote(java.util.Base64.getEncoder().encodeToString(proof.encode()))+"}");

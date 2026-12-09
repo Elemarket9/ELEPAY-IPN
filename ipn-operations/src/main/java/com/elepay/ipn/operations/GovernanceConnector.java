@@ -56,14 +56,17 @@ public final class GovernanceConnector {
                 var x=(HttpsExchange)exchange;
                 var cert=(X509Certificate)x.getSSLSession().getPeerCertificates()[0];cert.checkValidity();
                 String pin=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
-                if(!portalPin.equals(pin)||!authority.equalsIgnoreCase(x.getRequestHeaders().getFirst("Host"))||
+                if(!MessageDigest.isEqual(portalPin.getBytes(StandardCharsets.US_ASCII),pin.getBytes(StandardCharsets.US_ASCII))
+                    ||!authority.equalsIgnoreCase(x.getRequestHeaders().getFirst("Host"))||
                     !"POST".equals(x.getRequestMethod())||!"/action/governance".equals(x.getRequestURI().getRawPath())||
                     x.getRequestURI().getRawQuery()!=null||!"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type"))){
                     send(x,403,"{}");return;
                 }
                 byte[] raw=x.getRequestBody().readNBytes(2049);if(raw.length>2048){send(x,400,"{}");return;}
                 String[] a=new String(raw,StandardCharsets.US_ASCII).split("\\|",-1);
-                if(a.length!=8||!staff.equals(a[1])||!staffPin.equals(a[2])||!ALLOWED.get(role).contains(a[3])){send(x,403,"{}");return;}
+                if(a.length!=8||!staff.equals(a[1])
+                    ||!MessageDigest.isEqual(staffPin.getBytes(StandardCharsets.US_ASCII),a[2].getBytes(StandardCharsets.US_ASCII))
+                    ||!ALLOWED.get(role).contains(a[3])){send(x,403,"{}");return;}
                 String scope=uuid(a[0]).toString(),op=a[3],request=uuid(a[4]).toString();
                 String reference=a[5],target=a[6],detail=a[7];validate(op,reference,target,detail);
                 boolean write=!READS.contains(op);
@@ -80,11 +83,15 @@ public final class GovernanceConnector {
                         send(x,200,result(scope,op,request,write?"COMMITTED":"READ",output));
                     }catch(Exception failure){
                         try{c.rollback();}catch(java.sql.SQLException rollback){failure.addSuppressed(rollback);}
+                        System.err.println("Governance action failed ("+op+"): "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));
                         send(x,200,result(scope,op,request,"UNKNOWN","No verified result. Inspect existing governance records before repeating an action."));
                     }
                 }
             }catch(IllegalArgumentException bad){send(exchange,400,"{}");}
-            catch(Exception unavailable){send(exchange,503,"{}");}
+            catch(Exception unavailable){
+                System.err.println("Governance connector error: "+com.elepay.ipn.kernel.AuditLog.failureCode(unavailable));
+                send(exchange,503,"{}");
+            }
             finally{exchange.close();}
         });
         Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);exec.shutdownNow();}));server.start();

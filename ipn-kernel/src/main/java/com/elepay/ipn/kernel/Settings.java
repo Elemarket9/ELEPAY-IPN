@@ -74,7 +74,8 @@ public final class Settings {
         HEALTH_QUEUE(16, 1, 256, "Maximum queued health and metrics requests per process; overload is refused."),
         HEALTH_CACHE_MS(1000, 0, 60000, "Milliseconds a health result is reused, so frequent probes cannot load the database."),
         OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per sending bank per pass of the operator overdue sweep."),
-        OVERDUE_SWEEP_PASSES(10, 1, 1000, "Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others.");
+        OVERDUE_SWEEP_PASSES(10, 1, 1000, "Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others."),
+        PROOF_MAX_AGE_SECONDS(86400, 60, 31536000, "Maximum age in seconds of a signed settlement proof accepted by the bank-side verifier against its own clock.");
 
         private final long defaultValue, min, max;
         private final String description;

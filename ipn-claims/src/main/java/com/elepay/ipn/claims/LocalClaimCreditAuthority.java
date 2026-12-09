@@ -14,10 +14,12 @@ public final class LocalClaimCreditAuthority{
     private final DataSource db;
     private final SigningDomain domain;
     private final TrustAnchor anchor;
+    @FunctionalInterface public interface InTransaction { void record(Connection c,UUID evidence)throws SQLException; }
     public LocalClaimCreditAuthority(DataSource db,SigningDomain domain,TrustAnchor anchor){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.anchor=Objects.requireNonNull(anchor);
     }
-    public UUID confirm(LocalClaimCredit r,byte[] pq,byte[] ec)throws Exception{
+    public UUID confirm(LocalClaimCredit r,byte[] pq,byte[] ec)throws Exception{return confirm(r,pq,ec,null);}
+    public UUID confirm(LocalClaimCredit r,byte[] pq,byte[] ec,InTransaction onCommit)throws Exception{
         Objects.requireNonNull(r);
         if(!domain.equals(SigningDomain.current())||pq==null||pq.length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES||
             ec==null||ec.length<ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES||ec.length>ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES)
@@ -47,6 +49,7 @@ public final class LocalClaimCreditAuthority{
                     p.setQueryTimeout(Settings.queryTimeoutSeconds());
                     try(var row=p.executeQuery()){if(!row.next()||(evidence=row.getObject(1,UUID.class))==null)throw new SQLException("local receipt missing");}
                 }
+                if(onCommit!=null)onCommit.record(c,evidence);
                 c.commit();return evidence;
             }catch(Exception e){try{c.rollback();}catch(SQLException failure){e.addSuppressed(failure);}throw e;}
         }

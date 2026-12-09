@@ -58,14 +58,15 @@ public final class ProductionOnboarding {
                 if(!verified.digest().equals(args[3]))throw new GeneralSecurityException("independently reviewed digest mismatch");
                 var props=properties(Path.of(args[4]));String authority=props.getProperty("authority.key.id");
                 var anchor=TrustAnchor.load(authority,Path.of(args[5]),Path.of(args[6]));
-                var unsigned=new KeyAttestation(challenge.participant(),challenge.keyId(),KeyAttestation.sha256(verified.pq()),KeyAttestation.sha256(verified.ec()),
+                var role=KeyAttestation.inferRole(challenge.participant());
+                var unsigned=new KeyAttestation(role,challenge.participant(),challenge.keyId(),KeyAttestation.sha256(verified.pq()),KeyAttestation.sha256(verified.ec()),
                     verified.validFrom(),verified.validUntil(),authority,new byte[0],new byte[0]);
-                var signer=signer(props);byte[] input=unsigned.statement();
-                var signed=new KeyAttestation(challenge.participant(),challenge.keyId(),unsigned.mlDsaSha256(),unsigned.ecdsaSha256(),
+                var signer=signer(props);byte[] input=unsigned.statement(domain);
+                var signed=new KeyAttestation(role,challenge.participant(),challenge.keyId(),unsigned.mlDsaSha256(),unsigned.ecdsaSha256(),
                     unsigned.validFrom(),unsigned.validUntil(),authority,signer.signPq(input),signer.signEc(input));
-                if(!signed.signedBy(anchor)||!signed.covers(challenge.participant(),challenge.keyId(),verified.pq(),verified.ec(),Instant.now()))
+                if(!signed.signedBy(anchor,domain)||!signed.covers(role,challenge.participant(),challenge.keyId(),verified.pq(),verified.ec(),Instant.now()))
                     throw new GeneralSecurityException("attestation does not verify against independently pinned authority");
-                writeNew(Path.of(args[7]),signed.encode()+"\n");
+                writeNew(Path.of(args[7]),signed.encode(domain)+"\n");
             }
             default -> throw new IllegalArgumentException("unknown onboarding command");
         }
