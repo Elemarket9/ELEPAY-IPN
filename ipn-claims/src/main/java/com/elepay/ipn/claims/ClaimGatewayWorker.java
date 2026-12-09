@@ -24,6 +24,7 @@ public final class ClaimGatewayWorker{
     private final ClaimRedemptionAuthority redemption;
     private final ClaimCreditAuthority credit;
     private final LocalClaimCreditAuthority local;
+    private final LocalNoncreditAuthority noncredit;
     public record Result(int examined,int completed,int rejected,int deferred){}
     /** The outcome was already committed together with the verification (claim lookup). */
     private static final class RecordedInTransaction extends Exception{
@@ -40,6 +41,7 @@ public final class ClaimGatewayWorker{
         this.db=Objects.requireNonNull(db);
         this.discovery=new ClaimDiscovery(db,domain,anchor);this.redemption=new ClaimRedemptionAuthority(db,domain,anchor);
         this.credit=new ClaimCreditAuthority(db,domain,anchor);this.local=new LocalClaimCreditAuthority(db,domain,anchor);
+        this.noncredit=new LocalNoncreditAuthority(db,domain,anchor);
     }
     public void checkReady()throws SQLException{
         try(var c=db.getConnection();var s=c.createStatement();var r=s.executeQuery("""
@@ -166,11 +168,19 @@ public final class ClaimGatewayWorker{
                 ",\"evidence\":"+q(receipt.evidence().toString())+",\"state\":"+q(receipt.state())+"}"));
             return;
         }
-        if(!"LOCAL".equals(f[0]))throw new IllegalArgumentException("credit kind");
-        var r=new LocalClaimCredit(uuid(f[1]),uuid(f[2]),actor,f[3],uuid(f[4]),uuid(f[5]),f[6],f[7],amount(f[8]),instant(f[9]),instant(f[10]));
-        local.confirm(r,b64(f[11]),b64(f[12]),(c,evidence)->record(c,actor,request,"COMPLETED",null,
-            "{\"claimId\":"+q(r.claim().toString())+",\"attemptId\":"+q(r.attempt().toString())+
-            ",\"evidence\":"+q(evidence.toString())+",\"state\":\"LOCAL_CREDIT_ATTESTED\"}"));
+        if("LOCAL".equals(f[0])){
+            var r=new LocalClaimCredit(uuid(f[1]),uuid(f[2]),actor,f[3],uuid(f[4]),uuid(f[5]),f[6],f[7],amount(f[8]),instant(f[9]),instant(f[10]));
+            local.confirm(r,b64(f[11]),b64(f[12]),(c,evidence)->record(c,actor,request,"COMPLETED",null,
+                "{\"claimId\":"+q(r.claim().toString())+",\"attemptId\":"+q(r.attempt().toString())+
+                ",\"evidence\":"+q(evidence.toString())+",\"state\":\"LOCAL_CREDIT_ATTESTED\"}"));
+            return;
+        }
+        if(!"LOCAL_NONCREDIT".equals(f[0]))throw new IllegalArgumentException("credit kind");
+        var e=new LocalNoncreditEvidence(uuid(f[1]),uuid(f[2]),actor,f[3],f[4],uuid(f[5]),uuid(f[6]),uuid(f[7]),
+            f[8],f[9],amount(f[10]),instant(f[11]),instant(f[12]));
+        noncredit.confirm(e,b64(f[13]),b64(f[14]),b64(f[15]),b64(f[16]),(c,closure)->record(c,actor,request,"COMPLETED",null,
+            "{\"claimId\":"+q(e.claim().toString())+",\"attemptId\":"+q(e.attempt().toString())+
+            ",\"closure\":"+q(closure.toString())+",\"state\":\"LOCAL_NONCREDIT_ATTESTED\"}"));
     }
     private void record(String actor,UUID request,String outcome,String code,String json)throws SQLException{
         try(var c=db.getConnection()){record(c,actor,request,outcome,code,json);}

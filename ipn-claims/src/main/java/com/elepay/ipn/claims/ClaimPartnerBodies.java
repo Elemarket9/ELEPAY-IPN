@@ -48,6 +48,16 @@ public final class ClaimPartnerBodies {
             base64(evidence.pq()),base64(evidence.ec()));
     }
 
+    public static byte[] noncredit(LocalNoncreditEvidence evidence,RedemptionEvidence.Signed control,RedemptionEvidence.Signed reconcile){
+        bound(control,evidence.controlReference(),evidence.signedAt());
+        bound(reconcile,evidence.reconcileReference(),evidence.signedAt());
+        return encode(Operation.CLAIM_CREDIT,"LOCAL_NONCREDIT",evidence.claim().toString(),evidence.attempt().toString(),
+            evidence.controlKey(),evidence.reconcileKey(),evidence.closure().toString(),evidence.controlReference().toString(),
+            evidence.reconcileReference().toString(),evidence.intentDigest(),evidence.accountDigest(),
+            evidence.amount().toPlainString(),evidence.closedAt().toString(),evidence.signedAt().toString(),
+            base64(control.pq()),base64(control.ec()),base64(reconcile.pq()),base64(reconcile.ec()));
+    }
+
     private static void bound(RedemptionEvidence.Signed evidence,UUID reference,Instant signedAt){
         if(!reference.equals(evidence.reference())||!signedAt.equals(evidence.issued()))
             throw new IllegalArgumentException("evidence does not match its signed metadata");

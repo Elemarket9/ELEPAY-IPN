@@ -10,7 +10,7 @@ import javax.sql.DataSource;
 
 /** All completion state is durable in existing immutable receipts. In-memory page cursors only improve fairness. */
 public final class ClaimRecoveryWorker{
-    private enum Action{RESERVE,EXPIRE,FINISH_LOCAL}
+    private enum Action{RESERVE,BEGIN_LOCAL,EXPIRE,FINISH_LOCAL}
     private final DataSource db;
     private final ClaimReservations reservations;
     private final String actor;
@@ -28,14 +28,15 @@ public final class ClaimRecoveryWorker{
     public Pass runOnce()throws SQLException{
         WorkerRecovery.check(db);
         int examined=0,completed=0,deferred=0;
-        // Give local credit completion and expiry their own pages rather than starving them behind intake.
-        for(var action:List.of(Action.FINISH_LOCAL,Action.EXPIRE,Action.RESERVE)){
+        // Give local credit completion, local dispatch, and expiry their own pages rather than starving them behind intake.
+        for(var action:List.of(Action.FINISH_LOCAL,Action.BEGIN_LOCAL,Action.EXPIRE,Action.RESERVE)){
             var candidates=page(action,cursors.get(action));
             for(UUID id:candidates){
                 examined++;
                 try{
                     switch(action){
                         case RESERVE->reservations.reserve(id);
+                        case BEGIN_LOCAL->reservations.beginLocal(id);
                         case EXPIRE->reservations.expire(id);
                         case FINISH_LOCAL->reservations.finishLocal(id);
                     }
@@ -55,10 +56,15 @@ public final class ClaimRecoveryWorker{
     private List<UUID> page(Action action,UUID after)throws SQLException{
         try(var c=db.getConnection()){
             SigningDomain.current().requireDatabase(c);
-            try(var p=c.prepareStatement("SELECT claim_id FROM public.claim_worker_candidates(?,?,?,?)")){
-                p.setString(1,actor);p.setString(2,action.name());
-                if(after==null)p.setNull(3,Types.OTHER);else p.setObject(3,after);
-                p.setInt(4,limit);p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            String sql=action==Action.BEGIN_LOCAL
+                ?"SELECT attempt_id FROM public.claim_worker_local_begin_candidates(?,?,?)"
+                :"SELECT claim_id FROM public.claim_worker_candidates(?,?,?,?)";
+            try(var p=c.prepareStatement(sql)){
+                int idx=1;
+                p.setString(idx++,actor);
+                if(action!=Action.BEGIN_LOCAL)p.setString(idx++,action.name());
+                if(after==null)p.setNull(idx++,Types.OTHER);else p.setObject(idx++,after);
+                p.setInt(idx,limit);p.setQueryTimeout(Settings.queryTimeoutSeconds());
                 var result=new ArrayList<UUID>();
                 try(var r=p.executeQuery()){while(r.next())result.add(r.getObject(1,UUID.class));}
                 return List.copyOf(result);

@@ -56,6 +56,7 @@ public final class ParticipantProtocol {
             case "ipn.claim.credit.submit" -> {
                 if(value.startsWith("INTERBANK|"))claimFields(value,ProtocolLimits.CLAIM_INTERBANK_CREDIT_FIELDS);
                 else if(value.startsWith("LOCAL|"))claimFields(value,ProtocolLimits.CLAIM_LOCAL_CREDIT_FIELDS);
+                else if(value.startsWith("LOCAL_NONCREDIT|"))claimFields(value,ProtocolLimits.CLAIM_LOCAL_NONCREDIT_FIELDS);
                 else throw new IllegalArgumentException("credit kind");
             }
             case "ipn.directory" -> validateActor(value);

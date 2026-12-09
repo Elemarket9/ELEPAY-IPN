@@ -64,6 +64,12 @@ public final class ClaimPartnerClient {
         if(!prepared.message().participant().equals(receipt.receiver()))throw new IllegalArgumentException("credit institution mismatch");
         return prepared;
     }
+    public ParticipantClient.Prepared prepareLocalNoncredit(LocalNoncreditEvidence evidence,RedemptionEvidence.Signed control,
+            RedemptionEvidence.Signed reconcile)throws GeneralSecurityException{
+        var prepared=prepare(Operation.CLAIM_CREDIT,ClaimPartnerBodies.noncredit(evidence,control,reconcile));
+        if(!prepared.message().participant().equals(evidence.receiver()))throw new IllegalArgumentException("noncredit institution mismatch");
+        return prepared;
+    }
     private ParticipantClient.Prepared prepare(Operation op,byte[] body)throws GeneralSecurityException{
         try{return transport.prepare(op,body);}finally{Arrays.fill(body,(byte)0);}
     }
