@@ -70,6 +70,9 @@ public final class PortalService {
     }
     /** Reject inactive or conflicting mode-specific configuration before loading credentials or listening. */
     static void validatePortalMode(Properties p){
+        if(p.stringPropertyNames().stream().anyMatch(k->k.startsWith("platform.payout.connector.")||k.startsWith("platform.batch.connector.")))
+            throw new IllegalArgumentException("Raw identity payout intake is backend-only; configure platform monitoring instead.");
+
         var modeKeys=List.of("connector.origin","operator.connector.origin","publication.file",
             "onboarding.challenge.directory","developer.connector.origin","platform.connector.origin","platform.fx.connector.origin","platform.payout.connector.origin","platform.batch.connector.origin");
         if(modeKeys.stream().filter(p::containsKey).count()!=1)
@@ -237,24 +240,7 @@ public final class PortalService {
                 String kind=path.substring(6);audit(account.user,"observation."+kind);
                 json(x,200,readObservation(c,kind,account.scope));return;
             }
-            if(platformBatch){
-                if(!"POST".equals(method)||!"/platform/batch/submit".equals(path)||query!=null)throw new Denied(404);
-                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
-                    !"platform-batch-submit".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
-                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
-                String command=batchBody(x,65536);parseBatchInstruction(command);
-                audit(account.user,"platform.batch.submit");
-                forward(x,platformClient,platformOrigin,platformTimeout,path,account.scope+"|"+command);return;
-            }
-            if(platformPayout){
-                if(!"POST".equals(method)||!"/platform/payout/submit".equals(path)||query!=null)throw new Denied(404);
-                if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||
-                    !"platform-payout-submit".equals(x.getRequestHeaders().getFirst("X-IPN-Portal-Intent"))||
-                    !"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(403);
-                String command=body(x);parsePayoutInstruction(command);
-                audit(account.user,"platform.payout.submit");
-                forward(x,platformClient,platformOrigin,platformTimeout,path,account.scope+"|"+command);return;
-            }
+            if(platformBatch||platformPayout)throw new Denied(403); // never forward raw identity from a staff browser
             if(platformFx){
                 if(!"POST".equals(method)||!"/platform/fx/request".equals(path)||query!=null)throw new Denied(404);
                 if(!origin.toString().equals(x.getRequestHeaders().getFirst("Origin"))||

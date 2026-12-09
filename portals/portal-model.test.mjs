@@ -345,60 +345,39 @@ test("FX intake validates exact terms and exclusive session scope",async()=>{
  assert.throws(()=>parseFxRequestReceipt(envelope(native),"TEST-B",command),ScopeError);
 });
 
-test("single payout validates exact terms and receipt without identity disclosure",async()=>{
- const {payoutInstruction,parsePayoutReceipt}=await import("./portal-model.mjs");
- const claim="12345678-1234-1234-1234-123456789abc",ref="12345678-1234-1234-1234-123456789abd",expiry="2035-01-01T00:00:00Z";
- const card="GHA-000000000-0";
- assert.equal(payoutInstruction(claim,ref,card,"100.01","REMITTANCE",expiry,""),[claim,ref,card,"100.01","REMITTANCE",expiry,"-"].join("|"));
- for(const amount of ["0","1e3","-1","1.00001"])assert.throws(()=>payoutInstruction(claim,ref,card,amount,"REMITTANCE",expiry,""));
- assert.throws(()=>payoutInstruction(claim,ref,"TEST","100","REMITTANCE",expiry,""));
- assert.throws(()=>payoutInstruction(claim,ref,card,"100","REMITTANCE","2035-02-30T00:00:00Z",""));
- const f={...fixture(),views:["platform"],endpoints:{platform:{}},actions:{platformPayoutSubmit:"/platform/payout/submit"}};
- assert.equal(parseSession(f,base).actions.platformPayoutSubmit,"/platform/payout/submit");
- for(const action of ["platformStatus","platformFxRequest"])assert.throws(()=>parseSession({...f,actions:{...f.actions,[action]:"/other"}},base));
+test("browser refuses raw identity intake manifests; existing monitoring receipts still correlate",async()=>{
+ const {parsePayoutReceipt,parseBatchSubmitReceipt}=await import("./portal-model.mjs");
+ const id=n=>"12345678-1234-1234-1234-"+String(n).padStart(12,"0"),claim=id(1),ref=id(2),batch=id(3),expiry="2035-01-01T00:00:00Z";
+ const f={...fixture(),views:["platform"],endpoints:{platform:{}}};
+ for(const action of ["platformPayoutSubmit","platformBatchSubmit"])assert.throws(()=>parseSession({...f,actions:{[action]:"/platform/unsafe"}},base));
  const native={claimId:claim,amount:"100.0100",currency:"GHS",expiresAt:expiry,status:"PENDING_FUNDING"};
- const envelope=d=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference:ref,kind:"payout",asOf:"2026-12-08T10:00:00Z",outcome:"found",bodyBase64:btoa(JSON.stringify(d))});
- const result=parsePayoutReceipt(envelope(native),"TEST-A",claim,ref,"100.01",expiry);
- assert.equal(result.absent,false);assert.ok(!JSON.stringify(result).includes(card));
- for(const bad of [{...native,claimId:ref},{...native,amount:"100.02"},{...native,expiresAt:"2035-01-02T00:00:00Z"}])assert.throws(()=>parsePayoutReceipt(envelope(bad),"TEST-A",claim,ref,"100.01",expiry));
- assert.throws(()=>parsePayoutReceipt(envelope(native),"TEST-B",claim,ref,"100.01",expiry),ScopeError);
+ const env=(d,kind,reference)=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference,kind,asOf:"2026-12-08T10:00:00Z",outcome:"found",bodyBase64:btoa(JSON.stringify(d))});
+ assert.equal(parsePayoutReceipt(env(native,"payout",ref),"TEST-A",claim,ref,"100.01",expiry).absent,false);
+ for(const bad of [{...native,claimId:ref},{...native,amount:"100.02"},{...native,expiresAt:"2035-01-02T00:00:00Z"}])assert.throws(()=>parsePayoutReceipt(env(bad,"payout",ref),"TEST-A",claim,ref,"100.01",expiry));
+ assert.throws(()=>parsePayoutReceipt(env(native,"payout",ref),"TEST-B",claim,ref,"100.01",expiry),ScopeError);
+ const expected=[{claim,ref,amount:"100.01",expiry},{claim:id(4),ref:id(5),amount:"100.01",expiry}];
+ const payload={batchId:batch,items:expected.map((e,i)=>({ordinal:i+1,reference:e.ref,payout:{...native,claimId:e.claim}}))};
+ assert.equal(parseBatchSubmitReceipt(env(payload,"batch",batch),"TEST-A",batch,expected).rows.length,2);
+ assert.throws(()=>parseBatchSubmitReceipt(env({...payload,items:payload.items.slice(0,1)},"batch",batch),"TEST-A",batch,expected));
+ payload.items[1].payout.amount="100.02";assert.throws(()=>parseBatchSubmitReceipt(env(payload,"batch",batch),"TEST-A",batch,expected));
 });
 
-test("batch intake requires unique references and correlates every returned item",async()=>{
- const {batchInstruction,parseBatchSubmitReceipt}=await import("./portal-model.mjs");
- const id=n=>"12345678-1234-1234-1234-"+String(n).padStart(12,"0"),batch=id(1),expiry="2035-01-01T00:00:00Z";
- const row=(claim,ref)=>[claim,ref,"GHA-000000000-0","100.01","REMITTANCE",expiry,"-"].join("|");
- const first=row(id(2),id(3)),second=row(id(4),id(5));
- const parsed=batchInstruction(batch,first+"\n"+second);
- assert.equal(parsed.expected.length,2);assert.ok(!JSON.stringify(parsed.expected).includes("GHA-"));
- assert.throws(()=>batchInstruction(batch,first+"\n"+first));
- assert.throws(()=>batchInstruction(batch,first+"\n"+row(id(6),id(3))));
- assert.throws(()=>batchInstruction(batch,first+"\n".repeat(101)+second));
- const native={batchId:batch,items:parsed.expected.map((e,i)=>({ordinal:i+1,reference:e.ref,payout:{claimId:e.claim,amount:"100.0100",currency:"GHS",expiresAt:expiry,status:"PENDING_FUNDING"}}))};
- const envelope=d=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference:batch,kind:"batch",asOf:"2026-12-08T10:00:00Z",outcome:"found",bodyBase64:btoa(JSON.stringify(d))});
- assert.equal(parseBatchSubmitReceipt(envelope(native),"TEST-A",batch,parsed.expected).rows.length,2);
- assert.throws(()=>parseBatchSubmitReceipt(envelope({...native,items:native.items.slice(0,1)}),"TEST-A",batch,parsed.expected));
- native.items[1].payout.amount="100.02";assert.throws(()=>parseBatchSubmitReceipt(envelope(native),"TEST-A",batch,parsed.expected));
- const f={...fixture(),views:["platform"],endpoints:{platform:{}},actions:{platformBatchSubmit:"/platform/batch/submit"}};
- assert.equal(parseSession(f,base).actions.platformBatchSubmit,"/platform/batch/submit");
- for(const action of ["platformStatus","platformFxRequest","platformPayoutSubmit"])assert.throws(()=>parseSession({...f,actions:{...f.actions,[action]:"/other"}},base));
-});
-
-test("claim result requires signed native envelope, exact request and explicit outcome",async()=>{
+test("claim result requires redacted connector envelope, exact request and explicit outcome",async()=>{
  const {parseInquiry}=await import("./portal-model.mjs");
  const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd",attempt="12345678-1234-1234-1234-123456789abe",asOf="2026-12-08T10:00:00Z";
- const envelope=(d,status=200)=>({schema:"ipn-portal-native-inquiry-v1",scope:"TEST-A",kind:"claimResult",reference:id,asOf,nativeStatus:status,nativeBodyBase64:btoa(JSON.stringify(d))});
+ const envelope=d=>({schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimResult",reference:id,asOf,outcome:"found",data:d});
  const parse=(d,status=200)=>parseInquiry("claimResult",envelope(d,status),"TEST-A",id);
  const queued={processing:"QUEUED",requestId:id};
  assert.equal(parse(queued,202).fields[1][1],"QUEUED");
- assert.throws(()=>parse(queued,200));
+ assert.throws(()=>parseInquiry("claimResult",{...envelope(queued),schema:"ipn-portal-native-inquiry-v1",nativeStatus:202,nativeBodyBase64:btoa(JSON.stringify(queued))},"TEST-A",id));
  assert.throws(()=>parse({...queued,requestId:claim},202));
  const redemption={processing:"COMPLETE",requestId:id,operation:"ipn.claim.redeem",outcome:"COMPLETED",error:null,result:{claimId:claim,attemptId:attempt,state:"AUTHORIZED_NOT_PAID",usableUntil:asOf}};
  assert.equal(parse(redemption).attempt,attempt);
  assert.throws(()=>parse({...redemption,result:{...redemption.result,state:"PAID"}}));
  assert.throws(()=>parseInquiry("claimResult",envelope(redemption),"TEST-B",id),ScopeError);
- const lookup={...redemption,operation:"ipn.claim.lookup",result:{lookupId:id,claims:[{claimId:claim,platform:"PLATFORM-A",amount:"100.0000",currency:"GHS",purpose:"REMITTANCE",expiresAt:asOf,intentDigest:"a".repeat(64),rawCard:"hidden"}],nextAfter:null}};
+ const lookup={...redemption,operation:"ipn.claim.lookup",result:{lookupId:id,claims:[{claimId:claim,platform:"PLATFORM-A",amount:"100.0000",currency:"GHS",purpose:"REMITTANCE",expiresAt:asOf}],nextAfter:null}};
  const result=parse(lookup);
+ assert.throws(()=>parse({...lookup,result:{...lookup.result,claims:[{...lookup.result.claims[0],intentDigest:"a".repeat(64)}]}}));
  assert.equal(result.claims.length,1);assert.equal(result.claims[0][0],claim);assert.ok(!JSON.stringify(result).includes("hidden"));assert.ok(!JSON.stringify(result).includes("a".repeat(64)));
  assert.throws(()=>parse({...lookup,result:{...lookup.result,claims:[lookup.result.claims[0],lookup.result.claims[0]]}}));
  const rejected={...redemption,outcome:"REJECTED",error:"evidence_expired",result:null};
