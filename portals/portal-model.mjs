@@ -542,11 +542,11 @@ function parseLocalDispatch(p,id){
  const d=p.data,instant=v=>typeof v==="string"&&v.length<=40&&Number.isFinite(Date.parse(v));
  if(!object(d)||reference(d.attemptId)!==id||typeof d.receiver!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(d.receiver)||
     typeof d.amount!=="string"||!/^\d{1,16}\.\d{4}$/.test(d.amount)||BigInt(d.amount.replace(".",""))<=0n||
-    d.currency!=="GHS"||!instant(d.dispatchedAt)||!["LOCAL_PENDING","LOCAL_CREDIT_ATTESTED","LOCAL_COMPLETED"].includes(d.state)||
+    d.currency!=="GHS"||!instant(d.dispatchedAt)||!["LOCAL_PENDING","LOCAL_CREDIT_ATTESTED","LOCAL_COMPLETED","LOCAL_NONCREDIT_ATTESTED"].includes(d.state)||
     !["INQUIRY_ONLY","POST_ONCE_IF_VERIFIED"].includes(d.action)||
     (d.action==="POST_ONCE_IF_VERIFIED"?(d.state!=="LOCAL_PENDING"||!instant(d.postUntil)||Date.parse(d.postUntil)<Date.parse(d.dispatchedAt)):d.postUntil!==null))
     throw new Error("Invalid local dispatch summary");
- const meaning={LOCAL_PENDING:"Local dispatch recorded; beneficiary credit not established",LOCAL_CREDIT_ATTESTED:"Customer credit attested; release completion not established",LOCAL_COMPLETED:"Local completion recorded"}[d.state];
+ const meaning={LOCAL_PENDING:"Local dispatch recorded; beneficiary credit not established",LOCAL_CREDIT_ATTESTED:"Customer credit attested; release completion not established",LOCAL_COMPLETED:"Local completion recorded",LOCAL_NONCREDIT_ATTESTED:"Not credited; funds remain held, no retry"}[d.state];
  return {asOf:p.asOf,outcome:"found",attempt:id,fields:[
   ["Claim reference",reference(d.claimId)],["Attempt reference",id],["Receiving institution",d.receiver],
   ["Amount",display(d.amount,"money","GHS")],["Recorded state",d.state],["Meaning",meaning],["Dispatched at",d.dispatchedAt],
@@ -598,6 +598,8 @@ function parseClaimResult(p,scope,id){
   if(d.operation==="ipn.claim.redeem"){
    if(!keys(v,["claimId","attemptId","state","usableUntil"])||v.state!=="AUTHORIZED_NOT_PAID"||!instant(v.usableUntil))throw new Error("Invalid redemption authorization");
    fields.push(["State",v.state],["Usable until",v.usableUntil],["Meaning","Authorized destination; not paid"]);
+  }else if(keys(v,["claimId","attemptId","closure","state"])&&v.state==="LOCAL_NONCREDIT_ATTESTED"){
+   fields.push(["State",v.state],["Closure reference",reference(v.closure)],["Meaning","Non-credit closure recorded; funds remain held, no retry"]);
   }else{
    if(!keys(v,["claimId","attemptId","evidence","state"])||!["BENEFICIARY_CREDIT_ATTESTED","LOCAL_CREDIT_ATTESTED"].includes(v.state))throw new Error("Invalid credit receipt");
    fields.push(["State",v.state],["Evidence reference",reference(v.evidence)],["Meaning","Credit evidence recorded; check current attempt status"]);

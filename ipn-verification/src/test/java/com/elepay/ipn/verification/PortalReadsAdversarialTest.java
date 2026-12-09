@@ -122,5 +122,28 @@ final class PortalReadsAdversarialTest {
         assertThrows(IOException.class,()->reads.inquiry(PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH,scope,claim));
         var bad=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(200,nativeBody.replace("INQUIRY_ONLY","POST_ONCE_IF_VERIFIED").getBytes(StandardCharsets.US_ASCII)),CLOCK);
         assertThrows(IOException.class,()->bad.inquiry(PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH,scope,attempt));
+        String noncreditDispatch=nativeBody.replace("LOCAL_PENDING","LOCAL_NONCREDIT_ATTESTED");
+        var ncReads=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(200,noncreditDispatch.getBytes(StandardCharsets.US_ASCII)),CLOCK);
+        String ncResult=ncReads.inquiry(PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH,scope,attempt);
+        assertTrue(ncResult.contains("\"state\":\"LOCAL_NONCREDIT_ATTESTED\""));
+        assertFalse(ncResult.contains(digest));assertFalse(ncResult.contains(proof));
+        var badNc=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(200,
+            noncreditDispatch.replace("\"postUntil\":null,\"action\":\"INQUIRY_ONLY\"","\"postUntil\":\"2026-12-08T10:05:00Z\",\"action\":\"POST_ONCE_IF_VERIFIED\"").getBytes(StandardCharsets.US_ASCII)),CLOCK);
+        assertThrows(IOException.class,()->badNc.inquiry(PortalReads.Inquiry.CLAIM_LOCAL_DISPATCH,scope,attempt));
+    }
+    @Test void claimResultAcceptsLocalNoncreditClosureReceiptAndRejectsMismatchedFields()throws Exception{
+        String scope=UUID.randomUUID().toString(),request=UUID.randomUUID().toString(),claim=UUID.randomUUID().toString(),
+            attempt=UUID.randomUUID().toString(),closure=UUID.randomUUID().toString();
+        String ok="{\"processing\":\"COMPLETE\",\"requestId\":\""+request+"\",\"operation\":\"ipn.claim.credit.submit\",\"outcome\":\"COMPLETED\",\"error\":null,\"result\":{\"claimId\":\""+claim+"\",\"attemptId\":\""+attempt+"\",\"closure\":\""+closure+"\",\"state\":\"LOCAL_NONCREDIT_ATTESTED\"}}";
+        var reads=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(200,ok.getBytes(StandardCharsets.US_ASCII)),CLOCK);
+        String summary=reads.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,request);
+        assertTrue(summary.contains("\"closure\":\""+closure+"\""));
+        assertTrue(summary.contains("\"state\":\"LOCAL_NONCREDIT_ATTESTED\""));
+        String wrongKey=ok.replace("\"closure\"","\"evidence\"");
+        var badKey=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(200,wrongKey.getBytes(StandardCharsets.US_ASCII)),CLOCK);
+        assertThrows(IOException.class,()->badKey.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,request));
+        String wrongState=ok.replace("LOCAL_NONCREDIT_ATTESTED","LOCAL_CREDIT_ATTESTED");
+        var badState=new PortalReads((op,body)->new ParticipantClient.VerifiedResponse(200,wrongState.getBytes(StandardCharsets.US_ASCII)),CLOCK);
+        assertThrows(IOException.class,()->badState.inquiry(PortalReads.Inquiry.CLAIM_RESULT,scope,request));
     }
 }

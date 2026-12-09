@@ -129,7 +129,7 @@ function buildClaimSubmission(token,signal){
  const p=el("article",undefined,"panel");p.append(el("h2","Submit independently verified claim evidence"),el("p","Use only a request prepared and authorized by your institution's approved identity, ownership or customer-credit system. This screen accepts no Ghana Card, account number or proof material.","muted"));
  const action=el("select"),id=el("input"),confirm=el("input"),submit=el("button","Submit authorized claim request","secondary"),result=el("div");
  action.id="claim-action";id.id="claim-request";id.maxLength=36;id.autocomplete="off";id.spellcheck=false;
- for(const [value,label] of [["","Select operation"],["lookup","Discover available claims"],["redeem","Authorize redemption"],["credit","Submit committed customer credit"]]){const option=el("option",label);option.value=value;action.append(option);}
+ for(const [value,label] of [["","Select operation"],["lookup","Discover available claims"],["redeem","Authorize redemption"],["credit","Submit committed customer credit or non-credit closure"]]){const option=el("option",label);option.value=value;action.append(option);}
  for(const [input,title] of [[action,"Claim operation"],[id,"Original authorized request UUID"]]){const label=el("label",title);label.htmlFor=input.id;p.append(label,input);}
  confirm.type="checkbox";confirm.id="claim-submit-confirm";
  const label=el("label","I confirm that the independent institution evidence request is authorized for this operation.");label.htmlFor=confirm.id;

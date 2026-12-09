@@ -164,11 +164,12 @@ public final class PortalReads {
                 }else{
                     String fields="ipn.claim.redeem".equals(op)
                         ? "\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",\"state\":\"AUTHORIZED_NOT_PAID\",\"usableUntil\":\"("+time+")\"\\}"
-                        : "\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",\"evidence\":\"("+id+")\",\"state\":\"(?:BENEFICIARY_CREDIT_ATTESTED|LOCAL_CREDIT_ATTESTED)\"\\}";
+                        : "\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",(?:\"evidence\":\"("+id+")\",\"state\":\"(?:BENEFICIARY_CREDIT_ATTESTED|LOCAL_CREDIT_ATTESTED)\"|\"closure\":\"("+id+")\",\"state\":\"LOCAL_NONCREDIT_ATTESTED\")\\}";
                     var m=java.util.regex.Pattern.compile(fields).matcher(result);
                     if(!m.matches())throw new IOException("invalid claim receipt");
                     checkUuid(m.group(1));checkUuid(m.group(2));
-                    if("ipn.claim.redeem".equals(op))java.time.Instant.parse(m.group(3));else checkUuid(m.group(3));
+                    if("ipn.claim.redeem".equals(op))java.time.Instant.parse(m.group(3));
+                    else checkUuid(m.group(3)!=null?m.group(3):m.group(4));
                     summary=result; // exact safe allowlist above, no additional properties
                 }
             }
@@ -182,7 +183,7 @@ public final class PortalReads {
         String pattern="\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",\"receiver\":\"([A-Za-z0-9][A-Za-z0-9_-]{0,31})\","+
             "\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\"GHS\",\"intentDigest\":\"[0-9a-f]{64}\",\"accountDigest\":\"[0-9a-f]{64}\","+
             "\"identityReference\":\""+id+"\",\"ownershipReference\":\""+id+"\",\"dispatchedAt\":\"("+instant+")\","+
-            "\"postUntil\":(null|\""+instant+"\"),\"action\":\"(INQUIRY_ONLY|POST_ONCE_IF_VERIFIED)\",\"state\":\"(LOCAL_PENDING|LOCAL_CREDIT_ATTESTED|LOCAL_COMPLETED)\"\\}";
+            "\"postUntil\":(null|\""+instant+"\"),\"action\":\"(INQUIRY_ONLY|POST_ONCE_IF_VERIFIED)\",\"state\":\"(LOCAL_PENDING|LOCAL_CREDIT_ATTESTED|LOCAL_COMPLETED|LOCAL_NONCREDIT_ATTESTED)\"\\}";
         var m=java.util.regex.Pattern.compile(pattern).matcher(new String(verified,StandardCharsets.US_ASCII));
         if(!m.matches())throw new IOException("invalid local dispatch contract");
         try{
