@@ -57,10 +57,10 @@ public final class PortalService {
             }finally{if(password!=null)Arrays.fill(password,'\0');}
             return;
         }
-        if(args.length!=2||!Set.of("portal","connector","review-connector","claim-submission-connector","developer-connector","platform-connector","platform-fx-connector","platform-payout-connector","platform-batch-connector").contains(args[0]))
-            throw new IllegalArgumentException("Usage: PortalService portal|connector|review-connector|claim-submission-connector|developer-connector|platform-connector|platform-fx-connector|platform-payout-connector|platform-batch-connector PRIVATE_CONFIG_FILE, or password-hash");
         RuntimeMode.require(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
+        if(args.length!=2||!Set.of("portal","connector","review-connector","claim-submission-connector","developer-connector","platform-connector","platform-fx-connector","platform-payout-connector","platform-batch-connector").contains(args[0]))
+            throw new IllegalArgumentException("Usage: PortalService portal|connector|review-connector|claim-submission-connector|developer-connector|platform-connector|platform-fx-connector|platform-payout-connector|platform-batch-connector PRIVATE_CONFIG_FILE, or password-hash");
         var config=new Config(Path.of(args[1]));
         // A portal role is never allowed to inherit a core, gateway or signer credential environment.
         for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_USER")||key.endsWith("_DB_PASSWORD")||

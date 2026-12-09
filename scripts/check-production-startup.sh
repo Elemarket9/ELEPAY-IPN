@@ -66,18 +66,24 @@ if out=$(env -u IPN_AUTHORITY_ANCHOR_KEY_ID -u IPN_AUTHORITY_ANCHOR_PQ -u IPN_AU
   echo 'production authority accepted missing identity trust anchor' >&2; exit 1
 fi
 grep -q 'IPN_AUTHORITY_ANCHOR_KEY_ID' <<<"$out" || { echo "$out" >&2; exit 1; }
-for role in governance-production security-monitor-production risk-production audit-export-production recovery-checkpoint-production release-preflight-production operator-production settlement-agent-production revocation-production sponsor-funding-production; do
+all_prod_roles=$(grep -oE '"[a-z0-9-]+-production"' ipn-app/src/main/java/com/elepay/ipn/app/Ipn.java | tr -d '"' | sort -u)
+test -n "$all_prod_roles" || { echo "failed to enumerate production roles from Ipn.java" >&2; exit 1; }
+for role in $all_prod_roles; do
   if out=$(env IPN_ENV=development java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
     echo "Production role accepted development mode: $role" >&2; exit 1
   fi
-  grep -q 'IPN_ENV' <<<"$out" || { echo "$out" >&2; exit 1; }
+  grep -q 'IPN_ENV' <<<"$out" || { echo "$role: $out" >&2; exit 1; }
   if out=$(env IPN_ENV=production IPN_RESPONSE_PQ_PKCS8=/nonexistent/software-key java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
     echo "Production role accepted development key: $role" >&2; exit 1
   fi
-  grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "$out" >&2; exit 1; }
+  grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "$role: $out" >&2; exit 1; }
 done
+if out=$(env IPN_ENV=production IPN_RESPONSE_PQ_PKCS8=/nonexistent/software-key java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn witness 2>&1); then
+  echo "Witness accepted development key in production mode" >&2; exit 1
+fi
+grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "witness: $out" >&2; exit 1; }
 IPN_ENV=production java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionSigningChecks
-echo "PASS: production money roles refuse development components; clearing validates participant before database access"
+echo "PASS: all production roles and witness refuse development components; clearing validates participant before database access"
 
 # Verify the actual production data-source factory, not only the environment preflight.
 secret=$(mktemp)

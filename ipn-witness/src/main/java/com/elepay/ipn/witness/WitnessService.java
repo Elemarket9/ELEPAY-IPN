@@ -39,6 +39,7 @@ public final class WitnessService {
     private WitnessService(){}
     public static void main(String[] args)throws Exception{
         Settings.requireOperationalMode();
+        if(com.elepay.ipn.kernel.RuntimeMode.isProduction())com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
         var domain=SigningDomain.current();
         var anchor=TrustAnchor.load(required("IPN_WITNESS_ANCHOR_KEY_ID"),Path.of(required("IPN_WITNESS_ANCHOR_PQ")),Path.of(required("IPN_WITNESS_ANCHOR_EC")));
         var revocations=loadRevocations(anchor,domain);
