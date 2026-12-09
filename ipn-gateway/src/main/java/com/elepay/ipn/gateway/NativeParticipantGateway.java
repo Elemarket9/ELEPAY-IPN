@@ -92,11 +92,11 @@ public final class NativeParticipantGateway implements AutoCloseable {
             if(!"POST".equals(x.getRequestMethod())||x.getRequestURI().getRawQuery()!=null){
                 reply(x,405,"{\"error\":\"invalid_method\"}");return;
             }
-            if(!allow()){reply(x,429,"{\"error\":\"temporarily_limited\"}");return;}
             try{
                 var peer=(X509Certificate)x.getSSLSession().getPeerCertificates()[0];
                 peer.checkValidity();
                 if(!ParticipantIngress.identityMatches(peer,actor)||!auth.certificateRegistered(actor,peer)){denied(x);return;}
+                if(!allow()){reply(x,429,"{\"error\":\"temporarily_limited\"}");return;}
                 String op=header(x,"X-IPN-Operation",64);
                 if(!NativeParticipantApi.matches(x.getRequestURI().getRawPath(),op)){
                     reply(x,400,"{\"error\":\"invalid_operation\"}");return;

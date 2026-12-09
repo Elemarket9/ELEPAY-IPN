@@ -15,10 +15,12 @@ public final class ClaimCreditAuthority {
     private final SigningDomain domain;
     private final TrustAnchor anchor;
     public record Receipt(UUID claim,UUID attempt,UUID evidence,String state){}
+    @FunctionalInterface public interface InTransaction { void record(Connection c,Receipt receipt)throws SQLException; }
     public ClaimCreditAuthority(DataSource db,SigningDomain domain,TrustAnchor anchor){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.anchor=Objects.requireNonNull(anchor);
     }
-    public Receipt confirm(ClaimCreditReceipt receipt,byte[] pq,byte[] ec)throws Exception{
+    public Receipt confirm(ClaimCreditReceipt receipt,byte[] pq,byte[] ec)throws Exception{return confirm(receipt,pq,ec,null);}
+    public Receipt confirm(ClaimCreditReceipt receipt,byte[] pq,byte[] ec,InTransaction onCommit)throws Exception{
         Objects.requireNonNull(receipt);
         if(!domain.equals(SigningDomain.current())||pq==null||pq.length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES||
             ec==null||ec.length<ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES||ec.length>ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES)
@@ -54,7 +56,9 @@ public final class ClaimCreditAuthority {
                         if(!row.next()||(evidence=row.getObject(1,UUID.class))==null)throw new SQLException("missing credit evidence reference");
                     }
                 }
-                c.commit();return new Receipt(receipt.claim(),receipt.attempt(),evidence,"BENEFICIARY_CREDIT_ATTESTED");
+                var out=new Receipt(receipt.claim(),receipt.attempt(),evidence,"BENEFICIARY_CREDIT_ATTESTED");
+                if(onCommit!=null)onCommit.record(c,out);
+                c.commit();return out;
             }catch(Exception e){try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;}
         }
     }

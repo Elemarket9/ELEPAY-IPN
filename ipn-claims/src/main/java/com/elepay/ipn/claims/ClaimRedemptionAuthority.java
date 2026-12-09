@@ -27,10 +27,12 @@ public final class ClaimRedemptionAuthority {
         private static boolean validKey(String s){return s!=null&&s.matches("[A-Za-z0-9_-]{1,64}");}
     }
     public record Receipt(UUID claim,UUID attempt,Instant usableUntil,String state){}
+    @FunctionalInterface public interface InTransaction { void record(Connection c,Receipt receipt)throws SQLException; }
     public ClaimRedemptionAuthority(DataSource db,SigningDomain domain,TrustAnchor anchor){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.anchor=Objects.requireNonNull(anchor);
     }
-    public Receipt authorize(Request request)throws Exception{
+    public Receipt authorize(Request request)throws Exception{return authorize(request,null);}
+    public Receipt authorize(Request request,InTransaction onCommit)throws Exception{
         if(!SigningDomain.current().equals(domain))throw new GeneralSecurityException("redemption signing domain mismatch");
         var a=request.attempt();var i=request.identity();var o=request.ownership();
         try(var c=db.getConnection()){
@@ -64,7 +66,9 @@ public final class ClaimRedemptionAuthority {
                         until=row.getObject(1,OffsetDateTime.class).toInstant();
                     }
                 }
-                c.commit();return new Receipt(a.claim(),a.id(),until,"AUTHORIZED_NOT_PAID");
+                var receipt=new Receipt(a.claim(),a.id(),until,"AUTHORIZED_NOT_PAID");
+                if(onCommit!=null)onCommit.record(c,receipt);
+                c.commit();return receipt;
             }catch(Exception e){try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;}
         }
     }

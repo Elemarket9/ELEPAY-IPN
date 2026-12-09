@@ -72,6 +72,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_HEALTH_CACHE_MS` | 1000 | 0–60000 | Milliseconds a health result is reused, so frequent probes cannot load the database. |
 | `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per sending bank per pass of the operator overdue sweep. |
 | `IPN_OVERDUE_SWEEP_PASSES` | 10 | 1–1000 | Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others. |
+| `IPN_PROOF_MAX_AGE_SECONDS` | 86400 | 60–31536000 | Maximum age in seconds of a signed settlement proof accepted by the bank-side verifier against its own clock. |
 
 Pool sizes must not exceed the connection limit of the role's database login. `GatewayIsolation` refuses to start a gateway whose login allows fewer connections than `IPN_GATEWAY_WORKERS`.
 

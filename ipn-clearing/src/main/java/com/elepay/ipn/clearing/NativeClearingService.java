@@ -55,11 +55,11 @@ public final class NativeClearingService {
         java.util.function.BooleanSupplier pass=()->{
             boolean progressed=false,failed=false;
             try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_COP_BATCH)&&cop.runOnce(actor);i++){progressed=true;}}
-            catch(Exception failure){failed=true;System.err.println("Payee dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            catch(Exception failure){failed=true;System.err.println("Payee dispatch deferred for "+actor+": "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
             try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_REVIEW_BATCH)&&reviews.runOnce(actor);i++){progressed=true;}}
-            catch(Exception failure){failed=true;System.err.println("Customer review deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            catch(Exception failure){failed=true;System.err.println("Customer review deferred for "+actor+": "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
             try{if(workers==0)for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){progressed=true;}}
-            catch(Exception failure){failed=true;System.err.println("Native dispatch deferred for "+actor+": "+failure.getClass().getSimpleName());}
+            catch(Exception failure){failed=true;System.err.println("Native dispatch deferred for "+actor+": "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
             return progressed&&!failed;
         };
         // Name enquiry traffic for this participant wakes the worker at once (V042); otherwise it passes every CLEARING_POLL_MS.

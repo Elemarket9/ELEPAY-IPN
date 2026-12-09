@@ -54,13 +54,17 @@ public record SettlementStatement(UUID id,String account,BigDecimal balance,Inst
     }
 
     /** Null when both signatures are the settlement agent's, under a key the pinned scheme authority attested. */
-    public String verify(TrustAnchor anchor){
+    public String verify(TrustAnchor anchor){return verify(anchor,SigningDomain.current());}
+
+    /** Null when both signatures are the settlement agent's under an explicit trust domain and SETTLEMENT_AGENT role. */
+    public String verify(TrustAnchor anchor,SigningDomain domain){
         try{
             PublicKey ml=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(mlDsaSpki));
             PublicKey ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(ecdsaSpki));
-            var a=KeyAttestation.decode(attestation);
-            if(!a.signedBy(anchor))return "settlement agent key is not attested by the pinned scheme authority";
-            if(!a.covers(FundingInstruction.AGENT,agentKeyId,ml,ec,signedAt))return "attestation does not cover this settlement agent key at the signing time";
+            var a=KeyAttestation.decode(attestation,domain);
+            if(!a.signedBy(anchor,domain))return "settlement agent key is not attested by the pinned scheme authority";
+            if(!a.covers(KeyAttestation.Role.SETTLEMENT_AGENT,FundingInstruction.AGENT,agentKeyId,ml,ec,signedAt))
+                return "attestation does not cover this settlement agent key at the signing time";
             byte[] s=statement();
             if(!check("ML-DSA-65",ml,s,pqSignature)||!check("SHA256withECDSA",ec,s,ecSignature))return "signature does not verify";
             return null;
