@@ -20,6 +20,8 @@ public final class ParticipantClient {
     public enum Operation {
         CREDIT("/v1/messages","pacs.008"), DECISION("/v1/messages","pacs.002"),
         INQUIRY("/v1/messages","pacs.028"), RETURN("/v1/messages","pacs.004"),
+        RECALL("/v1/messages","camt.056"), RECALL_RESOLUTION("/v1/messages","camt.029"),
+        RTP("/v1/messages","pain.013"), RTP_DECISION("/v1/messages","pain.014"),
         STATUS("/v1/requests/status","ipn.status"), EVENTS("/v1/events","ipn.events"),
         DELIVERY("/v1/delivery","ipn.delivery"), DIRECTORY("/v1/participants","ipn.directory.list"),
         RESOLVE("/v1/participants/resolve","ipn.directory"), COP_REQUEST("/v1/cop/request","ipn.cop.request"),

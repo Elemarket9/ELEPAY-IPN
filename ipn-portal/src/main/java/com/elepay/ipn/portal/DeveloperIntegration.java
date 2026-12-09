@@ -24,6 +24,10 @@ public final class DeveloperIntegration {
                 case DECISION -> "Exact ISO envelope; receiver decision";
                 case INQUIRY -> "Exact ISO envelope; payment inquiry";
                 case RETURN -> "Exact ISO envelope; return instruction";
+                case RECALL -> "Exact ISO envelope; payment recall request (camt.056)";
+                case RECALL_RESOLUTION -> "Exact ISO envelope; recall resolution response (camt.029)";
+                case RTP -> "Exact ISO envelope; creditor request to pay (pain.013)";
+                case RTP_DECISION -> "Exact ISO envelope; payer request-to-pay decision (pain.014)";
                 case STATUS -> "Original request UUID; admission receipt, not finality";
                 case EVENTS -> "Decimal cursor; own ordered transaction events";
                 case DELIVERY -> "Transfer UUID; receiver-only original envelope";

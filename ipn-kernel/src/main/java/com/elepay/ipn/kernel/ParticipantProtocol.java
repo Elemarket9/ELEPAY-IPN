@@ -14,7 +14,7 @@ public final class ParticipantProtocol {
     private static final Pattern ACTOR=ID;
     public static boolean isParticipantId(String value){return value!=null&&ID.matcher(value).matches();}
     /** ISO 20022 operations; their bodies are validated by the ISO profile, not here. */
-    public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
+    public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014");
     /** A requested wait: 0 to 99 seconds as written by the caller; the gateway caps it at GATEWAY_WAIT_MAX_SECONDS. */
     public static boolean waitSeconds(String value){return value.matches("0|[1-9][0-9]?");}
     /** Shape only: exact field count and no empty field. The claim gateway authority parses and verifies the content. */
