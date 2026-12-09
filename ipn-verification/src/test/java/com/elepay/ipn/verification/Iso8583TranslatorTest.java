@@ -114,6 +114,7 @@ final class Iso8583TranslatorTest {
         UUID uetr = UUID.randomUUID();
         UUID verRef = UUID.randomUUID();
         String iban = "GB29NWBK60161331926819";
+        String largeAttestation = "A".repeat(4800) + "==";
         var iso8583 = Iso8583Message.builder("0200")
                 .field(3, Iso8583Translator.PROC_CREDIT)
                 .field(4, "000000005000")
@@ -125,18 +126,21 @@ final class Iso8583TranslatorTest {
                 .field(49, "GHS")
                 .field(102, iban)
                 .field(103, "LOCAL-ACCT-99")
+                .field(123, largeAttestation)
                 .build();
 
-        var translated = translator.toIso20022(iso8583, "BANK-A", now);
+        var translated = translator.toIso20022(iso8583.encode(), "BANK-A", now);
         var parsed = (IsoProfile.Credit) profile.parse("pacs.008", "BANK-A", now, translated.document());
         assertEquals("BRANCH", parsed.customerContext().channel());
         assertEquals("GHANA_CARD", parsed.customerContext().document());
         assertEquals(verRef, parsed.customerContext().verificationRef());
+        assertEquals(largeAttestation, parsed.customerContext().identityAttestation());
         assertEquals("IBAN:" + iban, parsed.debtorAccount());
         assertEquals("LOCAL:LOCAL-ACCT-99", parsed.creditorAccount());
 
         var back = translator.toIso8583("pacs.008", "BANK-A", now, translated.document());
         assertEquals(iban, back.field(102));
+        assertEquals(largeAttestation, back.field(123));
         assertTrue(back.field(48).contains("CH=BRANCH"));
         assertTrue(back.field(48).contains("DOC_TYPE=GHANA_CARD"));
     }

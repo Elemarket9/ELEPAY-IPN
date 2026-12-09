@@ -14,7 +14,7 @@ import java.util.TreeMap;
  * Fails closed on unknown bitmap bits, non-ASCII bytes, invalid length prefixes, truncation, or trailing bytes.
  */
 public final class Iso8583Message {
-    public enum Format { FIXED, LLVAR, LLLVAR }
+    public enum Format { FIXED, LLVAR, LLLVAR, LLLLVAR }
     public record FieldSpec(int number, Format format, int maxLength, boolean numericOnly) {}
 
     private static final Map<Integer, FieldSpec> SPECS;
@@ -43,7 +43,7 @@ public final class Iso8583Message {
         add(m, 90, Format.FIXED, 42, false);   // Original Data Elements
         add(m, 102, Format.LLVAR, 34, false);  // Account Identification 1 (Debtor)
         add(m, 103, Format.LLVAR, 34, false);  // Account Identification 2 (Creditor)
-        add(m, 123, Format.LLLVAR, 999, false);// Additional Channel / Security Data
+        add(m, 123, Format.LLLLVAR, 9999, false);// Additional Channel / Post-Quantum Security Attestation
         SPECS = Collections.unmodifiableMap(m);
     }
 
@@ -112,6 +112,7 @@ public final class Iso8583Message {
                 case FIXED -> out.append(val);
                 case LLVAR -> out.append(String.format("%02d", val.length())).append(val);
                 case LLLVAR -> out.append(String.format("%03d", val.length())).append(val);
+                case LLLLVAR -> out.append(String.format("%04d", val.length())).append(val);
             }
         }
         byte[] bytes = out.toString().getBytes(StandardCharsets.US_ASCII);
@@ -163,6 +164,10 @@ public final class Iso8583Message {
                 case LLLVAR -> {
                     len = parseLengthPrefix(text, pos, 3, bit);
                     pos += 3;
+                }
+                case LLLLVAR -> {
+                    len = parseLengthPrefix(text, pos, 4, bit);
+                    pos += 4;
                 }
                 default -> throw new IllegalStateException("Unexpected format");
             }

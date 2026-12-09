@@ -153,7 +153,7 @@ public final class Iso8583Translator {
                 + agent("DbtrAgt", sender) + agent("CdtrAgt", receiver)
                 + "<Cdtr><Nm>" + xmlEscape(creditorName) + "</Nm></Cdtr>"
                 + account("CdtrAcct", creditorAcct) + "</CdtTrfTxInf>";
-        String supplement = customerSecurityXml(meta);
+        String supplement = customerSecurityXml(meta, msg.field(123));
         return finalizeIso20022("pacs.008", IsoProfile.CREDIT, "FIToFICstmrCdtTrf",
                 sender, receiver, msgId, created, grpHdr + txInf + supplement);
     }
@@ -285,11 +285,12 @@ public final class Iso8583Translator {
         var ctx = c.customerContext();
         meta.put("CH", ctx.channel());
         meta.put("PAYEE_ADDED", ctx.payeeAdded() == null ? "UNKNOWN" : ctx.payeeAdded().toString());
+        String idAttestation = null;
         if ("BRANCH".equals(ctx.channel())) {
             meta.put("DOC_TYPE", ctx.document());
             meta.put("VER_REF", ctx.verificationRef().toString());
             meta.put("VER_AT", ctx.verifiedAt().toString());
-            if (ctx.identityAttestation() != null) meta.put("ID_ATT", ctx.identityAttestation());
+            idAttestation = ctx.identityAttestation();
         }
         return Iso8583Message.builder("0200")
                 .field(3, PROC_CREDIT)
@@ -306,6 +307,7 @@ public final class Iso8583Translator {
                 .field(49, GHS_NUMERIC)
                 .field(102, stripAccountPrefix(c.debtorAccount()))
                 .field(103, stripAccountPrefix(c.creditorAccount()))
+                .field(123, idAttestation)
                 .build();
     }
 
@@ -421,7 +423,11 @@ public final class Iso8583Translator {
 
     private static String formatDecimalAmount(String raw) {
         BigDecimal d = Money.parse(raw);
-        return d.setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString();
+        try {
+            return d.setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString();
+        } catch (ArithmeticException precision) {
+            throw new ClearingException("iso_currency_precision");
+        }
     }
 
     private static String toMinorAmount(BigDecimal amount) {
@@ -432,7 +438,7 @@ public final class Iso8583Translator {
         return String.format("%012d", minor);
     }
 
-    private static String customerSecurityXml(Map<String, String> meta) {
+    private static String customerSecurityXml(Map<String, String> meta, String de123Attestation) {
         String channel = meta.getOrDefault("CH", "DIGITAL");
         String payeeAdded = meta.getOrDefault("PAYEE_ADDED", "UNKNOWN");
         var sb = new StringBuilder("<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\">");
@@ -443,8 +449,9 @@ public final class Iso8583Translator {
             sb.append("<DocumentType>").append(xmlEscape(requireMeta(meta, "DOC_TYPE"))).append("</DocumentType>");
             sb.append("<VerificationRef>").append(xmlEscape(requireMeta(meta, "VER_REF"))).append("</VerificationRef>");
             sb.append("<VerifiedAt>").append(xmlEscape(requireMeta(meta, "VER_AT"))).append("</VerifiedAt>");
-            if (meta.containsKey("ID_ATT")) {
-                sb.append("<IdentityAttestation>").append(xmlEscape(meta.get("ID_ATT"))).append("</IdentityAttestation>");
+            String attestation = de123Attestation != null ? de123Attestation : meta.get("ID_ATT");
+            if (attestation != null) {
+                sb.append("<IdentityAttestation>").append(xmlEscape(attestation)).append("</IdentityAttestation>");
             }
         }
         return sb.append("</CustomerSecurity></Envlp></SplmtryData>").toString();
