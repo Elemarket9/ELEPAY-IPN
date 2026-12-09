@@ -77,7 +77,7 @@ public final class Iso8583EdgeBridge {
         return (op, body) -> client.send(client.prepare(op, body));
     }
 
-    /** Connects to a downstream MoMo/bank ISO 8583 switch over TLS 1.3 using 2-byte length-prefixed framing. */
+    /** Connects to a downstream MoMo/bank ISO 8583 switch over TLS 1.3 with strict hostname verification and 2-byte framing. */
     public static SwitchPeer tlsPeer(String host, int port, SSLContext tls, int timeoutMs) {
         Objects.requireNonNull(host, "host");
         Objects.requireNonNull(tls, "tls");
@@ -85,7 +85,10 @@ public final class Iso8583EdgeBridge {
         return request -> {
             byte[] wire = request.encode();
             try (var sock = (SSLSocket) tls.getSocketFactory().createSocket()) {
-                sock.setEnabledProtocols(new String[]{"TLSv1.3"});
+                var params = sock.getSSLParameters();
+                params.setProtocols(new String[]{"TLSv1.3"});
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                sock.setSSLParameters(params);
                 sock.connect(new InetSocketAddress(host, port), timeoutMs);
                 sock.setSoTimeout(timeoutMs);
                 sock.startHandshake();
