@@ -18,20 +18,21 @@ final class DurableTelemetryTest {
     }
     @Test void restrictedAggregateRoleCannotReadFinancialTablesOrMixAuthority()throws Exception{
         var owner=com.elepay.ipn.kernel.Database.dataSource("IPN_OWNER");
-        String login="test_telemetry_"+java.util.UUID.randomUUID().toString().replace("-","");
-        String password=java.util.UUID.randomUUID().toString(); // disposable test login only
+        String login="test_telemetry_reader_check";
+        String password="disposable-telemetry-test-password";
         try(var admin=owner.getConnection();var s=admin.createStatement()){
-            s.execute("CREATE ROLE "+login+" LOGIN CONNECTION LIMIT 1 NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD '"+password+"'");
-            s.execute("GRANT ipn_telemetry_reader TO "+login);
+            s.execute("DROP ROLE IF EXISTS test_telemetry_reader_check");
+            s.execute("CREATE ROLE test_telemetry_reader_check LOGIN CONNECTION LIMIT 1 NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD 'disposable-telemetry-test-password'");
+            s.execute("GRANT ipn_telemetry_reader TO test_telemetry_reader_check");
             try{
                 try(var c=DriverManager.getConnection(owner.getURL(),login,password);var q=c.createStatement()){
                     try(var r=q.executeQuery("SELECT * FROM durable_financial_telemetry(10)")){assertTrue(r.next());assertNotNull(r.getObject(2));}
                     assertEquals("42501",assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM transfers")).getSQLState());
                     assertEquals("22023",assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM durable_financial_telemetry(0)")).getSQLState());
-                    s.execute("GRANT ipn_maker TO "+login);
+                    s.execute("GRANT ipn_maker TO test_telemetry_reader_check");
                     assertEquals("42501",assertThrows(SQLException.class,()->q.executeQuery("SELECT * FROM durable_financial_telemetry(10)")).getSQLState());
                 }
-            }finally{s.execute("DROP ROLE "+login);}
+            }finally{s.execute("DROP ROLE IF EXISTS test_telemetry_reader_check");}
         }
     }
 }
