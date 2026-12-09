@@ -29,6 +29,19 @@ public final class Main {
         }
         Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
         com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        if (args[0].equals("audit")) {
+            var db = Database.dataSource("IPN_RECOVERY_DB");
+            try (var c = db.getConnection()) {
+                com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+                try (var p = c.prepareStatement("SELECT recovery_reader_authorized()"); var r = p.executeQuery()) {
+                    if (!r.next() || !r.getBoolean(1)) throw new SQLException("exclusive recovery reader required", "42501");
+                }
+            }
+            boolean clean = new JdbcClearingStore(db).reconcile();
+            System.out.println(clean ? "PASS: journal, positions and event streams reconcile" : "FAIL: reconciliation");
+            if (!clean) System.exit(1);
+            return;
+        }
         execute(args[0]);
     }
 
