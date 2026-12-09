@@ -41,10 +41,24 @@ public record FundingInstruction(UUID id,String participant,String direction,Big
         mlDsaSpki=mlDsaSpki.clone();ecdsaSpki=ecdsaSpki.clone();pqSignature=pqSignature.clone();ecSignature=ecSignature.clone();
     }
 
-    /** The exact bytes the settlement agent signs. */
-    public byte[] statement(){
-        return String.join("\n",domain(),id.toString(),participant,direction,amount.toPlainString(),signedAt.toString(),agentKeyId)
+    /** The exact bytes the settlement agent signs under the given trust domain. */
+    public byte[] statement(SigningDomain domain){
+        return String.join("\n",domain.statement("FUNDING"),id.toString(),participant,direction,amount.toPlainString(),signedAt.toString(),agentKeyId)
             .getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** The exact bytes the settlement agent signs. */
+    public byte[] statement(){return statement(SigningDomain.current());}
+
+    /** Settlement agent side (hardware/token-backed signer). */
+    public static FundingInstruction issue(UUID id,String participant,String direction,BigDecimal amount,String agentKeyId,
+                                           PublicKey mlDsa,PublicKey ecdsa,String attestation,
+                                           com.elepay.ipn.kernel.ResponseSigningBackend signer,SigningDomain domain)throws GeneralSecurityException{
+        var unsigned=new FundingInstruction(id,participant,direction,amount,Instant.now(),agentKeyId,mlDsa.getEncoded(),ecdsa.getEncoded(),
+            attestation,new byte[1],new byte[1]);
+        byte[] s=unsigned.statement(domain);
+        return new FundingInstruction(id,participant,direction,unsigned.amount,unsigned.signedAt,agentKeyId,unsigned.mlDsaSpki,unsigned.ecdsaSpki,
+            attestation,signer.signPq(s),signer.signEc(s));
     }
 
     /** Settlement agent side. */

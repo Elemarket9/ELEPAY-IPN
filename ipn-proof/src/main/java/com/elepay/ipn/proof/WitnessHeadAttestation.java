@@ -63,6 +63,19 @@ public record WitnessHeadAttestation(int shard,long sequence,String headHash,Ins
             signedAt.toString(),witnessKeyId).getBytes(StandardCharsets.US_ASCII);
     }
 
+    /** Outside witness side: sign a verified shard head using a hardware/token-backed signer. */
+    public static WitnessHeadAttestation issue(int shard,long sequence,byte[] headHash,Instant signedAt,String witnessKeyId,
+                                               PublicKey mlDsa,PublicKey ecdsa,String attestation,
+                                               com.elepay.ipn.kernel.ResponseSigningBackend signer,SigningDomain domain)throws GeneralSecurityException{
+        Objects.requireNonNull(headHash);
+        String hex=HexFormat.of().formatHex(headHash);
+        var unsigned=new WitnessHeadAttestation(shard,sequence,hex,signedAt,witnessKeyId,
+            mlDsa.getEncoded(),ecdsa.getEncoded(),attestation,new byte[1],new byte[1]);
+        byte[] s=unsigned.statement(domain);
+        return new WitnessHeadAttestation(shard,sequence,hex,signedAt,witnessKeyId,unsigned.mlDsaSpki,unsigned.ecdsaSpki,
+            attestation,signer.signPq(s),signer.signEc(s));
+    }
+
     /** Outside witness side: sign a verified shard head. */
     public static WitnessHeadAttestation issue(int shard,long sequence,byte[] headHash,Instant signedAt,String witnessKeyId,
                                                PublicKey mlDsa,PublicKey ecdsa,String attestation,

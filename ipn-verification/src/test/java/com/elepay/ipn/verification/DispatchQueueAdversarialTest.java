@@ -89,7 +89,7 @@ class DispatchQueueAdversarialTest extends AdversarialFixture {
 
     /** Copies one processed request {@code n} times as history (owner fixture; triggers bypassed, identifiers quoted). */
     private void copyProcessedHistory(String participant, UUID seed, int n) throws SQLException {
-        try (var c = owner.getConnection(); var s = c.createStatement()) {
+        try (var c = bulkOwner.getConnection(); var s = c.createStatement()) {
             c.setAutoCommit(false);
             s.execute("SET LOCAL session_replication_role=replica");
             s.execute("DROP TABLE IF EXISTS adv_dispatch_history");
@@ -111,10 +111,10 @@ class DispatchQueueAdversarialTest extends AdversarialFixture {
                 END $$""");
             c.commit();
         }
-        exec(owner, "ANALYZE authenticated_requests"); exec(owner, "ANALYZE dispatch_queue");
+        exec(bulkOwner, "ANALYZE authenticated_requests"); exec(bulkOwner, "ANALYZE dispatch_queue");
     }
     private void removeHistory() throws SQLException {
-        try (var c = owner.getConnection(); var s = c.createStatement()) {
+        try (var c = bulkOwner.getConnection(); var s = c.createStatement()) {
             c.setAutoCommit(false);
             s.execute("SET LOCAL session_replication_role=replica");
             for (String table : new String[]{"iso_processing_results", "ingress_inbox", "authenticated_requests"})

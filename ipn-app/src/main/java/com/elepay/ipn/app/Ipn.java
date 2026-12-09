@@ -57,11 +57,14 @@ public final class Ipn {
         ROLES.put("audit-export", SecurityAuditExport::main);
         ROLES.put("risk", FinancialRiskService::main);
         ROLES.put("operator", Main::main);                             // audit | sweep-overdue
+        ROLES.put("operator-production", Main::productionMain);        // IPN_ENV=production audit | sweep-overdue | erase-personal-data
         ROLES.put("release-preflight-production", com.elepay.ipn.operations.ReleaseAcceptance::main);
         ROLES.put("recovery-checkpoint-production", RecoveryCheckpoint::productionMain);
         ROLES.put("recovery-checkpoint", RecoveryCheckpoint::main);
         ROLES.put("scheme-authority", SchemeAuthorityTool::main);
+        ROLES.put("revocation-production", com.elepay.ipn.proof.ProductionRevocationTool::main);
         ROLES.put("onboarding-production", com.elepay.ipn.portal.ProductionOnboarding::main);
+        ROLES.put("settlement-agent-production", com.elepay.ipn.proof.ProductionSettlementAgent::main);
         ROLES.put("settlement-agent", com.elepay.ipn.proof.SettlementAgentTool::main);   // settlement account holder only: keygen | fund
         ROLES.put("identity-provider", com.elepay.ipn.proof.IdentityProviderTool::main); // development IVSP stand-in: keygen | verify
         ROLES.put("witness", com.elepay.ipn.witness.WitnessService::main);             // outside witness, not run by the IPN operator       // key custodian only: keygen | attest

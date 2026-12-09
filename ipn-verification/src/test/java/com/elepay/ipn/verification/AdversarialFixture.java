@@ -13,9 +13,16 @@ import org.postgresql.ds.PGSimpleDataSource;
 /** Shared setup for the adversarial JUnit tests: the owner (fixtures only), the restricted runtime, helpers. */
 abstract class AdversarialFixture {
     final PGSimpleDataSource owner = Database.dataSource("IPN_OWNER");
+    final PGSimpleDataSource bulkOwner = bulkOwner();
     final PGSimpleDataSource runtime = Database.dataSource("IPN_DB");
     final JdbcClearingStore store = new JdbcClearingStore(runtime);
     final TestMandates mandates = new TestMandates(owner);
+
+    private static PGSimpleDataSource bulkOwner() {
+        var ds = Database.dataSource("IPN_OWNER");
+        ds.setSocketTimeout(Math.toIntExact(com.elepay.ipn.kernel.Settings.get(com.elepay.ipn.kernel.Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS) / 1000));
+        return ds;
+    }
 
     /** Creates a participant with funds, idempotently (owner-only fixture, as banks are onboarded). */
     void participant(String id, String funds) throws SQLException {
