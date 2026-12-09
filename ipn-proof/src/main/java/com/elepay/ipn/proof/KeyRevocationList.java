@@ -58,6 +58,14 @@ public record KeyRevocationList(List<Entry> entries,Instant issuedAt,String auth
         return b.toString().getBytes(StandardCharsets.US_ASCII);
     }
 
+    /** Scheme authority side: sign a revocation list using a hardware/token-backed signer. */
+    public static KeyRevocationList issue(List<Entry> entries,Instant issuedAt,String authorityKeyId,
+                                          com.elepay.ipn.kernel.ResponseSigningBackend signer,SigningDomain domain)throws GeneralSecurityException{
+        var unsigned=new KeyRevocationList(entries,issuedAt,authorityKeyId,new byte[1],new byte[1]);
+        byte[] statement=unsigned.statement(domain);
+        return new KeyRevocationList(unsigned.entries,issuedAt,authorityKeyId,signer.signPq(statement),signer.signEc(statement));
+    }
+
     /** Scheme authority side: sign a revocation list under the given trust domain. */
     public static KeyRevocationList issue(List<Entry> entries,Instant issuedAt,String authorityKeyId,
                                           PrivateKey authorityPq,PrivateKey authorityEc,SigningDomain domain)throws GeneralSecurityException{

@@ -37,10 +37,24 @@ public record SettlementStatement(UUID id,String account,BigDecimal balance,Inst
         mlDsaSpki=mlDsaSpki.clone();ecdsaSpki=ecdsaSpki.clone();pqSignature=pqSignature.clone();ecSignature=ecSignature.clone();
     }
 
-    /** The exact bytes the settlement agent signs. */
-    public byte[] statement(){
-        return String.join("\n",domain(),id.toString(),account,balance.toPlainString(),asOf.toString(),signedAt.toString(),agentKeyId)
+    /** The exact bytes the settlement agent signs under the given trust domain. */
+    public byte[] statement(SigningDomain domain){
+        return String.join("\n",domain.statement("SETTLEMENT-STATEMENT"),id.toString(),account,balance.toPlainString(),asOf.toString(),signedAt.toString(),agentKeyId)
             .getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** The exact bytes the settlement agent signs. */
+    public byte[] statement(){return statement(SigningDomain.current());}
+
+    /** Settlement agent side (hardware/token-backed signer). */
+    public static SettlementStatement issue(UUID id,String account,BigDecimal balance,Instant asOf,String agentKeyId,
+                                            PublicKey mlDsa,PublicKey ecdsa,String attestation,
+                                            com.elepay.ipn.kernel.ResponseSigningBackend signer,SigningDomain domain)throws GeneralSecurityException{
+        Instant now=Instant.now();
+        var unsigned=new SettlementStatement(id,account,balance,asOf,now,agentKeyId,mlDsa.getEncoded(),ecdsa.getEncoded(),attestation,new byte[1],new byte[1]);
+        byte[] s=unsigned.statement(domain);
+        return new SettlementStatement(id,account,unsigned.balance,asOf,now,agentKeyId,unsigned.mlDsaSpki,unsigned.ecdsaSpki,
+            attestation,signer.signPq(s),signer.signEc(s));
     }
 
     /** Settlement agent side. */

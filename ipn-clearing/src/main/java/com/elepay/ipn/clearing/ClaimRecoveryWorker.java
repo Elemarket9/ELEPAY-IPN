@@ -97,8 +97,8 @@ public final class ClaimRecoveryWorker{
                     if(!backlog.equals(last))System.out.println("Claim recovery backlog: "+backlog);
                     last=backlog;lastSample=now;
                 }
-            }catch(SQLException failure){
-                System.err.println("Claim recovery unavailable: "+Objects.toString(failure.getSQLState(),"unknown"));
+            }catch(SQLException|RuntimeException failure){
+                System.err.println("Claim recovery unavailable: "+AuditLog.failureCode(failure));
                 // The next pass rechecks journal and recovery fences. No money operation is retried blindly.
             }
             Thread.sleep(poll);
