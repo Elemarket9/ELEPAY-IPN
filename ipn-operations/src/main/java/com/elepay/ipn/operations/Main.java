@@ -23,12 +23,12 @@ public final class Main {
 
     /** Production operator CLI: enforces production mode, preflight checks, and database network identity. */
     public static void productionMain(String[] args) throws SQLException {
+        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
+        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
         if (args.length != 1 || !(args[0].equals("audit") || args[0].equals("sweep-overdue") || args[0].equals("erase-personal-data"))) {
             System.err.println("Usage: operator-production audit | sweep-overdue | erase-personal-data");
             System.exit(2);
         }
-        Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
-        com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
         if (args[0].equals("audit")) {
             var db = Database.dataSource("IPN_RECOVERY_DB");
             try (var c = db.getConnection()) {

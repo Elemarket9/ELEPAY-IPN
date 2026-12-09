@@ -30,7 +30,8 @@ public final class ReleaseAcceptance {
                 WITH RECURSIVE groups AS (
                   SELECT oid FROM pg_roles WHERE rolname IN ('ipn_app','ipn_gateway','ipn_authority','ipn_finality',
                     'ipn_maker','ipn_checker','ipn_emergency','ipn_security_monitor','ipn_security_auditor',
-                    'ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness')
+                    'ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness',
+                    'ipn_claim_intake','ipn_claim_platform_reader','ipn_claim_webhook','ipn_telemetry_reader')
                 ), memberships(login,grp) AS (
                   SELECT oid,oid FROM groups
                   UNION SELECT m.member,x.grp FROM memberships x JOIN pg_auth_members m ON m.roleid=x.login
@@ -71,6 +72,14 @@ public final class ReleaseAcceptance {
                    AND NOT has_function_privilege('ipn_gateway','public.authority_record(text,uuid,text,jsonb)','EXECUTE')
                    AND NOT has_function_privilege('ipn_authority','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
                    AND NOT has_function_privilege('ipn_authority','public.ipn_decide(text,uuid,boolean)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_claim_intake','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_claim_intake','public.ipn_decide(text,uuid,boolean)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_claim_webhook','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_claim_webhook','public.ipn_decide(text,uuid,boolean)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_claim_platform_reader','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_claim_platform_reader','public.ipn_decide(text,uuid,boolean)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_telemetry_reader','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+                   AND NOT has_function_privilege('ipn_telemetry_reader','public.ipn_decide(text,uuid,boolean)','EXECUTE')
                 ORDER BY control
                 """);var r=p.executeQuery()){
                 while(r.next())checks.add(new Check(r.getString(1),Boolean.TRUE.equals(r.getObject(2))));

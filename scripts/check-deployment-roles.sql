@@ -15,27 +15,42 @@ BEGIN
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner
  WHERE n.nspname='public' AND p.prosecdef AND (r.rolcanlogin OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication);
  IF unsafe IS NOT NULL THEN RAISE EXCEPTION 'unsafe SECURITY DEFINER owner(s): %',unsafe; END IF;
+ -- Explicit membership graph, not superusers' implicit pg_has_role membership.
+ WITH RECURSIVE groups AS (
+  SELECT oid FROM pg_roles WHERE rolname IN ('ipn_app','ipn_gateway','ipn_authority','ipn_finality',
+    'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader',
+    'ipn_witness','ipn_claim_intake','ipn_claim_platform_reader','ipn_claim_webhook','ipn_telemetry_reader')
+ ), memberships(login,grp) AS (
+  SELECT oid,oid FROM groups
+  UNION SELECT m.member,x.grp FROM memberships x JOIN pg_auth_members m ON m.roleid=x.login
+ )
  SELECT string_agg(DISTINCT r.rolname,', ') INTO unsafe
- FROM pg_roles r WHERE r.rolcanlogin AND (
- pg_has_role(r.oid,'ipn_app','MEMBER') OR pg_has_role(r.oid,'ipn_gateway','MEMBER') OR pg_has_role(r.oid,'ipn_authority','MEMBER')
- OR pg_has_role(r.oid,'ipn_finality','MEMBER') OR pg_has_role(r.oid,'ipn_security_monitor','MEMBER')
- OR pg_has_role(r.oid,'ipn_security_auditor','MEMBER') OR pg_has_role(r.oid,'ipn_risk_worker','MEMBER')
- OR pg_has_role(r.oid,'ipn_risk_reader','MEMBER') OR pg_has_role(r.oid,'ipn_recovery_reader','MEMBER') OR pg_has_role(r.oid,'ipn_claim_intake','MEMBER') OR pg_has_role(r.oid,'ipn_claim_webhook','MEMBER'))
+ FROM pg_roles r WHERE r.rolcanlogin AND EXISTS(SELECT 1 FROM memberships m WHERE m.login=r.oid)
  AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication
  OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_has_role(r.oid,c.relowner,'MEMBER'))
  OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prosecdef AND pg_has_role(r.oid,p.proowner,'MEMBER'))
  OR has_schema_privilege(r.oid,'public','CREATE'));
  IF unsafe IS NOT NULL THEN RAISE EXCEPTION 'runtime inherits ownership or administrative privileges: %',unsafe; END IF;
- SELECT string_agg(r.rolname,', ') INTO unsafe FROM pg_roles r WHERE r.rolcanlogin AND
- (SELECT count(*) FROM pg_roles g WHERE g.rolname IN ('ipn_app','ipn_gateway','ipn_authority','ipn_finality',
+ WITH RECURSIVE groups AS (
+  SELECT oid FROM pg_roles WHERE rolname IN ('ipn_app','ipn_gateway','ipn_authority','ipn_finality',
     'ipn_maker','ipn_checker','ipn_emergency','ipn_security_monitor','ipn_security_auditor',
-    'ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness','ipn_claim_intake','ipn_claim_webhook')
-  AND pg_has_role(r.oid,g.oid,'MEMBER'))>1;
+    'ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness',
+    'ipn_claim_intake','ipn_claim_platform_reader','ipn_claim_webhook','ipn_telemetry_reader')
+ ), memberships(login,grp) AS (
+  SELECT oid,oid FROM groups
+  UNION SELECT m.member,x.grp FROM memberships x JOIN pg_auth_members m ON m.roleid=x.login
+ )
+ SELECT string_agg(r.rolname,', ') INTO unsafe FROM pg_roles r WHERE r.rolcanlogin AND
+ (SELECT count(DISTINCT m.grp) FROM memberships m WHERE m.login=r.oid)>1;
  IF unsafe IS NOT NULL THEN RAISE EXCEPTION 'overlapping service or governance roles: %',unsafe; END IF;
  IF has_function_privilege('ipn_claim_webhook','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
  OR has_function_privilege('ipn_claim_webhook','public.ipn_decide(text,uuid,boolean)','EXECUTE')
  OR has_function_privilege('ipn_claim_intake','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
  OR has_function_privilege('ipn_claim_intake','public.ipn_decide(text,uuid,boolean)','EXECUTE')
+ OR has_function_privilege('ipn_claim_platform_reader','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+ OR has_function_privilege('ipn_claim_platform_reader','public.ipn_decide(text,uuid,boolean)','EXECUTE')
+ OR has_function_privilege('ipn_telemetry_reader','public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+ OR has_function_privilege('ipn_telemetry_reader','public.ipn_decide(text,uuid,boolean)','EXECUTE')
  OR has_function_privilege('ipn_app','public.authority_record(text,uuid,text,jsonb)','EXECUTE')
  OR has_function_privilege('ipn_gateway','public.authority_record(text,uuid,text,jsonb)','EXECUTE')
  OR has_function_privilege('ipn_authority','public.ipn_decide(text,uuid,boolean)','EXECUTE')
