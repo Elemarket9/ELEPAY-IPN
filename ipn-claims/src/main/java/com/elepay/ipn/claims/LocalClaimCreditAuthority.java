@@ -37,7 +37,7 @@ public final class LocalClaimCreditAuthority{
                         var keys=new HybridVerifier.Keys(r.receiver(),r.keyId(),KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(row.getBytes("ml_dsa"))),
                             KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(row.getBytes("ecdsa"))),instant(row,"valid_from"),instant(row,"valid_until"),false);
                         if(!r.verify(row.getString("intent_digest"),row.getString("account_digest"),row.getBigDecimal("amount"),instant(row,"dispatched_at"),
-                            keys,KeyAttestation.decode(row.getString("attestation")),anchor,domain,instant(row,"checked_at"),ps,es))
+                            keys,KeyAttestation.decode(row.getString("attestation"),domain),anchor,domain,instant(row,"checked_at"),ps,es))
                             throw new GeneralSecurityException("local credit evidence rejected");
                     }
                 }

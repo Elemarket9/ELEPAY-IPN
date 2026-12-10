@@ -33,11 +33,11 @@ public final class ClaimFxAuthority{
                             KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(row.getBytes("ml_dsa"))),
                             KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(row.getBytes("ecdsa"))),
                             instant(row,"valid_from"),instant(row,"valid_until"),false);
-                        var att=KeyAttestation.decode(row.getString("attestation"));
+                        var att=KeyAttestation.decode(row.getString("attestation"),domain);
                         expires=offer.expires();Instant ttl=offer.issued().plusSeconds(row.getInt("ttl_seconds"));
                         if(ttl.isBefore(expires))expires=ttl;if(keys.validUntil().isBefore(expires))expires=keys.validUntil();
                         if(offer.issued().isAfter(now)||!now.isBefore(expires)||request.sourceAmount().stripTrailingZeros().scale()>row.getInt("source_scale")||
-                            !att.signedBy(anchor)||!att.covers(keys.participant(),keys.keyId(),keys.mlDsa(),keys.ecdsa(),offer.issued())||
+                            !att.signedBy(anchor,domain)||!att.covers(keys.participant(),keys.keyId(),keys.mlDsa(),keys.ecdsa(),offer.issued())||
                             !att.covers(keys.participant(),keys.keyId(),keys.mlDsa(),keys.ecdsa(),now)||
                             !new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC),domain).verify(offer.partner(),keys,
                                 ClaimFxQuote.message(request,offer.partner(),offer.keyId(),offer.partnerReference(),offer.rate(),offer.issued(),offer.expires(),domain),

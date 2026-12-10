@@ -426,3 +426,136 @@ test("claim submission only accepts original request reference and correlated re
  assert.throws(()=>parseClaimSubmissionReceipt(p,"TEST-A","lookup",id));
  assert.throws(()=>parseClaimSubmissionReceipt(p,"TEST-B","redeem",id),ScopeError);
 });
+
+test("session config overrides validate bounds and preserve minimal legacy fixture defaults",()=>{
+ const legacy=parseSession(fixture(),base);
+ assert.equal(legacy.settlementCurrency,"GHS");
+ assert.equal(legacy.identitySchemeLabel,"National ID");
+ assert.equal(legacy.requestTimeoutMs,15000);
+ assert.equal(legacy.telemetryMode,"metrics");
+ assert.equal(legacy.limits.maxBatchItems,100);
+ assert.equal(legacy.taxonomies.institutionTypes.length,4);
+
+ const custom=parseSession({...fixture(),settlementCurrency:"NGN",identitySchemeLabel:"NIN",requestTimeoutMs:25000,telemetryMode:"signed",
+  limits:{maxBatchItems:250,maxTelemetrySources:128,maxClearingLanes:128,maxTableRows:2},
+  taxonomies:{institutionTypes:[{code:"MFB",label:"Microfinance bank"},"BANK"],payoutPurposes:["REMITTANCE","CUSTOM_PAYOUT"]}},base);
+ assert.equal(custom.settlementCurrency,"NGN");
+ assert.equal(custom.identitySchemeLabel,"NIN");
+ assert.equal(custom.requestTimeoutMs,25000);
+ assert.equal(custom.telemetryMode,"signed");
+ assert.equal(custom.limits.maxBatchItems,250);
+ assert.equal(custom.limits.maxTelemetrySources,128);
+ assert.equal(custom.limits.maxClearingLanes,128);
+ assert.equal(custom.limits.maxTableRows,2);
+ assert.deepEqual(custom.taxonomies.institutionTypes.map(t=>t.code),["MFB","BANK"]);
+ assert.equal(custom.taxonomies.institutionTypes[1].label,"Bank");
+ assert.deepEqual(custom.taxonomies.payoutPurposes,["REMITTANCE","CUSTOM_PAYOUT"]);
+
+ // Invalid config rejections
+ for(const bad of [
+  {settlementCurrency:"ngn"},{settlementCurrency:"US"},{settlementCurrency:"1234"},
+  {identitySchemeLabel:""},{identitySchemeLabel:"A".repeat(65)},
+  {requestTimeoutMs:999},{requestTimeoutMs:180001},{requestTimeoutMs:15000.5},
+  {telemetryMode:"unknown"},
+  {limits:{unknownLimit:10}},{limits:{maxBatchItems:0}},{limits:{maxBatchItems:1001}},
+  {limits:{minReceiptWindowSeconds:500,maxReceiptWindowSeconds:100}},
+  {taxonomies:{unknownTax:[]}},{taxonomies:{institutionTypes:[]}},{taxonomies:{institutionTypes:["BANK","BANK"]}},
+  {taxonomies:{payoutPurposes:["bad-case"]}}
+ ])assert.throws(()=>parseSession({...fixture(),...bad},base));
+});
+
+test("multi-currency support across claim, local dispatch, platform status, FX and receipts",async()=>{
+ const {parsePlatformStatus,fxRequest,parseFxRequestReceipt,parsePayoutReceipt,parseBatchSubmitReceipt,caseSubmission,sectionFields,inquirySpec}=await import("./portal-model.mjs");
+ const ngn=parseSession({...fixture(),settlementCurrency:"NGN",identitySchemeLabel:"NIN",
+  taxonomies:{institutionTypes:[{code:"MFB",label:"Microfinance bank"}],payoutPurposes:["REMITTANCE","CUSTOM_PAYOUT"]}},base);
+ const usd=parseSession({...fixture(),settlementCurrency:"USD"},base);
+ const id="12345678-1234-1234-1234-123456789abc",claim="12345678-1234-1234-1234-123456789abd",ref="12345678-1234-1234-1234-123456789abe",at="2026-01-01T00:00:00Z";
+
+ // Section fields & inquiry labels
+ assert.equal(sectionFields("statistics","NGN").find(f=>f[0]==="settled_value")[1],"Settled value (NGN)");
+ assert.equal(inquirySpec("claimStatus","NIN").title,"NIN redemption status");
+ assert.match(inquirySpec("claimStatus","NIN").description,/NIN number/);
+
+ // Custom institution type
+ assert.equal(caseSubmission(id,"MFB-1","MFB","REG/99",ngn),"submit|"+id+"|MFB-1|MFB|REG/99");
+ assert.throws(()=>caseSubmission(id,"MFB-1","BANK","REG/99",ngn));
+
+ // Claim status & local dispatch with NGN (reject GHS mismatch)
+ const csData={claimId:claim,attemptId:id,receiver:"BANK-A",amount:"25.0000",currency:"NGN",route:"LOCAL",state:"AUTHORIZED",usableUntil:"2026-01-01T00:05:00Z",paidAt:null};
+ const csEnv=d=>({schema:"ipn-portal-native-inquiry-v1",scope:"TEST-A",kind:"claimStatus",reference:id,nativeStatus:200,asOf:at,nativeBodyBase64:btoa(JSON.stringify(d))});
+ assert.equal(parseInquiry("claimStatus",csEnv(csData),"TEST-A",id,ngn).fields.find(f=>f[0]==="Claim amount")[1],"NGN 25.0000");
+ assert.throws(()=>parseInquiry("claimStatus",csEnv({...csData,currency:"GHS"}),"TEST-A",id,ngn));
+
+ const ldEnv=d=>({schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimLocalDispatch",reference:id,asOf:at,outcome:"found",data:d});
+ const ldData={claimId:claim,attemptId:id,receiver:"BANK-A",amount:"100.0000",currency:"NGN",dispatchedAt:at,postUntil:null,action:"INQUIRY_ONLY",state:"LOCAL_PENDING"};
+ assert.equal(parseInquiry("claimLocalDispatch",ldEnv(ldData),"TEST-A",id,ngn).fields.find(f=>f[0]==="Amount")[1],"NGN 100.0000");
+ assert.throws(()=>parseInquiry("claimLocalDispatch",ldEnv({...ldData,currency:"GHS"}),"TEST-A",id,ngn));
+
+ // Claim lookup with NGN and custom payout purpose
+ const lookupEnv={schema:"ipn-portal-inquiry-v1",scope:"TEST-A",kind:"claimResult",reference:id,asOf:at,outcome:"found",
+  data:{processing:"COMPLETE",requestId:id,operation:"ipn.claim.lookup",outcome:"COMPLETED",error:null,
+   result:{lookupId:id,claims:[{claimId:claim,platform:"PLAT-1",amount:"50.0000",currency:"NGN",purpose:"CUSTOM_PAYOUT",expiresAt:at}],nextAfter:null}}};
+ assert.equal(parseInquiry("claimResult",lookupEnv,"TEST-A",id,ngn).claims[0][2],"NGN 50.0000");
+ assert.throws(()=>parseInquiry("claimResult",lookupEnv,"TEST-A",id,usd));
+
+ // FX request rejects domestic NGN and accepts GHS as foreign source
+ assert.throws(()=>fxRequest(id,claim,ref,"NGN","100.00",ngn));
+ const fxCmd=fxRequest(id,claim,ref,"GHS","100.00",ngn);
+ const fxBody={quoteId:id,claimId:claim,reference:ref,sourceCurrency:"GHS",sourceAmount:"100.0000",targetCurrency:"NGN",rate:"105.5000",grossAmount:"10550.0000",markupBps:50,markupAmount:"52.7500",netAmount:"10497.2500",expiresAt:at,status:"QUOTED"};
+ const fxEnv={schema:"ipn-platform-status-v1",scope:"TEST-A",reference:id,kind:"fx",asOf:at,outcome:"found",bodyBase64:btoa(JSON.stringify(fxBody))};
+ const fxParsed=parseFxRequestReceipt(fxEnv,"TEST-A",fxCmd,ngn);
+ assert.equal(fxParsed.fields.find(f=>f[0]==="Rate (NGN per source unit)")[1],"105.5000");
+ assert.equal(fxParsed.fields.find(f=>f[0]==="Gross NGN")[1],"10550.0000");
+ assert.equal(fxParsed.fields.find(f=>f[0]==="Net NGN")[1],"10497.2500");
+
+ // Payout & batch receipts with USD + LOCAL_NONCREDIT_ATTESTED
+ const pBody={claimId:claim,amount:"42.0000",currency:"USD",expiresAt:at,status:"LOCAL_NONCREDIT_ATTESTED"};
+ const pEnv=(kind,reference,body)=>({schema:"ipn-platform-status-v1",scope:"TEST-A",reference,kind,asOf:at,outcome:"found",bodyBase64:btoa(JSON.stringify(body))});
+ const pStatus=parsePlatformStatus(pEnv("payout",ref,pBody),"TEST-A",ref,"payout",usd);
+ assert.equal(pStatus.fields.find(f=>f[0]==="Amount")[1],"USD 42.0000");
+ assert.equal(pStatus.fields.find(f=>f[0]==="Meaning")[1],"Not credited; funds remain held, no retry");
+ assert.equal(parsePayoutReceipt(pEnv("payout",ref,pBody),"TEST-A",claim,ref,"42.00",at,usd).absent,false);
+ assert.throws(()=>parsePayoutReceipt(pEnv("payout",ref,pBody),"TEST-A",claim,ref,"42.00",at,ngn));
+ const bBody={batchId:id,items:[{ordinal:1,reference:ref,payout:pBody}]};
+ const bStatus=parseBatchSubmitReceipt(pEnv("batch",id,bBody),"TEST-A",id,[{claim,ref,amount:"42.00",expiry:at}],usd);
+ assert.equal(bStatus.rows[0][4],"LOCAL_NONCREDIT_ATTESTED");
+ assert.equal(bStatus.rows[0][5],"Not credited; funds remain held, no retry");
+});
+
+test("dynamic telemetry histogram buckets and M2 ISO operations",async()=>{
+ const {parseNetworkTelemetry}=await import("./portal-model.mjs");
+ const asOf="2026-01-01T00:00:01Z";
+ const customHist=[{le:"0.005",count:"2"},{le:"0.05",count:"8"},{le:"0.5",count:"19"},{le:"5.0",count:"20"},{le:"+Inf",count:"20"}];
+ const makeReceipt=op=>({operation:op,completed:"20",failed:"0",le_5ms:"4",le_50ms:"18",le_250ms:"19",le_2s:"20",latency_seconds_sum:"0.8"});
+ const source={source:"gateway-a",role:"gateway",observedAt:"2026-01-01T00:00:00Z",health:"UP",pool:null,processHistogram:customHist,receiptWindowSeconds:"10",
+  receipts:["pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014"].map(makeReceipt)};
+ const env=s=>({schema:"ipn-portal-observation-v1",scope:"TEST-A",section:"network-telemetry",asOf,dataBase64:btoa(JSON.stringify({schema:"ipn-network-telemetry-v1",startedAt:"2026-01-01T00:00:00Z",sources:[s]}))});
+ const parsed=parseNetworkTelemetry(env(source),"TEST-A").sources[0];
+ assert.deepEqual(parsed.process.latency,["≤ 500 ms","≤ 500 ms","≤ 5000 ms","≤ 5000 ms"]);
+ assert.equal(parsed.receipts.length,8);
+ assert.equal(parsed.receipts[4].operation,"camt.056");
+ assert.equal(parsed.receipts[6].operation,"pain.013");
+ assert.deepEqual(parsed.receipts[0].latency,["≤ 50 ms","≤ 250 ms","≤ 2000 ms","≤ 2000 ms"]);
+
+ // Reject non-monotonic le, missing +Inf, decreasing counts, duplicate receipt threshold, unknown receipt key
+ assert.throws(()=>parseNetworkTelemetry(env({...source,processHistogram:[{le:"0.5",count:"1"},{le:"0.1",count:"2"},{le:"+Inf",count:"2"}]}),"TEST-A"));
+ assert.throws(()=>parseNetworkTelemetry(env({...source,processHistogram:[{le:"0.1",count:"1"},{le:"0.5",count:"2"}]}),"TEST-A"));
+ assert.throws(()=>parseNetworkTelemetry(env({...source,processHistogram:[{le:"0.1",count:"5"},{le:"0.5",count:"4"},{le:"+Inf",count:"5"}]}),"TEST-A"));
+ assert.throws(()=>parseNetworkTelemetry(env({...source,receipts:[{...makeReceipt("pacs.008"),le_1000ms:"20",le_1s:"20"}]}),"TEST-A"));
+ assert.throws(()=>parseNetworkTelemetry(env({...source,receipts:[{...makeReceipt("pacs.008"),extraField:"1"}]}),"TEST-A"));
+});
+
+test("parseSection falls back to settlementCurrency when omitted and preserves explicit currency",()=>{
+ const usd=parseSession({...fixture(),settlementCurrency:"USD"},base);
+ const asOf="2026-01-01T00:00:00Z";
+ const metricsOmitted={schema:"ipn-portal-data-v1",scope:"TEST-A",asOf,data:{available:"5500.2500",reserved:"100.0000"}};
+ const metricsExplicit={schema:"ipn-portal-data-v1",scope:"TEST-A",asOf,data:{available:"5500.2500",reserved:"100.0000",currency:"EUR"}};
+ assert.equal(parseSection("liquidity",metricsOmitted,"TEST-A","0",usd).currency,"USD");
+ assert.equal(parseSection("liquidity",metricsExplicit,"TEST-A","0",usd).currency,"EUR");
+ const tableOmitted={schema:"ipn-portal-data-v1",scope:"TEST-A",asOf,data:{events:[{sequence:"1",amount:"42.0000"}],nextCursor:"1"}};
+ const tableExplicit={schema:"ipn-portal-data-v1",scope:"TEST-A",asOf,data:{currency:"EUR",events:[{sequence:"1",amount:"42.0000"}],nextCursor:"1"}};
+ assert.equal(parseSection("events",tableOmitted,"TEST-A","0",usd).currency,"USD");
+ assert.equal(parseSection("events",tableExplicit,"TEST-A","0",usd).currency,"EUR");
+});
+
+

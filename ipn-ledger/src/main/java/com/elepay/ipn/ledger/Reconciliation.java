@@ -2,6 +2,7 @@ package com.elepay.ipn.ledger;
 
 import com.elepay.ipn.kernel.JournalDigest;
 import com.elepay.ipn.kernel.ProtocolLimits;
+import com.elepay.ipn.kernel.Settings;
 import java.math.BigDecimal;
 import java.security.MessageDigest;
 import java.sql.Connection;
@@ -26,7 +27,7 @@ final class Reconciliation {
             var seen = new java.util.HashMap<Integer,Long>();
             var previous = new java.util.HashMap<Integer,byte[]>();
             try (var statement = c.prepareStatement("SELECT * FROM journal ORDER BY shard,shard_seq")) {
-                statement.setFetchSize(512);
+                statement.setFetchSize(Settings.getInt(Settings.Key.RECONCILIATION_FETCH_SIZE));
                 try (var rows = statement.executeQuery()) {
                     while (rows.next()) {
                         int shard = rows.getInt("shard");

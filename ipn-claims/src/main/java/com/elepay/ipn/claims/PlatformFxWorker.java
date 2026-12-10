@@ -53,16 +53,25 @@ public final class PlatformFxWorker{
         var anchor=TrustAnchor.load(PlatformClaimService.req(p,"anchor.key.id"),Path.of(PlatformClaimService.req(p,"anchor.pq.file")),
             Path.of(PlatformClaimService.req(p,"anchor.ec.file")));
         String partner=PlatformClaimService.req(p,"partner.id");
-        int limit=PlatformClaimService.integer(p,"page.size",1,100);
-        int poll=PlatformClaimService.integer(p,"poll.millis",100,60000);
-        int timeout=PlatformClaimService.integer(p,"partner.timeout.seconds",1,60);
-        var worker=new PlatformFxWorker(Database.dataSource("IPN_AUTHORITY_DB"),domain,anchor);
-        try(var http=new HttpClaimFxPartner(URI.create(PlatformClaimService.req(p,"partner.endpoint")),partner,PlatformClaimService.tls(p),Duration.ofSeconds(timeout),domain)){
+        int maxLimit=Math.min(100,(int)Settings.Key.CLAIM_FX_BATCH.max());
+        int limit=PlatformClaimService.integerOrDefault(p,"page.size",Math.min(100,Settings.getInt(Settings.Key.CLAIM_FX_BATCH)),1,maxLimit);
+        int poll=PlatformClaimService.integerOrDefault(p,"poll.millis",Settings.getInt(Settings.Key.CLAIM_FX_POLL_MS),
+            (int)Settings.Key.CLAIM_FX_POLL_MS.min(),(int)Settings.Key.CLAIM_FX_POLL_MS.max());
+        int timeout=PlatformClaimService.integerOrDefault(p,"partner.timeout.seconds",Settings.getInt(Settings.Key.CLAIM_FX_TIMEOUT_SECONDS),
+            (int)Settings.Key.CLAIM_FX_TIMEOUT_SECONDS.min(),(int)Settings.Key.CLAIM_FX_TIMEOUT_SECONDS.max());
+        Thread main=Thread.currentThread();
+        Runtime.getRuntime().addShutdownHook(new Thread(main::interrupt));
+        try(var db=Database.pooled("IPN_AUTHORITY_DB","platform-fx",Settings.getInt(Settings.Key.POOL_AUTHORITY));
+            var health=HealthServer.startIfConfigured("platform-fx",Map.of("database",HealthServer.database(db)),()->Database.poolMetrics(db));
+            var http=new HttpClaimFxPartner(URI.create(PlatformClaimService.req(p,"partner.endpoint")),partner,PlatformClaimService.tls(p),Duration.ofSeconds(timeout),domain)){
+            if(health!=null)System.out.println("Platform FX health endpoint active on port "+health.port());
+            var worker=new PlatformFxWorker(db,domain,anchor);
             while(!Thread.currentThread().isInterrupted()){
                 try{var result=worker.runOnce(partner,http,limit);if(result.examined()>0)System.out.println("FX quote pass: "+result);}
                 catch(InterruptedException e){Thread.currentThread().interrupt();break;}
                 catch(Exception e){System.err.println("FX quote pass unavailable: "+AuditLog.failureCode(e));}
-                Thread.sleep(poll);
+                try{Thread.sleep(poll);}
+                catch(InterruptedException e){Thread.currentThread().interrupt();break;}
             }
         }
     }

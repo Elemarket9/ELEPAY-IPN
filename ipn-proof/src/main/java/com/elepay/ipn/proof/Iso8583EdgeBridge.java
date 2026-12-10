@@ -1,5 +1,6 @@
 package com.elepay.ipn.proof;
 
+import com.elepay.ipn.iso.IsoEnvelope;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.iso.iso8583.Iso8583Message;
 import com.elepay.ipn.iso.iso8583.Iso8583Translator;
@@ -9,7 +10,6 @@ import com.elepay.ipn.kernel.ProtocolLimits;
 import com.elepay.ipn.kernel.Settings;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -20,11 +20,10 @@ import java.security.GeneralSecurityException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
-import java.util.regex.Matcher;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
@@ -42,9 +41,10 @@ import javax.net.ssl.SSLSocket;
  */
 public final class Iso8583EdgeBridge {
     public static final String PROC_COP_ENQUIRY = "300000";
-    private static final Pattern JSON_OUTCOME = Pattern.compile("\"outcome\":\"([A-Z_]+)\"");
-    private static final Pattern JSON_NAME = Pattern.compile("\"name\":\"([^\"]*)\"");
-    private static final Pattern JSON_REQ_ID = Pattern.compile("\"requestId\":\"([0-9a-f-]{36})\"");
+    /** Maximum 2-byte unsigned length-prefixed ISO 8583 frame payload size. */
+    public static final int MAX_FRAME_BYTES = Math.min(65535, ProtocolLimits.MAX_MESSAGE_BYTES);
+    private static final Pattern OUTCOME_VALUE = Pattern.compile("[A-Z_]+");
+    private static final Pattern REQ_ID_VALUE = Pattern.compile("[0-9a-f-]{36}");
 
     /** Abstraction over {@link ParticipantClient} for clean testing and live mTLS transport. */
     @FunctionalInterface
@@ -60,6 +60,7 @@ public final class Iso8583EdgeBridge {
     }
 
     private final String participant;
+    private final IsoEnvelope envelope;
     private final Iso8583Translator translator;
     private final GatewayTransport gateway;
     private final Clock clock;
@@ -80,8 +81,10 @@ public final class Iso8583EdgeBridge {
         if (pinnedPeerSha256 != null && !pinnedPeerSha256.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("pinned peer SHA-256 must be 64 lowercase hex characters");
         }
+        Objects.requireNonNull(profile, "profile");
         this.participant = participant;
-        this.translator = new Iso8583Translator(Objects.requireNonNull(profile, "profile"));
+        this.envelope = new IsoEnvelope(profile);
+        this.translator = new Iso8583Translator(profile);
         this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.pinnedPeerSha256 = pinnedPeerSha256;
@@ -131,11 +134,14 @@ public final class Iso8583EdgeBridge {
             var meta = new LinkedHashMap<String, String>();
             meta.put("OP", translated.operation());
             meta.put("MSGID", translated.messageId());
-            String reqId = extract(JSON_REQ_ID, new String(reply.body(), StandardCharsets.UTF_8));
-            if (reqId != null) meta.put("REQ_ID", reqId);
+            String reqId = extractJsonString(new String(reply.body(), StandardCharsets.UTF_8), "requestId");
+            if (reqId != null && REQ_ID_VALUE.matcher(reqId).matches()) meta.put("REQ_ID", reqId);
             return buildReply(responseMti, request, respCode, Iso8583Translator.encodePrivateData(meta));
         } catch (ClearingException | IllegalArgumentException e) {
             return buildReply(responseMti, request, "30", "ERR=INVALID_MESSAGE");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return buildReply(responseMti, request, "96", "ERR=GATEWAY_UNAVAILABLE");
         } catch (Exception e) {
             return buildReply(responseMti, request, "96", "ERR=GATEWAY_UNAVAILABLE");
         }
@@ -146,8 +152,21 @@ public final class Iso8583EdgeBridge {
             String operation, String sender, byte[] packedEnvelope, SwitchPeer peerSwitch) throws Exception {
         ParticipantProtocol.validateActor(sender);
         Objects.requireNonNull(peerSwitch, "peerSwitch");
-        Instant now = clock.instant();
-        Iso8583Message outboundToPeer = translator.envelopeToIso8583(operation, sender, now, packedEnvelope);
+        IsoEnvelope.Header header = envelope.readHeader(IsoEnvelope.unpack(packedEnvelope).header());
+        return processInboundDelivery(operation, sender, header.created(), packedEnvelope, peerSwitch);
+    }
+
+    /**
+     * Handles an inbound ISO 20022 delivery using an explicit admission/envelope timestamp for BAH-vs-Document
+     * verification while stamping outbound ISO 8583 and pacs.002 messages with the current bridge clock.
+     */
+    public ParticipantClient.VerifiedResponse processInboundDelivery(
+            String operation, String sender, Instant envelopeTimestamp, byte[] packedEnvelope, SwitchPeer peerSwitch) throws Exception {
+        ParticipantProtocol.validateActor(sender);
+        Objects.requireNonNull(envelopeTimestamp, "envelopeTimestamp");
+        Objects.requireNonNull(peerSwitch, "peerSwitch");
+        IsoProfile.Message parsed = envelope.verify(operation, sender, envelopeTimestamp, packedEnvelope);
+        Iso8583Message outboundToPeer = translator.toIso8583(parsed, sender, clock.instant());
         if (!participant.equals(outboundToPeer.field(33))) {
             throw new ClearingException("inbound_receiver_mismatch");
         }
@@ -182,13 +201,24 @@ public final class Iso8583EdgeBridge {
         server.setNeedClientAuth(true);
         while (!Thread.currentThread().isInterrupted() && !server.isClosed()) {
             Socket client = server.accept();
-            workers.execute(() -> {
-                try (client) {
-                    serveConnection(client);
-                } catch (IOException | RuntimeException ignored) {
-                    // Fail closed: malformed, unauthenticated, or timed-out client connections are dropped.
+            try {
+                workers.execute(() -> {
+                    try (client) {
+                        serveConnection(client);
+                    } catch (IOException | RuntimeException ignored) {
+                        // Fail closed: malformed, unauthenticated, or timed-out client connections are dropped.
+                    }
+                });
+            } catch (RejectedExecutionException rejected) {
+                try {
+                    client.close();
+                } catch (IOException ignored) {
+                    // Best-effort close on overload or shutdown.
                 }
-            });
+                if (workers.isShutdown()) {
+                    break;
+                }
+            }
         }
     }
 
@@ -219,7 +249,7 @@ public final class Iso8583EdgeBridge {
     public static byte[] readFrame(InputStream in) throws IOException {
         var dis = new DataInputStream(in);
         int len = dis.readUnsignedShort();
-        if (len == 0 || len > ProtocolLimits.MAX_MESSAGE_BYTES) {
+        if (len == 0 || len > MAX_FRAME_BYTES) {
             throw new IOException("Invalid ISO 8583 frame length: " + len);
         }
         byte[] buf = new byte[len];
@@ -228,7 +258,7 @@ public final class Iso8583EdgeBridge {
     }
 
     public static void writeFrame(OutputStream out, byte[] payload) throws IOException {
-        if (payload == null || payload.length == 0 || payload.length > ProtocolLimits.MAX_MESSAGE_BYTES) {
+        if (payload == null || payload.length == 0 || payload.length > MAX_FRAME_BYTES) {
             throw new IOException("Invalid ISO 8583 frame payload length");
         }
         var dos = new DataOutputStream(out);
@@ -245,9 +275,12 @@ public final class Iso8583EdgeBridge {
         byte[] body = (target + "|" + acct).getBytes(StandardCharsets.US_ASCII);
         var reply = gateway.submit(ParticipantClient.Operation.COP_REQUEST, body);
         String json = new String(reply.body(), StandardCharsets.UTF_8);
-        String outcome = extract(JSON_OUTCOME, json);
+        String outcome = extractJsonString(json, "outcome");
+        if (outcome != null && !OUTCOME_VALUE.matcher(outcome).matches()) {
+            outcome = null;
+        }
         if ("FOUND".equals(outcome)) {
-            String name = sanitizePrivateValue(extract(JSON_NAME, json));
+            String name = sanitizePrivateValue(extractJsonString(json, "name"));
             var meta = new LinkedHashMap<String, String>();
             meta.put("OUTCOME", "FOUND");
             if (!name.isEmpty()) meta.put("NAME", name);
@@ -341,8 +374,90 @@ public final class Iso8583EdgeBridge {
         };
     }
 
-    private static String extract(Pattern p, String text) {
-        Matcher m = p.matcher(text);
-        return m.find() ? m.group(1) : null;
+    static String extractJsonString(String json, String field) {
+        if (json == null || field == null) return null;
+        int len = json.length();
+        int depth = 0;
+        int i = 0;
+        while (i < len) {
+            char c = json.charAt(i);
+            if (c == '{' || c == '[') {
+                depth++;
+                i++;
+            } else if (c == '}' || c == ']') {
+                depth--;
+                i++;
+            } else if (c == '"') {
+                var key = parseJsonString(json, i);
+                if (key == null) return null;
+                i = key.nextIndex();
+                while (i < len && Character.isWhitespace(json.charAt(i))) i++;
+                if (i < len && json.charAt(i) == ':') {
+                    i++;
+                    while (i < len && Character.isWhitespace(json.charAt(i))) i++;
+                    if (depth == 1 && field.equals(key.value())) {
+                        if (i < len && json.charAt(i) == '"') {
+                            var val = parseJsonString(json, i);
+                            return val == null ? null : val.value();
+                        }
+                        return null;
+                    }
+                    if (i < len && json.charAt(i) == '"') {
+                        var skipped = parseJsonString(json, i);
+                        if (skipped == null) return null;
+                        i = skipped.nextIndex();
+                    }
+                }
+            } else {
+                i++;
+            }
+        }
+        return null;
+    }
+
+    private record ParsedJsonString(String value, int nextIndex) {}
+
+    private static ParsedJsonString parseJsonString(String json, int startQuote) {
+        int len = json.length();
+        if (startQuote >= len || json.charAt(startQuote) != '"') return null;
+        var sb = new StringBuilder();
+        int i = startQuote + 1;
+        while (i < len) {
+            char c = json.charAt(i++);
+            if (c == '"') {
+                return new ParsedJsonString(sb.toString(), i);
+            }
+            if (c == '\\') {
+                if (i >= len) return null;
+                char esc = json.charAt(i++);
+                switch (esc) {
+                    case '"' -> sb.append('"');
+                    case '\\' -> sb.append('\\');
+                    case '/' -> sb.append('/');
+                    case 'b' -> sb.append('\b');
+                    case 'f' -> sb.append('\f');
+                    case 'n' -> sb.append('\n');
+                    case 'r' -> sb.append('\r');
+                    case 't' -> sb.append('\t');
+                    case 'u' -> {
+                        if (i + 4 > len) return null;
+                        int code = 0;
+                        for (int j = 0; j < 4; j++) {
+                            int d = Character.digit(json.charAt(i + j), 16);
+                            if (d < 0) return null;
+                            code = (code << 4) | d;
+                        }
+                        sb.append((char) code);
+                        i += 4;
+                    }
+                    default -> { return null; }
+                }
+            } else if (c < 0x20) {
+                return null;
+            } else {
+                sb.append(c);
+            }
+        }
+        return null;
     }
 }

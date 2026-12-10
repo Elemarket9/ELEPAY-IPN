@@ -25,6 +25,7 @@ public final class Main {
     public static void productionMain(String[] args) throws SQLException {
         Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
         com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        Settings.validate();
         if (args.length != 1 || !(args[0].equals("audit") || args[0].equals("sweep-overdue") || args[0].equals("erase-personal-data"))) {
             System.err.println("Usage: operator-production audit | sweep-overdue | erase-personal-data");
             System.exit(2);

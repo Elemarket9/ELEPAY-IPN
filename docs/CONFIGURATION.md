@@ -33,6 +33,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_POOL_FINALITY` | 2 | 1–8 | Connection pool size of the finality service. Must not exceed its login connection limit. |
 | `IPN_POOL_SECURITY_MONITOR` | 2 | 1–8 | Connection pool size of the security monitor. Must not exceed its login connection limit. |
 | `IPN_POOL_RISK` | 2 | 1–8 | Connection pool size of the financial risk worker. Must not exceed its login connection limit. |
+| `IPN_POOL_WITNESS` | 2 | 1–8 | Connection pool size of the off-operator witness. Must not exceed its login connection limit. |
 | `IPN_GATEWAY_WORKERS` | 4 | 1–31 | Worker threads per participant gateway; also its connection pool size. Reserve one additional login connection for notifications. |
 | `IPN_GATEWAY_QUEUE` | 32 | 1–256 | Requests a participant gateway queues while all workers are busy; beyond this it refuses. |
 | `IPN_GATEWAY_REQUESTS_PER_SECOND` | 200 | 1–10000 | Requests per second a participant gateway accepts before answering 429. |
@@ -73,6 +74,51 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_OVERDUE_SWEEP_BATCH` | 100 | 1–1000 | Transfers moved to pending inquiry per sending bank per pass of the operator overdue sweep. |
 | `IPN_OVERDUE_SWEEP_PASSES` | 10 | 1–1000 | Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others. |
 | `IPN_PROOF_MAX_AGE_SECONDS` | 86400 | 60–31536000 | Maximum age in seconds of a signed settlement proof accepted by the bank-side verifier against its own clock. |
+| `IPN_CURRENCY_MINOR_UNITS` | 2 | 0–4 | Decimal minor units of the domestic settlement currency for ISO 8583 and ISO 20022 formatting. |
+| `IPN_RECONCILIATION_FETCH_SIZE` | 1000 | 100–50000 | JDBC fetch size for streaming ledger reconciliation queries. |
+| `IPN_WITNESS_CLAIM_EVIDENCE_MAX_AGE_SECONDS` | 900 | 60–86400 | Maximum age in seconds of claim evidence accepted by the witness. |
+| `IPN_WITNESS_CRL_RELOAD_SECONDS` | 300 | 10–86400 | Seconds between periodic key revocation list reloads in the witness. |
+| `IPN_TELEMETRY_MAX_SOURCES` | 64 | 1–1024 | Maximum telemetry scrape targets configured for network telemetry collection. |
+| `IPN_TELEMETRY_TIMEOUT_MS` | 3000 | 100–60000 | Milliseconds to wait when scraping one telemetry endpoint. |
+| `IPN_TELEMETRY_MAX_SCRAPE_BYTES` | 262144 | 4096–16777216 | Maximum response bytes read from a single telemetry scrape. |
+| `IPN_DURABLE_TELEMETRY_MAX_ROWS` | 1000 | 10–100000 | Maximum durable telemetry rows queried or published per pass. |
+| `IPN_DURABLE_TELEMETRY_INTERVAL_MS` | 60000 | 1000–3600000 | Milliseconds between durable telemetry publication passes. |
+| `IPN_CLAIM_PLATFORM_MAX_BATCH_ITEMS` | 100 | 1–1000 | Maximum items accepted in one platform claim batch. |
+| `IPN_PLATFORM_WORKERS` | 4 | 1–32 | Worker threads and connection pool size for the platform claim service. |
+| `IPN_SPONSOR_WORKERS` | 4 | 1–32 | Worker threads and connection pool size for the sponsor funding service. |
+| `IPN_CLAIM_GATEWAY_BATCH` | 32 | 1–1000 | Claim gateway submissions processed per pass. |
+| `IPN_CLAIM_GATEWAY_POLL_MS` | 500 | 50–60000 | Milliseconds between claim gateway worker passes. |
+| `IPN_CLAIM_FX_BATCH` | 32 | 1–1000 | Platform FX claim items processed per pass. |
+| `IPN_CLAIM_FX_POLL_MS` | 500 | 50–60000 | Milliseconds between platform FX worker passes. |
+| `IPN_CLAIM_FX_TIMEOUT_SECONDS` | 15 | 1–120 | Seconds to wait for an FX partner HTTP call. |
+| `IPN_WEBHOOK_LEASE_SECONDS` | 30 | 5–600 | Seconds a claim webhook worker holds a delivery lease. |
+| `IPN_WEBHOOK_TIMEOUT_SECONDS` | 10 | 1–120 | Seconds to wait for a claim webhook HTTP delivery. |
+| `IPN_WEBHOOK_RETRY_BASE_SECONDS` | 5 | 1–3600 | Initial backoff in seconds before retrying a failed webhook delivery. |
+| `IPN_WEBHOOK_RETRY_MAX_SECONDS` | 3600 | 10–86400 | Maximum backoff cap in seconds for failed webhook deliveries. |
+| `IPN_HTTP_SHUTDOWN_DRAIN_SECONDS` | 5 | 1–120 | Seconds an HTTP service waits for in-flight requests to finish on shutdown. |
+| `IPN_ISO_MAX_SKEW_SECONDS` | 300 | 30–3600 | Maximum timestamp skew in seconds accepted on ISO 20022 and ISO 8583 messages. |
+| `IPN_RTP_MAX_EXPIRY_HOURS` | 168 | 1–8760 | Maximum Request-to-Pay (pain.013) expiry horizon in hours. |
+| `IPN_REVIEW_CONFIRMATION_MAX_AGE_SECONDS` | 300 | 10–3600 | Maximum age in seconds of a customer review confirmation. |
+| `IPN_EVENT_PAGE_LIMIT` | 100 | 1–1000 | Maximum rows returned per event feed page query. |
+| `IPN_AUDIT_PAGE_LIMIT` | 100 | 1–1000 | Maximum rows returned per security audit or incident feed page query. |
+| `IPN_REPORT_MAX_ENTRIES` | 1000 | 10–100000 | Maximum entries included in account or portal reports. |
+| `IPN_PORTAL_AUTH_CACHE_TTL_SECONDS` | 60 | 0–3600 | Seconds a verified portal credential is cached in memory (0 disables caching). |
+| `IPN_PORTAL_REQUEST_TIMEOUT_SECONDS` | 15 | 1–120 | Seconds the portal waits on backend or connector requests. |
+| `IPN_ONBOARDING_CHALLENGE_TTL_DAYS` | 7 | 1–90 | Validity period in days of an onboarding key-possession challenge. |
+| `IPN_ONBOARDING_KEY_MAX_VALIDITY_DAYS` | 365 | 1–3650 | Maximum validity window in days for newly onboarded participant keys. |
+| `IPN_STATISTICS_MAX_PERIOD_DAYS` | 366 | 1–3660 | Maximum date range in days accepted for published statistics queries. |
+| `IPN_CLIENT_MAX_REPLY_BYTES` | 1048576 | 4096–16777216 | Maximum HTTP reply size in bytes read by ParticipantClient. |
+| `IPN_CLIENT_MAX_TIMEOUT_SECONDS` | 30 | 1–300 | Maximum HTTP request timeout in seconds for ParticipantClient. |
+| `IPN_EVIDENCE_MAX_PAYLOAD_BYTES` | 262144 | 4096–16777216 | Maximum payload size in bytes for signed evidence publications. |
+| `IPN_SETTLEMENT_CURRENCY` | `GHS` | ISO 4217 alpha-3 (`^[A-Z]{3}$`) | Domestic settlement currency code. |
+| `IPN_CURRENCY_NUMERIC_CODE` | `936` | ISO 4217 numeric-3 (`^[0-9]{3}$`) | Domestic settlement currency numeric code for ISO 8583 DE 49. |
+| `IPN_SETTLEMENT_TIMEZONE` | `Africa/Accra` | Valid IANA ZoneId | IANA timezone used for settlement business-day and ISO timestamp formatting. |
+| `IPN_ISO_BIZ_SVC` | `elepay.ipn.dev.v1` | ISO 20022 Max35Text (no `.dev.` in production) | ISO 20022 Business Application Header BizSvc identifier; must be explicitly set and non-dev in production. |
+| `IPN_IDENTITY_ID_PATTERN` | `GHA-?([0-9]{9})-?([0-9])` | Valid regex, 1–256 chars | Regular expression used to parse and validate national identity numbers. |
+| `IPN_IDENTITY_SCHEME_LABEL` | `National ID` | Printable ASCII, 1–64 chars | Human-readable display label for the national identity scheme. |
+| `IPN_IDENTITY_DOCUMENT_TYPES` | `GHANA_CARD,NON_CITIZEN_CARD,REFUGEE_ID_CARD` | Comma-separated uppercase tokens | Comma-separated list of accepted identity document type codes. |
+| `IPN_IDENTITY_VERIFICATION_METHODS` | `NIA_IVSP_BIOMETRIC,IN_PERSON_NIA_BIOMETRIC,IN_PERSON_NATIONAL_ID_BIOMETRIC` | Comma-separated uppercase tokens | Comma-separated list of accepted identity verification method codes. |
+| `IPN_PARTICIPANT_CERT_URN_PREFIX` | `urn:elepay:participant:` | URN prefix ending with `:` | URI SAN prefix required on participant mutual-TLS client certificates. |
 
 Pool sizes must not exceed the connection limit of the role's database login. `GatewayIsolation` refuses to start a gateway whose login allows fewer connections than `IPN_GATEWAY_WORKERS`.
 
@@ -115,6 +161,18 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `scheme_fee_fixed_ghs` | 0 | 0–100 | Fixed scheme fee accrued to the sending bank for each settled payment. 0 until the rulebook sets the tariff. A billing record only; balances are not debited. |
 | `scheme_fee_basis_points` | 0 | 0–100 | Scheme fee rate on each settled payment's amount, in hundredths of a percent, added to the fixed fee. 0 until the rulebook sets the tariff. |
 | `scheme_fee_cap_ghs` | 0 | 0–10000 | Upper limit on the fee for one payment; 0 means no cap. |
+| `claim_signature_freshness_seconds` | 30 | 5–300 | Maximum freshness window in seconds for signed claim attestations and funding requests (V099). |
+| `event_page_limit` | 100 | 1–1000 | Maximum rows returned per gateway/risk event feed page (V099). |
+| `audit_page_limit` | 100 | 1–1000 | Maximum rows returned per security audit or incident feed page (V099). |
+| `witness_settlement_statement_window` | 31 | 1–366 | Maximum settlement statements returned by `witness_settlement_statements()` (V099). |
+| `claim_platform_max_batch_items` | 100 | 1–1000 | Maximum items accepted in one platform claim batch (V099). |
+
+Text/network profile parameters (`ipn_text_settings`, V099, audited in `ipn_text_settings_history`):
+
+| Key | Default | Pattern | Meaning |
+| --- | --- | --- | --- |
+| `settlement_currency` | `GHS` | `^[A-Z]{3}$` | Domestic ISO 4217 settlement currency used by finality evidence, journal hashing, risk evaluation, and FX route guards. |
+| `review_verification_methods` | `REGISTERED_CONTACT_CALLBACK,IN_PERSON_NIA_BIOMETRIC,TRUSTED_DEVICE_CONFIRMATION,IN_PERSON_NATIONAL_ID_BIOMETRIC` | Comma-separated uppercase tokens | Accepted verification methods for customer review approval (`apply_customer_review`). |
 
 To change one, as the database owner:
 

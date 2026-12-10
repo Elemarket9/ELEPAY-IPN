@@ -6,6 +6,8 @@ import com.elepay.ipn.ledger.RuntimeIsolation;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 
 /** All completion state is durable in existing immutable receipts. In-memory page cursors only improve fairness. */
@@ -21,7 +23,7 @@ public final class ClaimRecoveryWorker{
     public record Backlog(long staleFunding,long unknownLocalCredit,long expiredUnreleased,long noncreditHeld){}
     public ClaimRecoveryWorker(DataSource db,String actor,int limit)throws SQLException{
         this.db=Objects.requireNonNull(db);ParticipantProtocol.validateActor(actor);
-        if(limit<1||limit>1000)throw new IllegalArgumentException("claim recovery page");
+        if(limit<1||limit>Settings.Key.CLEARING_PAYMENT_BATCH.max())throw new IllegalArgumentException("claim recovery page");
         this.actor=actor;this.limit=limit;this.reservations=new ClaimReservations(db);
         RuntimeIsolation.check(db);
     }
@@ -83,22 +85,15 @@ public final class ClaimRecoveryWorker{
             }
         }
     }
-    public static void main(String[] args)throws Exception{
-        Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
-        if(args.length!=1)throw new IllegalArgumentException("claim-clearing-production PARTICIPANT");
-        if(System.getenv().keySet().stream().anyMatch(k->k.endsWith("_DB_URL")&&!k.equals("IPN_DB_URL"))||
-            System.getenv().containsKey("IPN_OWNER_URL"))throw new IllegalStateException("isolated clearing host required");
-        var worker=new ClaimRecoveryWorker(Database.dataSource("IPN_DB"),args[0],Settings.getInt(Settings.Key.CLEARING_PAYMENT_BATCH));
-        int poll=Settings.getInt(Settings.Key.CLEARING_SWEEP_MS);
+    static void runLoop(ClaimRecoveryWorker worker,int pollMs,long sampleIntervalNanos,CountDownLatch stop){
         Backlog last=null;
         long lastSample=0;
-        long sampleInterval=java.time.Duration.ofSeconds(Settings.getInt(Settings.Key.CLEARING_METRICS_WINDOW_SECONDS)).toNanos();
-        while(!Thread.currentThread().isInterrupted()){
+        while(stop.getCount()>0&&!Thread.currentThread().isInterrupted()){
             try{
                 var pass=worker.runOnce();
                 if(pass.examined()>0)System.out.println("Claim recovery pass: "+pass);
                 long now=System.nanoTime();
-                if(last==null||now-lastSample>=sampleInterval){
+                if(last==null||now-lastSample>=sampleIntervalNanos){
                     var backlog=worker.backlog();
                     if(!backlog.equals(last))System.out.println("Claim recovery backlog: "+backlog);
                     last=backlog;lastSample=now;
@@ -107,7 +102,33 @@ public final class ClaimRecoveryWorker{
                 System.err.println("Claim recovery unavailable: "+AuditLog.failureCode(failure));
                 // The next pass rechecks journal and recovery fences. No money operation is retried blindly.
             }
-            Thread.sleep(poll);
+            try{
+                if(stop.await(pollMs,TimeUnit.MILLISECONDS))break;
+            }catch(InterruptedException interrupted){
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+    public static void main(String[] args)throws Exception{
+        Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());Settings.validate();
+        if(args.length!=1)throw new IllegalArgumentException("claim-clearing-production PARTICIPANT");
+        if(System.getenv().keySet().stream().anyMatch(k->k.endsWith("_DB_URL")&&!k.equals("IPN_DB_URL"))||
+            System.getenv().containsKey("IPN_OWNER_URL"))throw new IllegalStateException("isolated clearing host required");
+        var worker=new ClaimRecoveryWorker(Database.dataSource("IPN_DB"),args[0],Settings.getInt(Settings.Key.CLEARING_PAYMENT_BATCH));
+        int poll=Settings.getInt(Settings.Key.CLEARING_SWEEP_MS);
+        long sampleInterval=java.time.Duration.ofSeconds(Settings.getInt(Settings.Key.CLEARING_METRICS_WINDOW_SECONDS)).toNanos();
+        var stop=new CountDownLatch(1);
+        var done=new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(new Thread(()->{
+            stop.countDown();
+            try{done.await(Settings.get(Settings.Key.HTTP_SHUTDOWN_DRAIN_SECONDS),TimeUnit.SECONDS);}
+            catch(InterruptedException ignored){Thread.currentThread().interrupt();}
+        },"claim-recovery-shutdown"));
+        try{
+            runLoop(worker,poll,sampleInterval,stop);
+        }finally{
+            done.countDown();
         }
     }
 }

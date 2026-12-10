@@ -14,7 +14,7 @@ public record TrustAnchor(String keyId,PublicKey mlDsa,PublicKey ecdsa) {
     public TrustAnchor{
         Objects.requireNonNull(keyId);Objects.requireNonNull(mlDsa);Objects.requireNonNull(ecdsa);
         if(!"ML-DSA-65".equals(mlDsa.getAlgorithm())&&!"ML-DSA".equals(mlDsa.getAlgorithm()))throw new IllegalArgumentException("anchor ML-DSA key");
-        if(!"EC".equals(ecdsa.getAlgorithm()))throw new IllegalArgumentException("anchor EC key");
+        if(!"EC".equals(ecdsa.getAlgorithm())||!ProofCrypto.isP256(ecdsa))throw new IllegalArgumentException("anchor EC key");
     }
     /** Loads X.509 SubjectPublicKeyInfo files distributed by the scheme authority. */
     public static TrustAnchor load(String keyId,Path mlDsaSpki,Path ecdsaSpki)throws IOException,GeneralSecurityException{

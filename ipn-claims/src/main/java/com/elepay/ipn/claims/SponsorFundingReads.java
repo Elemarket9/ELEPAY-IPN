@@ -29,7 +29,7 @@ public final class SponsorFundingReads {
         }
         public String json(){
             return "{\"claimId\":\""+claim+"\",\"platform\":\""+platform+"\",\"platformReference\":\""+platformReference+
-                "\",\"amount\":\""+amount.toPlainString()+"\",\"currency\":\"GHS\",\"purpose\":\""+purpose+
+                "\",\"amount\":\""+amount.toPlainString()+"\",\"currency\":\""+Settings.settlementCurrency()+"\",\"purpose\":\""+purpose+
                 "\",\"expiresAt\":\""+expiresAt+"\",\"intentDigest\":\""+intentDigest+"\",\"requestId\":\""+request+
                 "\",\"requestRecorded\":"+requestRecorded+",\"requestVerifiedAt\":"+nullable(requestVerifiedAt)+
                 ",\"effectiveRequestId\":"+nullable(effectiveRequest)+",\"effectiveSignedAt\":"+nullable(effectiveSignedAt)+

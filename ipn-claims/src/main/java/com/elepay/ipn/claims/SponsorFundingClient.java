@@ -1,6 +1,7 @@
 package com.elepay.ipn.claims;
 
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.proof.ParticipantClient;
 import javax.net.ssl.*;
 import java.net.URI;
@@ -25,7 +26,7 @@ public final class SponsorFundingClient {
             origin.getQuery()!=null||origin.getFragment()!=null||!(origin.getPath().isEmpty()||origin.getPath().equals("/")))
             throw new IllegalArgumentException("HTTPS authority origin required");
         ParticipantProtocol.validateActor(sponsor);
-        if(!fingerprint.matches("[0-9a-f]{64}")||timeout.isNegative()||timeout.isZero()||timeout.compareTo(Duration.ofMinutes(2))>0)
+        if(!fingerprint.matches("[0-9a-f]{64}")||timeout.isNegative()||timeout.isZero()||timeout.compareTo(Duration.ofSeconds(Settings.get(Settings.Key.CLIENT_MAX_TIMEOUT_SECONDS)))>0)
             throw new IllegalArgumentException("invalid transport settings");
         this.origin=origin;this.sponsor=sponsor;this.fingerprint=fingerprint;this.timeout=timeout;
         this.journal=Objects.requireNonNull(journal);

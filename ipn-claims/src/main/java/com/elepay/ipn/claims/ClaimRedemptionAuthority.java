@@ -76,8 +76,8 @@ public final class ClaimRedemptionAuthority {
             RedemptionEvidence.Role role)throws Exception{
         var pq=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(row.getBytes(prefix+"_pq")));
         var ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(row.getBytes(prefix+"_ec")));
-        var attestation=KeyAttestation.decode(row.getString(prefix+"_attestation"));
-        if(!attestation.signedBy(anchor)||!attestation.covers(actor,id,pq,ec,signed)||!attestation.covers(actor,id,pq,ec,now))
+        var attestation=KeyAttestation.decode(row.getString(prefix+"_attestation"),domain);
+        if(!attestation.signedBy(anchor,domain)||!attestation.covers(actor,id,pq,ec,signed)||!attestation.covers(actor,id,pq,ec,now))
             throw new GeneralSecurityException("untrusted ownership authority");
         return new RedemptionEvidence.Authority(role,new HybridVerifier.Keys(actor,id,pq,ec,instant(row,prefix+"_from"),instant(row,prefix+"_until"),false));
     }

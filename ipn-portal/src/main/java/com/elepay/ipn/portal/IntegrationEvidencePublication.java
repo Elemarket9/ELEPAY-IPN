@@ -11,8 +11,8 @@ public final class IntegrationEvidencePublication {
     private IntegrationEvidencePublication(){}
     public static void main(String[] args)throws Exception{
         RuntimeMode.require(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
-        for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_PASSWORD")||
-            key.endsWith("_DB_PASSWORD_FILE")||key.equals("IPN_OWNER_URL")||key.equals("IPN_OWNER_PASSWORD"))
+        for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_USER")||key.endsWith("_DB_PASSWORD")||
+            key.endsWith("_DB_PASSWORD_FILE")||key.startsWith("IPN_OWNER_"))
             throw new IllegalStateException("database credentials forbidden in integration evidence publisher");
         if(args.length!=6)throw new IllegalArgumentException("REPORTS_DIR PARTICIPANT TEST_NETWORK BUILD_SHA RUN_UUID PRIVATE_SIGNER_CONFIG");
         Path reports=Path.of(args[0]);IntegrationEvidence.requireReadOnly(reports);

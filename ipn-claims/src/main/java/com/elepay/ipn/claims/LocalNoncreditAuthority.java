@@ -32,8 +32,8 @@ public final class LocalNoncreditAuthority{
                     p.setQueryTimeout(Settings.queryTimeoutSeconds());
                     try(var r=p.executeQuery()){
                         if(!r.next()||!e.verify(r.getString("intent_digest"),r.getString("account_digest"),r.getBigDecimal("amount"),instant(r,"dispatched_at"),
-                            keys(r,"control",e.receiver(),e.controlKey()),KeyAttestation.decode(r.getString("control_attestation")),
-                            keys(r,"reconcile",e.receiver(),e.reconcileKey()),KeyAttestation.decode(r.getString("reconcile_attestation")),
+                            keys(r,"control",e.receiver(),e.controlKey()),KeyAttestation.decode(r.getString("control_attestation"),domain),
+                            keys(r,"reconcile",e.receiver(),e.reconcileKey()),KeyAttestation.decode(r.getString("reconcile_attestation"),domain),
                             anchor,domain,instant(r,"checked_at"),a,b,x,y))throw new GeneralSecurityException("noncredit evidence rejected");
                     }
                 }

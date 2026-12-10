@@ -22,8 +22,9 @@ public final class EvidencePublication {
                 throw new IllegalArgumentException("independent hardware disclosure key required");
         }
         public void publish(String payload,Instant observed)throws Exception{
+            int maxPayload=Settings.getInt(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES);
             byte[] data=payload.getBytes(StandardCharsets.UTF_8);
-            if(data.length==0||data.length>262144)throw new IOException("observation size");
+            if(data.length==0||data.length>maxPayload)throw new IOException("observation size");
             var b=Base64.getEncoder();
             String message=String.join("\n",purpose(domain,kind),key,observed.toString(),b.encodeToString(data));
             byte[] signed=message.getBytes(StandardCharsets.US_ASCII);
@@ -58,8 +59,10 @@ public final class EvidencePublication {
     }
     public static Verified verified(Path file,String kind,String key,PublicKey pq,PublicKey ec,
             Instant now,Duration age,Instant validFrom,Instant validUntil,SigningDomain domain)throws Exception{
-        byte[] raw;try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){raw=in.readNBytes(524289);}
-        if(raw.length>524288)throw new IOException("observation size");
+        int maxPayload=Settings.getInt(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES);
+        int maxEnvelope=maxEnvelopeBytes(maxPayload);
+        byte[] raw;try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){raw=in.readNBytes(maxEnvelope+1);}
+        if(raw.length>maxEnvelope)throw new IOException("observation size");
         String[] p=new String(raw,StandardCharsets.US_ASCII).split("\n",-1);
         if(p.length!=7||!p[6].isEmpty()||!purpose(domain,kind).equals(p[0])||!key.equals(p[1]))
             throw new GeneralSecurityException("observation identity");
@@ -70,8 +73,12 @@ public final class EvidencePublication {
         var b=Base64.getDecoder();byte[] message=String.join("\n",Arrays.copyOf(p,4)).getBytes(StandardCharsets.US_ASCII);
         if(!verify("ML-DSA-65",pq,message,b.decode(p[4]))||!verify("SHA256withECDSA",ec,message,b.decode(p[5])))
             throw new GeneralSecurityException("observation signature");
-        byte[] payload=b.decode(p[3]);if(payload.length==0||payload.length>262144)throw new IOException("observation payload");
+        byte[] payload=b.decode(p[3]);if(payload.length==0||payload.length>maxPayload)throw new IOException("observation payload");
         return new Verified(observed,payload);
+    }
+    private static int maxEnvelopeBytes(int maxPayloadBytes){
+        long base64WithOverhead=((long)maxPayloadBytes*4L+2L)/3L+16384L;
+        return Math.toIntExact(Math.max((long)maxPayloadBytes*2L,base64WithOverhead));
     }
     private static boolean verify(String algorithm,PublicKey key,byte[] message,byte[] signature)throws GeneralSecurityException{
         var s=Signature.getInstance(algorithm);s.initVerify(key);s.update(message);return s.verify(signature);

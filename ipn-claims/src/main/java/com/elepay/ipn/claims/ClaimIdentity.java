@@ -1,6 +1,7 @@
 package com.elepay.ipn.claims;
 
 import com.elepay.ipn.kernel.RuntimeMode;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.SigningDomain;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
@@ -10,9 +11,9 @@ import java.text.Normalizer;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** Ghana Card identifiers never enter storage. Use a distinct non-exportable MAC key for each version/network. */
+/** National identity identifiers never enter storage. Use a distinct non-exportable MAC key for each version/network. */
 public final class ClaimIdentity {
-    private static final Pattern PIN=Pattern.compile("GHA-?([0-9]{9})-?([0-9])");
+    private static final Pattern IDENTITY_PATTERN=Settings.identityIdPattern();
     private final SecretKey key;
     private final Provider provider;
     private final int version;
@@ -32,10 +33,13 @@ public final class ClaimIdentity {
         this.version=version;this.key=key;this.provider=provider;this.domain=domain;
     }
     public static String normalize(String raw){
-        if(raw==null||raw.length()>128)throw new IllegalArgumentException("invalid Ghana Card format");
+        if(raw==null||raw.length()>128)throw new IllegalArgumentException("invalid national identity format");
         String s=Normalizer.normalize(raw,Normalizer.Form.NFKC).replaceAll("\\p{javaWhitespace}","").toUpperCase(Locale.ROOT);
-        var m=PIN.matcher(s);if(!m.matches())throw new IllegalArgumentException("invalid Ghana Card format");
-        return "GHA-"+m.group(1)+"-"+m.group(2);
+        var m=IDENTITY_PATTERN.matcher(s);if(!m.matches())throw new IllegalArgumentException("invalid national identity format");
+        if(Settings.TextKey.IDENTITY_ID_PATTERN.defaultValue().equals(IDENTITY_PATTERN.pattern())&&m.groupCount()==2){
+            return "GHA-"+m.group(1)+"-"+m.group(2);
+        }
+        return s;
     }
     public Tag tag(String raw)throws GeneralSecurityException{
         var mac=provider==null?Mac.getInstance("HmacSHA256"):Mac.getInstance("HmacSHA256",provider);

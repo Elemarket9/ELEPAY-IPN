@@ -29,33 +29,56 @@ public final class PlatformClaimService{
         // This host must never receive another role's database credentials.
 
         String dbPrefix=readOnly?"IPN_CLAIM_PLATFORM_READ_DB":"IPN_CLAIM_INTAKE_DB";
+        String role=readOnly?"platform-status":"platform-claims";
         if(System.getenv().keySet().stream().anyMatch(k->((k.endsWith("_DB_URL")||k.endsWith("_DB_USER")||
             k.endsWith("_DB_PASSWORD")||k.endsWith("_DB_PASSWORD_FILE"))&&!k.startsWith(dbPrefix+"_"))||
             k.startsWith("IPN_OWNER_")))throw new IllegalStateException("isolated platform host required");
         var domain=SigningDomain.current();
-        var source=Database.dataSource(dbPrefix);
-        var service=readOnly?PlatformClaims.monitoring(source,domain):new PlatformClaims(source,domain,identity(config,domain));
-        String pin=req(config,"platform.certificate.sha256");service.check(pin);
+        String pin=req(config,"platform.certificate.sha256");
         String host=req(config,"bind.host");
         if(!host.matches("[0-9a-fA-F:.]+"))throw new IllegalArgumentException("literal bind address required");
         InetAddress address=InetAddress.getByName(host);
         if(address.isAnyLocalAddress()||address.isLoopbackAddress())throw new IllegalArgumentException("explicit nonloopback interface required");
-        int port=integer(config,"bind.port",1,65535),workers=integer(config,"workers",1,8),
-            queue=integer(config,"queue",1,256),rate=integer(config,"requests.per.second",1,10000);
+        int port=integer(config,"bind.port",1,65535);
+        int workers=integerOrDefault(config,"workers",Settings.getInt(Settings.Key.PLATFORM_WORKERS),
+            (int)Settings.Key.PLATFORM_WORKERS.min(),(int)Settings.Key.PLATFORM_WORKERS.max());
+        int queue=integerOrDefault(config,"queue",Settings.getInt(Settings.Key.GATEWAY_QUEUE),
+            (int)Settings.Key.GATEWAY_QUEUE.min(),(int)Settings.Key.GATEWAY_QUEUE.max());
+        int rate=integerOrDefault(config,"requests.per.second",Settings.getInt(Settings.Key.GATEWAY_REQUESTS_PER_SECOND),
+            (int)Settings.Key.GATEWAY_REQUESTS_PER_SECOND.min(),(int)Settings.Key.GATEWAY_REQUESTS_PER_SECOND.max());
         System.setProperty("sun.net.httpserver.maxReqTime",Long.toString(Settings.get(Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS)));
         System.setProperty("sun.net.httpserver.maxRspTime",Long.toString(Settings.get(Settings.Key.GATEWAY_RESPONSE_DEADLINE_SECONDS)));
         System.setProperty("sun.net.httpserver.idleInterval",Long.toString(Settings.get(Settings.Key.GATEWAY_IDLE_SECONDS)));
         System.setProperty("sun.net.httpserver.maxReqHeaders",Long.toString(Settings.get(Settings.Key.GATEWAY_MAX_HEADERS)));
         var tls=tls(config);
-        var server=HttpsServer.create(new InetSocketAddress(address,port),queue);
-        server.setHttpsConfigurator(new HttpsConfigurator(tls){
-            @Override public void configure(HttpsParameters p){var v=tls.getDefaultSSLParameters();v.setProtocols(new String[]{"TLSv1.3"});v.setNeedClientAuth(true);p.setSSLParameters(v);}
-        });
-        var executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),new ThreadPoolExecutor.AbortPolicy());
-        server.setExecutor(executor);var limiter=new Rate(rate);
-        server.createContext("/",e->handle(e,service,pin,limiter,readOnly));
-        Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);executor.shutdownNow();}));
-        server.start();
+        var identity=readOnly?null:identity(config,domain);
+        var stop=new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
+        try(var source=Database.pooled(dbPrefix,role,workers)){
+            var service=readOnly?PlatformClaims.monitoring(source,domain):new PlatformClaims(source,domain,identity);
+            service.check(pin);
+            var server=HttpsServer.create(new InetSocketAddress(address,port),queue);
+            server.setHttpsConfigurator(new HttpsConfigurator(tls){
+                @Override public void configure(HttpsParameters p){var v=tls.getDefaultSSLParameters();v.setProtocols(new String[]{"TLSv1.3"});v.setNeedClientAuth(true);p.setSSLParameters(v);}
+            });
+            var executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),new ThreadPoolExecutor.AbortPolicy());
+            server.setExecutor(executor);var limiter=new Rate(rate);
+            server.createContext("/",e->handle(e,service,pin,limiter,readOnly));
+            server.start();
+            try(var health=HealthServer.startIfConfigured(role,Map.of(
+                "database",HealthServer.database(source),"principal",()->service.check(pin)),()->Database.poolMetrics(source))){
+                if(health!=null)System.out.println("Platform health endpoint active on port "+health.port());
+                try{stop.await();}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                finally{
+                    int drain=Settings.getInt(Settings.Key.HTTP_SHUTDOWN_DRAIN_SECONDS);
+                    server.stop(drain);
+                    executor.shutdown();
+                    try{if(!executor.awaitTermination(drain,TimeUnit.SECONDS))executor.shutdownNow();}
+                    catch(InterruptedException interrupted){executor.shutdownNow();Thread.currentThread().interrupt();}
+                }
+            }
+        }
     }
     private static void handle(HttpExchange e,PlatformClaims service,String pinned,Rate limiter,boolean readOnly)throws IOException{
         try(e){
@@ -81,7 +104,7 @@ public final class PlatformClaimService{
                 if(types==null||types.size()!=1||!types.getFirst().equalsIgnoreCase("text/plain; charset=us-ascii")){
                     respond(e,415,"{\"error\":\"unsupported_media_type\"}");return;
                 }
-                int bound=path.equals("/v1/payouts/batches")?65536:2048;
+                int bound=path.equals("/v1/payouts/batches")?maxBatchBodyBytes():2048;
                 byte[] bytes=e.getRequestBody().readNBytes(bound+1);
                 try{
                     if(bytes.length>bound)throw new IllegalArgumentException("body size");
@@ -133,8 +156,9 @@ public final class PlatformClaimService{
     public record BatchRequest(UUID id,List<PlatformClaims.Instruction> items){
         public BatchRequest{items=List.copyOf(items);}
     }
+    private static int maxBatchBodyBytes(){return Math.max(65536,PlatformClaims.MAX_BATCH_ITEMS*656);}
     public static BatchRequest parseBatch(String body){
-        if(body==null||body.length()>65536)throw new IllegalArgumentException("batch format");
+        if(body==null||body.length()>maxBatchBodyBytes())throw new IllegalArgumentException("batch format");
         String[] lines=body.split("\n",-1);
         if(lines.length<2||lines.length>PlatformClaims.MAX_BATCH_ITEMS+1)throw new IllegalArgumentException("batch size");
         var items=new ArrayList<PlatformClaims.Instruction>();
@@ -160,7 +184,7 @@ public final class PlatformClaimService{
         if(!q.currency().matches("[A-Z]{3}")||!q.state().matches("[A-Z_]+"))throw new IllegalStateException("FX response encoding");
         return "{\"quoteId\":\""+q.quote()+"\",\"claimId\":\""+q.claim()+"\",\"reference\":\""+q.reference()+
             "\",\"sourceCurrency\":\""+q.currency()+"\",\"sourceAmount\":\""+q.sourceAmount().toPlainString()+
-            "\",\"targetCurrency\":\"GHS\",\"rate\":"+decimal(q.rate())+",\"grossGhs\":"+decimal(q.gross())+
+            "\",\"targetCurrency\":\""+Settings.settlementCurrency()+"\",\"rate\":"+decimal(q.rate())+",\"grossGhs\":"+decimal(q.gross())+
             ",\"markupBps\":"+q.markupBps()+",\"markupGhs\":"+decimal(q.markup())+",\"netGhs\":"+decimal(q.net())+
             ",\"expiresAt\":"+(q.expires()==null?"null":"\""+q.expires()+"\"")+",\"status\":\""+q.state()+"\"}";
     }
@@ -168,7 +192,7 @@ public final class PlatformClaimService{
     private static UUID uuid(String value){UUID id=UUID.fromString(value);if(!id.toString().equals(value))throw new IllegalArgumentException("UUID format");return id;}
     private static String json(PlatformClaims.Status s){
         if(!s.state().matches("[A-Z_]+"))throw new IllegalStateException("status encoding");
-        return "{\"claimId\":\""+s.claim()+"\",\"amount\":\""+s.amount().toPlainString()+"\",\"currency\":\"GHS\",\"expiresAt\":\""+s.expires()+"\",\"status\":\""+s.state()+"\"}";
+        return "{\"claimId\":\""+s.claim()+"\",\"amount\":\""+s.amount().toPlainString()+"\",\"currency\":\""+Settings.settlementCurrency()+"\",\"expiresAt\":\""+s.expires()+"\",\"status\":\""+s.state()+"\"}";
     }
     private static void respond(HttpExchange e,int status,String body)throws IOException{
         byte[] b=body.getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
@@ -200,6 +224,12 @@ public final class PlatformClaimService{
     }
     static String req(Properties p,String key){String v=p.getProperty(key);if(v==null||v.isBlank())throw new IllegalArgumentException("missing configuration "+key);return v;}
     static int integer(Properties p,String key,int min,int max){int v=Integer.parseInt(req(p,key));if(v<min||v>max)throw new IllegalArgumentException("configuration range "+key);return v;}
+    static int integerOrDefault(Properties p,String key,int fallback,int min,int max){
+        String raw=p.getProperty(key);
+        int v=(raw==null||raw.isBlank())?fallback:Integer.parseInt(raw.trim());
+        if(v<min||v>max)throw new IllegalArgumentException("configuration range "+key);
+        return v;
+    }
     private static final class Rate{
         private final int limit;private long second;private int used;
         Rate(int limit){this.limit=limit;}

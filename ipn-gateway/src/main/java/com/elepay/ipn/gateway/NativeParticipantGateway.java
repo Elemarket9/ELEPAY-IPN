@@ -57,7 +57,9 @@ public final class NativeParticipantGateway implements AutoCloseable {
         if(com.elepay.ipn.kernel.RuntimeMode.isProduction()&&(bind.isUnresolved()||bind.getAddress().isLoopbackAddress()||bind.getAddress().isAnyLocalAddress()))
             throw new IllegalStateException("production gateway requires an explicit non-loopback interface");
         ParticipantProtocol.validateActor(actor);
-        if(concurrency<1||concurrency>32||queue<1||queue>256)throw new IllegalArgumentException("bounds");
+        if(concurrency<Settings.Key.GATEWAY_WORKERS.min()||concurrency>Settings.Key.GATEWAY_WORKERS.max()
+                ||queue<Settings.Key.GATEWAY_QUEUE.min()||queue>Settings.Key.GATEWAY_QUEUE.max())
+            throw new IllegalArgumentException("bounds");
         this.actor=actor;this.auth=Objects.requireNonNull(auth);this.api=Objects.requireNonNull(api);this.signer=Objects.requireNonNull(signer);
         Objects.requireNonNull(context);
         applyDeadlines();
@@ -175,5 +177,17 @@ public final class NativeParticipantGateway implements AutoCloseable {
         x.getResponseHeaders().set("X-Content-Type-Options","nosniff");
         x.sendResponseHeaders(status,bytes.length);x.getResponseBody().write(bytes);
     }
-    @Override public void close(){server.stop(0);workers.shutdownNow();}
+    @Override public void close(){
+        int drainSeconds=Settings.getInt(Settings.Key.HTTP_SHUTDOWN_DRAIN_SECONDS);
+        server.stop(drainSeconds);
+        workers.shutdown();
+        try{
+            if(!workers.awaitTermination(drainSeconds,TimeUnit.SECONDS)){
+                workers.shutdownNow();
+            }
+        }catch(InterruptedException e){
+            workers.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
 }

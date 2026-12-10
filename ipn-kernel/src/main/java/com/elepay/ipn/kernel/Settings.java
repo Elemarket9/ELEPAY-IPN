@@ -2,9 +2,17 @@ package com.elepay.ipn.kernel;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.ZoneId;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * Every operational setting of the Java processes, in one place. Each has a default, hard bounds and a
@@ -17,6 +25,13 @@ import java.util.function.Function;
  */
 public final class Settings {
     private Settings() {}
+
+    private static final Pattern ISO_4217_ALPHA = Pattern.compile("^[A-Z]{3}$");
+    private static final Pattern ISO_4217_NUMERIC = Pattern.compile("^[0-9]{3}$");
+    private static final Pattern ISO_BIZ_SVC_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,34}$");
+    private static final Pattern PRINTABLE_ASCII_64 = Pattern.compile("^[ -~]{1,64}$");
+    private static final Pattern UPPER_TOKEN = Pattern.compile("^[A-Z][A-Z0-9_]{1,63}$");
+    private static final Pattern URN_PREFIX_PATTERN = Pattern.compile("^urn:[a-z0-9][a-z0-9-]{0,31}:[a-z0-9][a-z0-9:_-]{0,63}:$");
 
     public enum Key {
         DB_CONNECT_TIMEOUT_SECONDS(5, 1, 60, "Seconds to wait when opening a database connection."),
@@ -36,6 +51,7 @@ public final class Settings {
         POOL_FINALITY(2, 1, 8, "Connection pool size of the finality service. Must not exceed its login connection limit."),
         POOL_SECURITY_MONITOR(2, 1, 8, "Connection pool size of the security monitor. Must not exceed its login connection limit."),
         POOL_RISK(2, 1, 8, "Connection pool size of the financial risk worker. Must not exceed its login connection limit."),
+        POOL_WITNESS(2, 1, 8, "Connection pool size of the off-operator witness. Must not exceed its login connection limit."),
         GATEWAY_WORKERS(4, 1, 31, "Worker threads per participant gateway; also its connection pool size. Reserve one additional login connection for notifications."),
         GATEWAY_QUEUE(32, 1, 256, "Requests a participant gateway queues while all workers are busy; beyond this it refuses."),
         GATEWAY_REQUESTS_PER_SECOND(200, 1, 10000, "Requests per second a participant gateway accepts before answering 429."),
@@ -75,7 +91,43 @@ public final class Settings {
         HEALTH_CACHE_MS(1000, 0, 60000, "Milliseconds a health result is reused, so frequent probes cannot load the database."),
         OVERDUE_SWEEP_BATCH(100, 1, 1000, "Transfers moved to pending inquiry per sending bank per pass of the operator overdue sweep."),
         OVERDUE_SWEEP_PASSES(10, 1, 1000, "Passes over the sending banks in one run of the operator overdue sweep. Each pass gives every bank with overdue work one batch, so one bank's backlog cannot starve the others."),
-        PROOF_MAX_AGE_SECONDS(86400, 60, 31536000, "Maximum age in seconds of a signed settlement proof accepted by the bank-side verifier against its own clock.");
+        PROOF_MAX_AGE_SECONDS(86400, 60, 31536000, "Maximum age in seconds of a signed settlement proof accepted by the bank-side verifier against its own clock."),
+        CURRENCY_MINOR_UNITS(2, 0, 4, "Decimal minor units of the domestic settlement currency for ISO 8583 and ISO 20022 formatting."),
+        RECONCILIATION_FETCH_SIZE(1000, 100, 50000, "JDBC fetch size for streaming ledger reconciliation queries."),
+        WITNESS_CLAIM_EVIDENCE_MAX_AGE_SECONDS(900, 60, 86400, "Maximum age in seconds of claim evidence accepted by the witness."),
+        WITNESS_CRL_RELOAD_SECONDS(300, 10, 86400, "Seconds between periodic key revocation list reloads in the witness."),
+        TELEMETRY_MAX_SOURCES(64, 1, 1024, "Maximum telemetry scrape targets configured for network telemetry collection."),
+        TELEMETRY_TIMEOUT_MS(3000, 100, 60000, "Milliseconds to wait when scraping one telemetry endpoint."),
+        TELEMETRY_MAX_SCRAPE_BYTES(262144, 4096, 16777216, "Maximum response bytes read from a single telemetry scrape."),
+        DURABLE_TELEMETRY_MAX_ROWS(1000, 10, 100000, "Maximum durable telemetry rows queried or published per pass."),
+        DURABLE_TELEMETRY_INTERVAL_MS(60000, 1000, 3600000, "Milliseconds between durable telemetry publication passes."),
+        CLAIM_PLATFORM_MAX_BATCH_ITEMS(100, 1, 1000, "Maximum items accepted in one platform claim batch."),
+        PLATFORM_WORKERS(4, 1, 32, "Worker threads and connection pool size for the platform claim service."),
+        SPONSOR_WORKERS(4, 1, 32, "Worker threads and connection pool size for the sponsor funding service."),
+        CLAIM_GATEWAY_BATCH(32, 1, 1000, "Claim gateway submissions processed per pass."),
+        CLAIM_GATEWAY_POLL_MS(500, 50, 60000, "Milliseconds between claim gateway worker passes."),
+        CLAIM_FX_BATCH(32, 1, 1000, "Platform FX claim items processed per pass."),
+        CLAIM_FX_POLL_MS(500, 50, 60000, "Milliseconds between platform FX worker passes."),
+        CLAIM_FX_TIMEOUT_SECONDS(15, 1, 120, "Seconds to wait for an FX partner HTTP call."),
+        WEBHOOK_LEASE_SECONDS(30, 5, 600, "Seconds a claim webhook worker holds a delivery lease."),
+        WEBHOOK_TIMEOUT_SECONDS(10, 1, 120, "Seconds to wait for a claim webhook HTTP delivery."),
+        WEBHOOK_RETRY_BASE_SECONDS(5, 1, 3600, "Initial backoff in seconds before retrying a failed webhook delivery."),
+        WEBHOOK_RETRY_MAX_SECONDS(3600, 10, 86400, "Maximum backoff cap in seconds for failed webhook deliveries."),
+        HTTP_SHUTDOWN_DRAIN_SECONDS(5, 1, 120, "Seconds an HTTP service waits for in-flight requests to finish on shutdown."),
+        ISO_MAX_SKEW_SECONDS(300, 30, 3600, "Maximum timestamp skew in seconds accepted on ISO 20022 and ISO 8583 messages."),
+        RTP_MAX_EXPIRY_HOURS(168, 1, 8760, "Maximum Request-to-Pay (pain.013) expiry horizon in hours."),
+        REVIEW_CONFIRMATION_MAX_AGE_SECONDS(300, 10, 3600, "Maximum age in seconds of a customer review confirmation."),
+        EVENT_PAGE_LIMIT(100, 1, 1000, "Maximum rows returned per event feed page query."),
+        AUDIT_PAGE_LIMIT(100, 1, 1000, "Maximum rows returned per security audit or incident feed page query."),
+        REPORT_MAX_ENTRIES(1000, 10, 100000, "Maximum entries included in account or portal reports."),
+        PORTAL_AUTH_CACHE_TTL_SECONDS(60, 0, 3600, "Seconds a verified portal credential is cached in memory (0 disables caching)."),
+        PORTAL_REQUEST_TIMEOUT_SECONDS(15, 1, 120, "Seconds the portal waits on backend or connector requests."),
+        ONBOARDING_CHALLENGE_TTL_DAYS(7, 1, 90, "Validity period in days of an onboarding key-possession challenge."),
+        ONBOARDING_KEY_MAX_VALIDITY_DAYS(365, 1, 3650, "Maximum validity window in days for newly onboarded participant keys."),
+        STATISTICS_MAX_PERIOD_DAYS(366, 1, 3660, "Maximum date range in days accepted for published statistics queries."),
+        CLIENT_MAX_REPLY_BYTES(1048576, 4096, 16777216, "Maximum HTTP reply size in bytes read by ParticipantClient."),
+        CLIENT_MAX_TIMEOUT_SECONDS(30, 1, 300, "Maximum HTTP request timeout in seconds for ParticipantClient."),
+        EVIDENCE_MAX_PAYLOAD_BYTES(262144, 4096, 16777216, "Maximum payload size in bytes for signed evidence publications.");
 
         private final long defaultValue, min, max;
         private final String description;
@@ -89,16 +141,96 @@ public final class Settings {
         public String description() { return description; }
     }
 
+    public enum TextKey {
+        SETTLEMENT_CURRENCY("GHS", "ISO 4217 alpha-3 (`^[A-Z]{3}$`)",
+            v -> ISO_4217_ALPHA.matcher(v).matches(),
+            "Domestic settlement currency code."),
+        CURRENCY_NUMERIC_CODE("936", "ISO 4217 numeric-3 (`^[0-9]{3}$`)",
+            v -> ISO_4217_NUMERIC.matcher(v).matches(),
+            "Domestic settlement currency numeric code for ISO 8583 DE 49."),
+        SETTLEMENT_TIMEZONE("Africa/Accra", "Valid IANA ZoneId",
+            Settings::isValidZoneId,
+            "IANA timezone used for settlement business-day and ISO timestamp formatting."),
+        ISO_BIZ_SVC("elepay.ipn.dev.v1", "ISO 20022 Max35Text (no `.dev.` in production)",
+            v -> ISO_BIZ_SVC_PATTERN.matcher(v).matches(),
+            "ISO 20022 Business Application Header BizSvc identifier; must be explicitly set and non-dev in production."),
+        IDENTITY_ID_PATTERN("GHA-?([0-9]{9})-?([0-9])", "Valid regex, 1–256 chars",
+            Settings::isValidRegex,
+            "Regular expression used to parse and validate national identity numbers."),
+        IDENTITY_SCHEME_LABEL("National ID", "Printable ASCII, 1–64 chars",
+            v -> !v.isBlank() && PRINTABLE_ASCII_64.matcher(v).matches(),
+            "Human-readable display label for the national identity scheme."),
+        IDENTITY_DOCUMENT_TYPES("GHANA_CARD,NON_CITIZEN_CARD,REFUGEE_ID_CARD", "Comma-separated uppercase tokens",
+            Settings::isValidTokenList,
+            "Comma-separated list of accepted identity document type codes."),
+        IDENTITY_VERIFICATION_METHODS("NIA_IVSP_BIOMETRIC,IN_PERSON_NIA_BIOMETRIC,IN_PERSON_NATIONAL_ID_BIOMETRIC", "Comma-separated uppercase tokens",
+            Settings::isValidTokenList,
+            "Comma-separated list of accepted identity verification method codes."),
+        PARTICIPANT_CERT_URN_PREFIX("urn:elepay:participant:", "URN prefix ending with `:`",
+            v -> URN_PREFIX_PATTERN.matcher(v).matches(),
+            "URI SAN prefix required on participant mutual-TLS client certificates.");
+
+        private final String defaultValue;
+        private final String allowed;
+        private final Predicate<String> validator;
+        private final String description;
+        TextKey(String defaultValue, String allowed, Predicate<String> validator, String description) {
+            this.defaultValue = defaultValue;
+            this.allowed = allowed;
+            this.validator = validator;
+            this.description = description;
+        }
+        public String env() { return "IPN_" + name(); }
+        public String defaultValue() { return defaultValue; }
+        public String allowed() { return allowed; }
+        public boolean isValid(String value) { return value != null && validator.test(value); }
+        public String description() { return description; }
+    }
+
     private static volatile Map<Key,Long> values;
+    private static volatile Map<TextKey,String> textValues;
 
     /** Value of a setting: its environment override if set, else its default. */
     public static long get(Key key) { return loaded().get(key); }
     public static int getInt(Key key) { return Math.toIntExact(get(key)); }
+    /** Value of a text/profile setting: its environment override if set, else its default. */
+    public static String get(TextKey key) { return loadedText().get(key); }
     /** JDBC query timeout in whole seconds, rounded up from DB_STATEMENT_TIMEOUT_MS. */
     public static int queryTimeoutSeconds() { return Math.max(1, (getInt(Key.DB_STATEMENT_TIMEOUT_MS) + 999) / 1000); }
 
+    public static String settlementCurrency() { return get(TextKey.SETTLEMENT_CURRENCY); }
+    public static String currencyNumericCode() { return get(TextKey.CURRENCY_NUMERIC_CODE); }
+    public static int currencyMinorUnits() { return getInt(Key.CURRENCY_MINOR_UNITS); }
+    public static ZoneId settlementZone() { return ZoneId.of(get(TextKey.SETTLEMENT_TIMEZONE)); }
+    public static String isoBizSvc() {
+        return isoBizSvc(System::getenv, RuntimeMode.isProduction() ? RuntimeMode.PRODUCTION : RuntimeMode.DEVELOPMENT);
+    }
+    public static String isoBizSvc(Function<String,String> environment, RuntimeMode mode) {
+        String raw = environment.apply(TextKey.ISO_BIZ_SVC.env());
+        if (mode == RuntimeMode.PRODUCTION) {
+            if (raw == null || raw.isBlank())
+                throw new IllegalStateException("IPN_ISO_BIZ_SVC must be explicitly configured in production");
+            String value = raw.trim();
+            if (!TextKey.ISO_BIZ_SVC.isValid(value))
+                throw new IllegalStateException("IPN_ISO_BIZ_SVC='" + value + "' is not a valid ISO 20022 BizSvc");
+            if (value.toLowerCase(Locale.ROOT).contains(".dev."))
+                throw new IllegalStateException("IPN_ISO_BIZ_SVC must not contain .dev. in production");
+            return value;
+        }
+        if (raw == null || raw.isBlank()) return TextKey.ISO_BIZ_SVC.defaultValue();
+        String value = raw.trim();
+        if (!TextKey.ISO_BIZ_SVC.isValid(value))
+            throw new IllegalStateException("IPN_ISO_BIZ_SVC='" + value + "' is not a valid ISO 20022 BizSvc");
+        return value;
+    }
+    public static Pattern identityIdPattern() { return Pattern.compile(get(TextKey.IDENTITY_ID_PATTERN)); }
+    public static String identitySchemeLabel() { return get(TextKey.IDENTITY_SCHEME_LABEL); }
+    public static Set<String> identityDocumentTypes() { return parseTokenList(get(TextKey.IDENTITY_DOCUMENT_TYPES)); }
+    public static Set<String> identityVerificationMethods() { return parseTokenList(get(TextKey.IDENTITY_VERIFICATION_METHODS)); }
+    public static String participantCertUrnPrefix() { return get(TextKey.PARTICIPANT_CERT_URN_PREFIX); }
+
     /** Validates every setting now. Call at process start so a bad value stops the process immediately. */
-    public static void validate() { loaded(); }
+    public static void validate() { loaded(); loadedText(); }
 
     /** Applies the standard transaction timeouts to the current transaction. */
     public static void applyTransactionTimeouts(Connection c) throws SQLException {
@@ -139,7 +271,47 @@ public final class Settings {
                 errors.append("\n  ").append(key.env()).append('=').append(value).append(" is outside ").append(key.min).append("..").append(key.max);
             result.put(key, value);
         }
+        Long connectTimeout = result.get(Key.DB_POOL_CONNECTION_TIMEOUT_MS);
+        Long validationTimeout = result.get(Key.DB_POOL_VALIDATION_TIMEOUT_MS);
+        if (connectTimeout != null && validationTimeout != null && validationTimeout >= connectTimeout) {
+            errors.append("\n  ").append(Key.DB_POOL_VALIDATION_TIMEOUT_MS.env())
+                  .append(" must be below ").append(Key.DB_POOL_CONNECTION_TIMEOUT_MS.env());
+        }
+        Long idleTimeout = result.get(Key.DB_POOL_IDLE_TIMEOUT_MS);
+        Long maxLifetime = result.get(Key.DB_POOL_MAX_LIFETIME_MS);
+        if (idleTimeout != null && maxLifetime != null && idleTimeout >= maxLifetime) {
+            errors.append("\n  ").append(Key.DB_POOL_IDLE_TIMEOUT_MS.env())
+                  .append(" must be below ").append(Key.DB_POOL_MAX_LIFETIME_MS.env());
+        }
+        collectTextSettings(environment, errors);
         if (!errors.isEmpty()) throw new IllegalStateException("Invalid IPN settings:" + errors);
+        return result;
+    }
+
+    /** Parses and validates text/profile settings from the given environment. Public for tests. */
+    public static Map<TextKey,String> loadText(Function<String,String> environment) {
+        var errors = new StringBuilder();
+        var result = collectTextSettings(environment, errors);
+        if (!errors.isEmpty()) throw new IllegalStateException("Invalid IPN settings:" + errors);
+        return result;
+    }
+
+    private static Map<TextKey,String> collectTextSettings(Function<String,String> environment, StringBuilder errors) {
+        var result = new EnumMap<TextKey,String>(TextKey.class);
+        for (var key : TextKey.values()) {
+            String raw = environment.apply(key.env());
+            String value = (raw == null || raw.isBlank()) ? key.defaultValue : raw.trim();
+            if (!key.isValid(value)) {
+                errors.append("\n  ").append(key.env()).append("='").append(value).append("' is invalid (expected ").append(key.allowed).append(')');
+                continue;
+            }
+            if (key == TextKey.ISO_BIZ_SVC && raw != null && !raw.isBlank()
+                    && RuntimeMode.isProduction() && value.toLowerCase(Locale.ROOT).contains(".dev.")) {
+                errors.append("\n  ").append(key.env()).append("='").append(value).append("' must not contain .dev. in production");
+                continue;
+            }
+            result.put(key, value);
+        }
         return result;
     }
 
@@ -149,11 +321,46 @@ public final class Settings {
         return v;
     }
 
+    private static Map<TextKey,String> loadedText() {
+        var v = textValues;
+        if (v == null) synchronized (Settings.class) { if ((v = textValues) == null) textValues = v = loadText(System::getenv); }
+        return v;
+    }
+
+    private static boolean isValidZoneId(String value) {
+        try { ZoneId.of(value); return true; }
+        catch (RuntimeException e) { return false; }
+    }
+
+    private static boolean isValidRegex(String value) {
+        if (value.isBlank() || value.length() > 256) return false;
+        try { Pattern.compile(value); return true; }
+        catch (PatternSyntaxException e) { return false; }
+    }
+
+    private static boolean isValidTokenList(String value) {
+        if (value.isBlank()) return false;
+        String[] parts = value.split(",", -1);
+        for (String part : parts) {
+            if (!UPPER_TOKEN.matcher(part.trim()).matches()) return false;
+        }
+        return parts.length > 0;
+    }
+
+    private static Set<String> parseTokenList(String value) {
+        var out = new LinkedHashSet<String>();
+        for (String part : value.split(",", -1)) out.add(part.trim());
+        return Collections.unmodifiableSet(out);
+    }
+
     /** The configuration reference table in docs/CONFIGURATION.md. */
     public static String markdown() {
         var b = new StringBuilder("| Environment variable | Default | Allowed | Meaning |\n| --- | --- | --- | --- |\n");
         for (var k : Key.values())
             b.append("| `").append(k.env()).append("` | ").append(k.defaultValue).append(" | ").append(k.min).append("–").append(k.max)
+             .append(" | ").append(k.description).append(" |\n");
+        for (var k : TextKey.values())
+            b.append("| `").append(k.env()).append("` | `").append(k.defaultValue).append("` | ").append(k.allowed)
              .append(" | ").append(k.description).append(" |\n");
         return b.toString();
     }

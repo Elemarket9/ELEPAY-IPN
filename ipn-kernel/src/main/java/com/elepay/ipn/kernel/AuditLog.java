@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 /**
  * One JSON line per terminal event (a gateway request answered, a clearing message finished), for log shipping
  * and latency tracking. JDK only. Lines carry identifiers, outcome codes and timing, never personal data: no
- * names, account numbers, Ghana Card numbers or message bodies.
+ * names, account numbers, national ID numbers or message bodies.
  *
  * <pre>{"ts":"2026-12-07T02:50:01.123Z","event":"clearing.message","actor":"BANK-A","request":"…","uetr":"…",
  *  "outcome":"PDNG","latency_ms":4.21}</pre>

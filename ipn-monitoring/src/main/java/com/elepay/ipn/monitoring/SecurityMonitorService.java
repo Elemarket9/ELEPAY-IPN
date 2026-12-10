@@ -28,9 +28,15 @@ public final class SecurityMonitorService {
         try(var db=Database.pooled("IPN_SECURITY_DB","security-monitor",Settings.getInt(Settings.Key.POOL_SECURITY_MONITOR))){
         checkReady(db);
         var stop=new CountDownLatch(1);
+        var lastPassNanos=new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
         Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
         try(var health=com.elepay.ipn.kernel.HealthServer.startIfConfigured("security-monitor",java.util.Map.of(
-            "database",com.elepay.ipn.kernel.HealthServer.database(db),"privileges",()->checkReady(db)));
+            "database",com.elepay.ipn.kernel.HealthServer.database(db),
+            "privileges",()->checkReady(db),
+            "worker",()->{
+                long maxAgeMs=Math.max(Settings.get(Settings.Key.SECURITY_MONITOR_POLL_MS)*3L,Settings.get(Settings.Key.DB_STATEMENT_TIMEOUT_MS));
+                if(System.nanoTime()-lastPassNanos.get()>maxAgeMs*1_000_000L)throw new IllegalStateException("security monitor worker stalled");
+            }),()->Database.poolMetrics(db));
             var worker=Executors.newSingleThreadScheduledExecutor()){
             if(health!=null)System.out.println("Health endpoint active on port "+health.port());
             worker.scheduleWithFixedDelay(()->{
@@ -39,9 +45,10 @@ public final class SecurityMonitorService {
                         try{
                             String action=evaluate(db,actor);
                             if(!"NONE".equals(action))System.err.println("IPN security incident: "+actor+" "+action);
-                        }catch(SQLException failure){System.err.println("Security evaluation deferred: "+actor+" "+failure.getSQLState());}
+                        }catch(SQLException|RuntimeException failure){System.err.println("Security evaluation deferred: "+actor+" "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
                     }
-                }catch(SQLException failure){System.err.println("Security monitor unavailable: "+failure.getSQLState());}
+                    lastPassNanos.set(System.nanoTime());
+                }catch(SQLException|RuntimeException failure){System.err.println("Security monitor unavailable: "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
             },0,Settings.get(Settings.Key.SECURITY_MONITOR_POLL_MS),TimeUnit.MILLISECONDS);
             try{stop.await();}finally{worker.shutdownNow();}
         }
@@ -54,8 +61,11 @@ public final class SecurityMonitorService {
             WHERE n.nspname='public' AND t.relkind IN ('r','p','v','m','f')
             AND (has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
               OR has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
-            """);var r=p.executeQuery()){
-            if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("restricted security monitor required");
+            """)){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=p.executeQuery()){
+                if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("restricted security monitor required");
+            }
         }
     }
     public static List<String> members(DataSource db)throws SQLException{

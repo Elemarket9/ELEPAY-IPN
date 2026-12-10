@@ -2,6 +2,7 @@ package com.elepay.ipn.monitoring;
 
 import com.elepay.ipn.kernel.Database;
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.Settings;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -28,6 +29,7 @@ public final class SecurityAuditExport {
         try(var c=db.getConnection()){
             com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
             c.setReadOnly(true);c.setTransactionIsolation(java.sql.Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
+            Settings.applyStatementTimeout(c,Settings.Key.DB_STATEMENT_TIMEOUT_MS);
             long head;String hash;
             try(var p=c.prepareStatement("SELECT * FROM security_audit_head(?)")){
                 p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
@@ -51,7 +53,8 @@ public final class SecurityAuditExport {
                     }
                 }
             }
-            if((events.size()<100&&seq!=head)||(seq==head&&!hash.equals(HEX.formatHex(prev))))throw new GeneralSecurityException("audit head mismatch");
+            int pageLimit=Settings.getInt(Settings.Key.AUDIT_PAGE_LIMIT);
+            if((events.size()<pageLimit&&seq!=head)||(seq==head&&!hash.equals(HEX.formatHex(prev))))throw new GeneralSecurityException("audit head mismatch");
             c.commit();return new Page(List.copyOf(events),head,hash);
         }
     }

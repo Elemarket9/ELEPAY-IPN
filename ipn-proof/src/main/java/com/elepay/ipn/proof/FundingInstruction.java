@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  */
 public record FundingInstruction(UUID id,String participant,String direction,BigDecimal amount,Instant signedAt,String agentKeyId,
                                  byte[] mlDsaSpki,byte[] ecdsaSpki,String attestation,byte[] pqSignature,byte[] ecSignature) {
-    private static String domain(){return SigningDomain.current().statement("FUNDING");}
+    private static String domain(SigningDomain domain){return domain.statement("FUNDING");}
     /** The identity the scheme authority attests settlement agent keys to. */
     public static final String AGENT="SETTLEMENT-AGENT";
     private static final Pattern KEY_ID=Pattern.compile("[A-Za-z0-9_.-]{1,64}");
@@ -63,51 +63,70 @@ public record FundingInstruction(UUID id,String participant,String direction,Big
 
     /** Settlement agent side. */
     public static FundingInstruction issue(UUID id,String participant,String direction,BigDecimal amount,String agentKeyId,
-                                           PublicKey mlDsa,PublicKey ecdsa,String attestation,PrivateKey pq,PrivateKey ec)throws GeneralSecurityException{
+                                           PublicKey mlDsa,PublicKey ecdsa,String attestation,PrivateKey pq,PrivateKey ec,SigningDomain domain)throws GeneralSecurityException{
         var unsigned=new FundingInstruction(id,participant,direction,amount,Instant.now(),agentKeyId,mlDsa.getEncoded(),ecdsa.getEncoded(),
             attestation,new byte[1],new byte[1]);
-        byte[] s=unsigned.statement();
+        byte[] s=unsigned.statement(domain);
         return new FundingInstruction(id,participant,direction,unsigned.amount,unsigned.signedAt,agentKeyId,unsigned.mlDsaSpki,unsigned.ecdsaSpki,
             attestation,sign("ML-DSA-65",pq,s),sign("SHA256withECDSA",ec,s));
     }
 
+    /** Settlement agent side. */
+    public static FundingInstruction issue(UUID id,String participant,String direction,BigDecimal amount,String agentKeyId,
+                                           PublicKey mlDsa,PublicKey ecdsa,String attestation,PrivateKey pq,PrivateKey ec)throws GeneralSecurityException{
+        return issue(id,participant,direction,amount,agentKeyId,mlDsa,ecdsa,attestation,pq,ec,SigningDomain.current());
+    }
+
     /** Null when both signatures are the settlement agent's, under a key the pinned scheme authority attested. */
-    public String verify(TrustAnchor anchor){return verify(anchor,SigningDomain.current());}
+    public String verify(TrustAnchor anchor){return verify(anchor,SigningDomain.current(),KeyRevocationList.empty());}
 
     /** Null when both signatures are the settlement agent's under an explicit trust domain and SETTLEMENT_AGENT role. */
-    public String verify(TrustAnchor anchor,SigningDomain domain){
+    public String verify(TrustAnchor anchor,SigningDomain domain){return verify(anchor,domain,KeyRevocationList.empty());}
+
+    /** Null when both signatures are the settlement agent's under an explicit trust domain, SETTLEMENT_AGENT role, and unrevoked key. */
+    public String verify(TrustAnchor anchor,SigningDomain domain,KeyRevocationList revocations){
         try{
+            if(revocations==null||!revocations.signedBy(anchor,domain))
+                return "revocation list is not signed by the pinned scheme authority";
+            if(!ProofCrypto.validSignatureLengths(pqSignature,ecSignature))return "signature length is invalid";
             PublicKey ml=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(mlDsaSpki));
             PublicKey ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(ecdsaSpki));
+            if(!ProofCrypto.isP256(ec))return "ecdsa key must use P-256";
             var a=KeyAttestation.decode(attestation,domain);
             if(!a.signedBy(anchor,domain))return "settlement agent key is not attested by the pinned scheme authority";
             if(!a.covers(KeyAttestation.Role.SETTLEMENT_AGENT,AGENT,agentKeyId,ml,ec,signedAt))
                 return "attestation does not cover this settlement agent key at the signing time";
-            byte[] s=statement();
+            if(revocations.isRevoked(AGENT,agentKeyId,signedAt))return "settlement agent signing key is revoked";
+            byte[] s=statement(domain);
             if(!check("ML-DSA-65",ml,s,pqSignature)||!check("SHA256withECDSA",ec,s,ecSignature))return "signature does not verify";
             return null;
         }catch(Exception e){return "unreadable funding instruction";}
     }
 
-    /** One line: base64(statement)|base64(ML-DSA key)|base64(EC key)|attestation|base64(ML-DSA sig)|base64(EC sig). */
-    public String encode(){
+    /** One line under the given domain: base64(statement)|base64(ML-DSA key)|base64(EC key)|attestation|base64(ML-DSA sig)|base64(EC sig). */
+    public String encode(SigningDomain domain){
         var b=Base64.getEncoder();
-        return String.join("|",b.encodeToString(statement()),b.encodeToString(mlDsaSpki),b.encodeToString(ecdsaSpki),attestation,
+        return String.join("|",b.encodeToString(statement(domain)),b.encodeToString(mlDsaSpki),b.encodeToString(ecdsaSpki),attestation,
             b.encodeToString(pqSignature),b.encodeToString(ecSignature));
     }
 
-    public static FundingInstruction decode(String encoded){
+    /** One line: base64(statement)|base64(ML-DSA key)|base64(EC key)|attestation|base64(ML-DSA sig)|base64(EC sig). */
+    public String encode(){return encode(SigningDomain.current());}
+
+    public static FundingInstruction decode(String encoded,SigningDomain domain){
         if(encoded==null||encoded.length()>com.elepay.ipn.kernel.ProtocolLimits.MAX_ATTESTATION_CHARS*2)throw new IllegalArgumentException("funding");
         String[] p=encoded.split("\\|",-1);
         if(p.length!=6)throw new IllegalArgumentException("funding");
         var d=Base64.getDecoder();
         String[] f=new String(d.decode(p[0]),StandardCharsets.US_ASCII).split("\n",-1);
-        if(f.length!=7||!domain().equals(f[0]))throw new IllegalArgumentException("funding statement");
+        if(f.length!=7||!domain(domain).equals(f[0]))throw new IllegalArgumentException("funding statement");
         UUID id=UUID.fromString(f[1]);
         var fi=new FundingInstruction(id,f[2],f[3],new BigDecimal(f[4]),Instant.parse(f[5]),f[6],d.decode(p[1]),d.decode(p[2]),p[3],d.decode(p[4]),d.decode(p[5]));
-        if(!fi.encode().equals(encoded))throw new IllegalArgumentException("non-canonical funding instruction");
+        if(!fi.encode(domain).equals(encoded))throw new IllegalArgumentException("non-canonical funding instruction");
         return fi;
     }
+
+    public static FundingInstruction decode(String encoded){return decode(encoded,SigningDomain.current());}
 
     private static byte[] sign(String alg,PrivateKey key,byte[] data)throws GeneralSecurityException{
         var s=Signature.getInstance(alg);s.initSign(key);s.update(data);return s.sign();

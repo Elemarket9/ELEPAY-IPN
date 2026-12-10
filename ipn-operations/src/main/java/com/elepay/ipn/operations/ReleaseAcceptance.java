@@ -91,6 +91,7 @@ public final class ReleaseAcceptance {
     public static void main(String[] args)throws Exception{
         Settings.requireMode(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
+        Settings.validate();
         if(args.length!=1||!args[0].matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Usage: release-preflight-production EXPECTED_EXTERNAL_CHECKPOINT");
         var db=Database.dataSource("IPN_RECOVERY_DB");
         var checks=inspect(db);

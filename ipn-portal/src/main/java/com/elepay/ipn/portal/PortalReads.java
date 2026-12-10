@@ -3,6 +3,7 @@ package com.elepay.ipn.portal;
 import com.elepay.ipn.proof.*;
 
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.Settings;
 import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -79,7 +80,7 @@ public final class PortalReads {
         var result=transport.read(read.operation,body);
         if(result==null||result.status()!=200)throw new IOException("native read unavailable");
         byte[] verified=result.body();
-        if(verified.length==0||verified.length>1_048_576)throw new IOException("invalid native read length");
+        if(verified.length==0||verified.length>Settings.getInt(Settings.Key.CLIENT_MAX_REPLY_BYTES))throw new IOException("invalid native read length");
         // Base64 preserves the original JSON bytes and avoids re-parsing signed monetary/cursor values in Java.
         // The browser decodes only a fixed read contract and never receives signing material.
         return "{\"schema\":\"ipn-portal-native-read-v1\",\"scope\":\""+scope+
@@ -98,7 +99,7 @@ public final class PortalReads {
         var result=transport.read(inquiry.operation,body);
         if(result==null)throw new IOException("native inquiry unavailable");
         int status=result.status();byte[] verified=result.body();
-        if(verified.length==0||verified.length>1_048_576)throw new IOException("invalid native inquiry length");
+        if(verified.length==0||verified.length>Settings.getInt(Settings.Key.CLIENT_MAX_REPLY_BYTES))throw new IOException("invalid native inquiry length");
         if(status==404){
             if(!java.util.Arrays.equals(verified,"{\"error\":\"not_found\"}".getBytes(StandardCharsets.UTF_8)))
                 throw new IOException("unrecognized native absence");
@@ -118,7 +119,7 @@ public final class PortalReads {
     /** Strict allowlist projection of the native claim result, BEFORE it crosses the browser boundary.
      * Unknown fields, extra fields, or malformed replies fail closed. Native partner APIs retain full evidence. */
     static String claimResultSummary(byte[] bytes,String expected,int status)throws IOException{
-        if(bytes.length>131072)throw new IOException("claim result too large");
+        if(bytes.length>Settings.getInt(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES))throw new IOException("claim result too large");
         for(byte b:bytes)if(b<32||b>126)throw new IOException("invalid claim result encoding");
         String json=new String(bytes,StandardCharsets.US_ASCII);
         String id="[0-9a-f-]{36}", time="[0-9TZ:.-]{1,40}", actor="[A-Za-z0-9][A-Za-z0-9_-]{0,31}";
@@ -144,18 +145,20 @@ public final class PortalReads {
                     if(!page.matches())throw new IOException("invalid discovery page");
                     checkUuid(page.group(1));
                     String rows=page.group(2),cursor=page.group(3);
-                    var row=java.util.regex.Pattern.compile("\\{\"claimId\":\"("+id+")\",\"platform\":\"("+actor+")\",\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\"GHS\",\"purpose\":\"(REMITTANCE|CREATOR_EARNINGS|FREELANCER_EARNINGS|SALARY|MERCHANT_SETTLEMENT|GOVERNMENT_DISBURSEMENT|OTHER_APPROVED_PAYOUT)\",\"expiresAt\":\"("+time+")\",\"intentDigest\":\"[0-9a-f]{64}\"\\}");
+                    String currency=Settings.settlementCurrency();
+                    int maxPage=Settings.getInt(Settings.Key.EVENT_PAGE_LIMIT);
+                    var row=java.util.regex.Pattern.compile("\\{\"claimId\":\"("+id+")\",\"platform\":\"("+actor+")\",\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\""+currency+"\",\"purpose\":\"(REMITTANCE|CREATOR_EARNINGS|FREELANCER_EARNINGS|SALARY|MERCHANT_SETTLEMENT|GOVERNMENT_DISBURSEMENT|OTHER_APPROVED_PAYOUT)\",\"expiresAt\":\"("+time+")\",\"intentDigest\":\"[0-9a-f]{64}\"\\}");
                     var seen=new java.util.HashSet<String>();var out=new StringBuilder("{\"lookupId\":\"").append(page.group(1)).append("\",\"claims\":[");
                     String last=null;int pos=0;
                     while(pos<rows.length()){
                         var m=row.matcher(rows).region(pos,rows.length());
                         if(!m.lookingAt())throw new IOException("invalid discovery row");
                         last=m.group(1);checkUuid(last);
-                        if(!seen.add(last)||seen.size()>100)throw new IOException("invalid discovery count");
+                        if(!seen.add(last)||seen.size()>maxPage)throw new IOException("invalid discovery count");
                         com.elepay.ipn.kernel.Money.parse(m.group(3));java.time.Instant.parse(m.group(5));
                         if(seen.size()>1)out.append(',');
                         out.append("{\"claimId\":\"").append(last).append("\",\"platform\":\"").append(m.group(2))
-                            .append("\",\"amount\":\"").append(m.group(3)).append("\",\"currency\":\"GHS\",\"purpose\":\"").append(m.group(4))
+                            .append("\",\"amount\":\"").append(m.group(3)).append("\",\"currency\":\"").append(currency).append("\",\"purpose\":\"").append(m.group(4))
                             .append("\",\"expiresAt\":\"").append(m.group(5)).append("\"}");
                         pos=m.end();if(pos<rows.length()){if(rows.charAt(pos++)!=','||pos==rows.length())throw new IOException("invalid discovery separator");}
                     }
@@ -179,9 +182,10 @@ public final class PortalReads {
     /** Native reply has a fixed JSON contract. Redact proof references and protected digests before returning to staff browsers. */
     static String localDispatchSummary(byte[] verified,String expected)throws IOException{
         if(verified.length>4096)throw new IOException("invalid local dispatch length");
+        String currency=Settings.settlementCurrency();
         String id="[0-9a-f-]{36}", instant="[0-9TZ:.-]{1,40}";
         String pattern="\\{\"claimId\":\"("+id+")\",\"attemptId\":\"("+id+")\",\"receiver\":\"([A-Za-z0-9][A-Za-z0-9_-]{0,31})\","+
-            "\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\"GHS\",\"intentDigest\":\"[0-9a-f]{64}\",\"accountDigest\":\"[0-9a-f]{64}\","+
+            "\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\""+currency+"\",\"intentDigest\":\"[0-9a-f]{64}\",\"accountDigest\":\"[0-9a-f]{64}\","+
             "\"identityReference\":\""+id+"\",\"ownershipReference\":\""+id+"\",\"dispatchedAt\":\"("+instant+")\","+
             "\"postUntil\":(null|\""+instant+"\"),\"action\":\"(INQUIRY_ONLY|POST_ONCE_IF_VERIFIED)\",\"state\":\"(LOCAL_PENDING|LOCAL_CREDIT_ATTESTED|LOCAL_COMPLETED|LOCAL_NONCREDIT_ATTESTED)\"\\}";
         var m=java.util.regex.Pattern.compile(pattern).matcher(new String(verified,StandardCharsets.US_ASCII));
@@ -196,7 +200,7 @@ public final class PortalReads {
                 (deadline&&(!m.group(8).equals("LOCAL_PENDING")||!java.time.Instant.parse(m.group(6).substring(1,m.group(6).length()-1)).isAfter(dispatched))))
                 throw new IOException("invalid local dispatch state");
             return "{\"claimId\":\""+m.group(1)+"\",\"attemptId\":\""+m.group(2)+"\",\"receiver\":\""+m.group(3)+
-                "\",\"amount\":\""+m.group(4)+"\",\"currency\":\"GHS\",\"dispatchedAt\":\""+m.group(5)+
+                "\",\"amount\":\""+m.group(4)+"\",\"currency\":\""+currency+"\",\"dispatchedAt\":\""+m.group(5)+
                 "\",\"postUntil\":"+m.group(6)+",\"action\":\""+m.group(7)+"\",\"state\":\""+m.group(8)+"\"}";
         }catch(RuntimeException invalid){throw new IOException("invalid local dispatch evidence");}
     }

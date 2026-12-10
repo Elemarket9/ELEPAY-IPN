@@ -2,6 +2,7 @@ package com.elepay.ipn.portal;
 
 import com.elepay.ipn.proof.*;
 
+import com.elepay.ipn.kernel.Settings;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -37,7 +38,7 @@ public final class PlatformPortalReads {
         Reply reply=transport.read(kind,reference);
         byte[] body=reply.body();
         boolean absent=reply.status()==404&&Arrays.equals(body,"{\"error\":\"not_found\"}".getBytes(StandardCharsets.US_ASCII));
-        if(!absent&&(reply.status()!=200||body.length==0||body.length>262144))throw new IOException("platform status unavailable");
+        if(!absent&&(reply.status()!=200||body.length==0||body.length>Settings.getInt(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES)))throw new IOException("platform status unavailable");
         return "{\"schema\":\"ipn-platform-status-v1\",\"scope\":\""+scope+"\",\"reference\":\""+reference+
             "\",\"kind\":\""+kind.code+"\",\"asOf\":\""+clock.instant()+"\",\"outcome\":\""+(absent?"absent":"found")+
             "\",\"bodyBase64\":\""+(absent?"":Base64.getEncoder().encodeToString(body))+"\"}";

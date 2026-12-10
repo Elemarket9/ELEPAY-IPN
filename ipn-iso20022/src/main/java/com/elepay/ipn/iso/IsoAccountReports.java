@@ -25,14 +25,14 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamWriter;
 import org.xml.sax.SAXException;
 
-/** Development-only read-side ISO reporting over participant-local committed event cursors.
+/** Read-side ISO reporting over participant-local committed event cursors.
  * Caller is an internal trusted service, not an externally authenticated endpoint. */
 public final class IsoAccountReports {
     public static final String REPORT="camt.052.001.08", STATEMENT="camt.053.001.08";
-    public static final int MAX_ENTRIES=50;
     private static final Pattern MEMBER=ParticipantProtocol.ID;
     private final DataSource source;
     private final IsoProfile profile;
+    private final int maxEntries;
     public record Document(String version,long after,long through,int entries,BigDecimal opening,
                            BigDecimal closing,BigDecimal available,byte[] xml,byte[] envelope){
         public Document{xml=xml.clone();envelope=envelope.clone();}
@@ -47,7 +47,13 @@ public final class IsoAccountReports {
         BigDecimal net(){return credit.subtract(debit);}
     }
     public IsoAccountReports(DataSource source,IsoProfile profile){
+        this(source,profile,Settings.getInt(Settings.Key.REPORT_MAX_ENTRIES));
+    }
+    public IsoAccountReports(DataSource source,IsoProfile profile,int maxEntries){
         this.source=Objects.requireNonNull(source);this.profile=Objects.requireNonNull(profile);
+        if(maxEntries<1||maxEntries>Settings.Key.REPORT_MAX_ENTRIES.max())
+            throw new IllegalArgumentException("invalid report max entries");
+        this.maxEntries=maxEntries;
     }
     public Document report(String actor,long after)throws SQLException,IOException,SAXException,ParserConfigurationException,XMLStreamException{
         return generate(actor,after,null,true);
@@ -57,7 +63,7 @@ public final class IsoAccountReports {
     }
     private Document generate(String actor,long after,Long requested,boolean intraday)
             throws SQLException,IOException,SAXException,ParserConfigurationException,XMLStreamException{
-        com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
+        Settings.requireOperationalMode();
         if(actor==null||!MEMBER.matcher(actor).matches()||after<0||(requested!=null&&requested<after))
             throw new ClearingException("invalid_report_range");
         try(var c=source.getConnection()){
@@ -80,13 +86,13 @@ public final class IsoAccountReports {
                 if(end.isBefore(start))throw new ClearingException("report_clock_inconsistent");
                 BigDecimal opening=p.opening().add(netThrough(c,actor,after));
                 BigDecimal closing=p.opening().add(netThrough(c,actor,through));
-                List<Entry> rows=entries(c,actor,after,through);
-                if(rows.size()>MAX_ENTRIES)throw new ClearingException("report_range_too_large");
+                List<Entry> rows=entries(c,actor,after,through,maxEntries);
+                if(rows.size()>maxEntries)throw new ClearingException("report_range_too_large");
                 Totals totals=totals(rows);
                 if(opening.add(totals.net()).compareTo(closing)!=0)throw new ClearingException("report_ledger_mismatch");
                 if(intraday&&closing.compareTo(p.available().add(p.reserved()))!=0)
                     throw new ClearingException("report_ledger_mismatch");
-                // Never round internal four-decimal amounts into GHS ISO two-decimal values.
+                // Never round internal four-decimal amounts into ISO minor-unit values.
                 opening=exact(opening);closing=exact(closing);
                 BigDecimal available=intraday?exact(p.available()):null;
                 if(intraday)exact(p.reserved());
@@ -107,9 +113,11 @@ public final class IsoAccountReports {
             FROM journal WHERE debit=? OR credit=?
             """,r->r.getBigDecimal(1),actor,actor,actor);
         BigDecimal holds=one(c,"""
-            SELECT coalesce(sum(amount),0) FROM transfers
-            WHERE sender=? AND state IN ('AWAITING','PENDING_INQUIRY')
-            """,r->r.getBigDecimal(1),actor);
+            SELECT coalesce((SELECT sum(amount) FROM transfers
+                WHERE sender=? AND state IN ('AWAITING','PENDING_INQUIRY')),0)
+              + coalesce((SELECT sum(amount) FROM claim_hold_accounting()
+                WHERE sponsor=? AND open AND consistent IS TRUE),0)
+            """,r->r.getBigDecimal(1),actor,actor);
         if(p.opening().add(journalNet).compareTo(p.available().add(p.reserved()))!=0||
                 holds.compareTo(p.reserved())!=0)throw new ClearingException("report_ledger_mismatch");
         boolean bad=Boolean.TRUE.equals(one(c,"""
@@ -142,7 +150,7 @@ public final class IsoAccountReports {
             WHERE e.recipient=? AND e.kind='TRANSFER_SETTLED' AND e.sequence<=?
             """,r->r.getBigDecimal(1),actor,actor,sequence);
     }
-    private static List<Entry> entries(Connection c,String actor,long after,long through)throws SQLException{
+    private static List<Entry> entries(Connection c,String actor,long after,long through,int maxEntries)throws SQLException{
         try(var q=c.prepareStatement("""
             SELECT e.sequence,j.transfer,j.amount,j.credit,e.emitted_at,
                    f.original_message_id,f.end_to_end_id,f.transaction_id,
@@ -151,9 +159,9 @@ public final class IsoAccountReports {
             LEFT JOIN iso_transfer_reference f ON f.uetr=j.transfer
             LEFT JOIN iso_payment_returns b ON b.reverse_transfer=j.transfer
             WHERE e.recipient=? AND e.kind='TRANSFER_SETTLED' AND e.sequence>? AND e.sequence<=?
-            ORDER BY e.sequence LIMIT 51
+            ORDER BY e.sequence LIMIT ?
             """)){
-            bind(q,actor,after,through);var rows=new ArrayList<Entry>();
+            bind(q,actor,after,through,maxEntries+1);var rows=new ArrayList<Entry>();
             try(var r=q.executeQuery()){
                 while(r.next()){
                     String returnId=r.getString("return_id");
@@ -173,7 +181,7 @@ public final class IsoAccountReports {
         return new Totals(credit,debit,credits,debits);
     }
     private static BigDecimal exact(BigDecimal amount){
-        try{return amount.setScale(2,RoundingMode.UNNECESSARY);}
+        try{return amount.setScale(Settings.currencyMinorUnits(),RoundingMode.UNNECESSARY);}
         catch(ArithmeticException e){throw new ClearingException("report_currency_precision");}
     }
     private static byte[] render(String actor,long after,long through,boolean intraday,OffsetDateTime now,
@@ -193,7 +201,7 @@ public final class IsoAccountReports {
             // No calendar period is claimed: boundaries are participant event sequences.
             w.writeStartElement("Acct");w.writeStartElement("Id");w.writeStartElement("Othr");
             field(w,"Id",actor);field(w,"Issr","IPN");w.writeEndElement();w.writeEndElement();
-            field(w,"Ccy","GHS");field(w,"Nm","IPN prefund position");w.writeEndElement();
+            field(w,"Ccy",Settings.settlementCurrency());field(w,"Nm","IPN prefund position");w.writeEndElement();
             balance(w,"OPBD",opening,start);
             balance(w,intraday?"ITBD":"CLBD",closing,end);
             if(intraday)balance(w,"ITAV",available,end);
@@ -206,7 +214,7 @@ public final class IsoAccountReports {
             summary(w,"TtlDbtNtries",totals.debits(),totals.debit());w.writeEndElement();
             for(var e:rows)entry(w,e);
             field(w,intraday?"AddtlRptInf":"AddtlStmtInf","IPN participant event window ("+after+","+through+
-                "]; booked entries only"+(intraday?"; reserved GHS "+closing.subtract(available).toPlainString():""));
+                "]; booked entries only"+(intraday?"; reserved "+Settings.settlementCurrency()+" "+closing.subtract(available).toPlainString():""));
             w.writeEndElement();w.writeEndElement();w.writeEndElement();w.writeEndDocument();w.flush();
         }finally{w.close();}
         return out.toByteArray();
@@ -231,8 +239,8 @@ public final class IsoAccountReports {
         if(e.msg()!=null)field(w,"MsgId",e.msg());
         field(w,"AcctSvcrRef",ref);
         if(e.end()!=null)field(w,"EndToEndId",e.end());
-        if(e.transaction()!=null){field(w,"UETR",e.transfer().toString());field(w,"TxId",e.transaction());}
-        if(e.returnId()!=null)field(w,"TxId",e.returnId());
+        if(e.transaction()!=null){field(w,"UETR",e.transfer().toString());field(w,"TxId",e.returnId()!=null?e.returnId():e.transaction());}
+        else if(e.returnId()!=null)field(w,"TxId",e.returnId());
         w.writeEndElement();w.writeEndElement();w.writeEndElement();w.writeEndElement();
     }
     private static void summary(XMLStreamWriter w,String tag,long count,BigDecimal sum)throws XMLStreamException{
@@ -241,7 +249,7 @@ public final class IsoAccountReports {
     private static String direction(BigDecimal n){return n.signum()<0?"DBIT":"CRDT";}
     private static String date(OffsetDateTime t){return t.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);}
     private static void amount(XMLStreamWriter w,BigDecimal value)throws XMLStreamException{
-        w.writeStartElement("Amt");w.writeAttribute("Ccy","GHS");w.writeCharacters(exact(value).toPlainString());w.writeEndElement();
+        w.writeStartElement("Amt");w.writeAttribute("Ccy",Settings.settlementCurrency());w.writeCharacters(exact(value).toPlainString());w.writeEndElement();
     }
     private static void field(XMLStreamWriter w,String name,String value)throws XMLStreamException{
         w.writeStartElement(name);w.writeCharacters(value);w.writeEndElement();

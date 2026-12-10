@@ -80,6 +80,7 @@ public record KeyAttestation(Role role,String participant,String keyId,byte[] ml
     /** Both scheme authority signatures are valid under the pinned anchor and explicit trust domain. */
     public boolean signedBy(TrustAnchor anchor,SigningDomain domain){
         if(!anchor.keyId().equals(authorityKeyId))return false;
+        if(!ProofCrypto.validSignatureLengths(pqSignature,ecSignature)||!ProofCrypto.isP256(anchor.ecdsa()))return false;
         try{
             byte[] statement=statement(domain);
             return verify("ML-DSA-65",anchor.mlDsa(),statement,pqSignature)&&verify("SHA256withECDSA",anchor.ecdsa(),statement,ecSignature);

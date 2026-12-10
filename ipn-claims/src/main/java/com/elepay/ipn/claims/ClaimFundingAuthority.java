@@ -37,7 +37,7 @@ public final class ClaimFundingAuthority {
                             KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(row.getBytes("ecdsa"))),
                             instant(row,"valid_from"),instant(row,"valid_until"),false);
                         if(!intent.digest(domain).equals(row.getString("intent_digest"))||
-                            !ClaimFundingAuthorization.verify(intent,r,keys,KeyAttestation.decode(row.getString("attestation")),anchor,domain,instant(row,"checked_at")))
+                            !ClaimFundingAuthorization.verify(intent,r,keys,KeyAttestation.decode(row.getString("attestation"),domain),anchor,domain,instant(row,"checked_at")))
                             throw new GeneralSecurityException("invalid sponsor authorization");
                     }
                 }

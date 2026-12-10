@@ -16,6 +16,7 @@ public final class IncidentPublication {
         var writer=EvidencePublication.writer("incidents",Path.of(args[2]));
         var source=Database.dataSource("IPN_SECURITY_DB");SecurityMonitorService.checkReady(source);
         if(!SecurityMonitorService.members(source).contains(actor))throw new IllegalArgumentException("unknown participant");
+        int pageLimit=Settings.getInt(Settings.Key.AUDIT_PAGE_LIMIT);
         var rows=new StringJoiner(",","[","]");long next=cursor;int count=0;Instant observed=Instant.now();
         try(var c=source.getConnection()){
             c.setReadOnly(true);c.setTransactionIsolation(java.sql.Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
@@ -27,7 +28,7 @@ public final class IncidentPublication {
                         long n=r.getLong("through_sequence"),hard=r.getLong("hard_count"),soft=r.getLong("soft_count");
                         String action=r.getString("action"),anchor=HexFormat.of().formatHex(r.getBytes("anchor_hash"));
                         var stamp=r.getObject("detected_at",OffsetDateTime.class).toInstant();
-                        if(n<=next||hard<0||soft<0||!Set.of("ALERT","SCOPED_PAUSE","ALREADY_PAUSED").contains(action)||anchor.length()!=64||++count>100)
+                        if(n<=next||hard<0||soft<0||!Set.of("ALERT","SCOPED_PAUSE","ALREADY_PAUSED").contains(action)||anchor.length()!=64||++count>pageLimit)
                             throw new IllegalStateException("invalid source feed");
                         next=n;
                         rows.add("{\"sequence\":\""+n+"\",\"participant\":\""+actor+"\",\"raisedAt\":\""+stamp+
@@ -38,7 +39,7 @@ public final class IncidentPublication {
             c.commit();
         }
         writer.publish("{\"schema\":\"ipn-incident-observation-v1\",\"participant\":\""+actor+"\",\"after\":\""+cursor+
-            "\",\"through\":\""+next+"\",\"pageFull\":"+(count==100)+",\"incidents\":"+rows+"}",observed);
+            "\",\"through\":\""+next+"\",\"pageFull\":"+(count==pageLimit)+",\"incidents\":"+rows+"}",observed);
         System.out.println("Signed incident page "+actor+" after "+cursor+" through "+next);
     }
 }

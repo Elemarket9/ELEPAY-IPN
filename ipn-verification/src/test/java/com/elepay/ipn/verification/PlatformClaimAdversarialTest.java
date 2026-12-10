@@ -132,6 +132,49 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
         assertThrows(IllegalArgumentException.class,()->PlatformClaimService.parseBatch(batch+"\n"+(line+"\n").repeat(100)+line));
 
     }
+    @Test void batchSubmitRespectsDynamicSettingBounds()throws Exception{
+        participant(BANK,"1000");
+        String dynCert="c".repeat(64);
+        var dynDb=login("test_platform_dyn","disposable-platform-dyn-password","PLATFORM-DYN",dynCert,true,false);
+        var id=new ClaimIdentity(1,new SecretKeySpec(new byte[32],"HmacSHA256"),null,domain);
+        Instant expiry=Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.MICROS);
+        int original=scalar(owner,"SELECT value FROM ipn_settings WHERE key='claim_platform_max_batch_items'").intValueExact();
+        try{
+            exec(owner,"UPDATE ipn_settings SET value=150 WHERE key='claim_platform_max_batch_items'");
+            String bigManifest=buildBatchManifest(id,"PLATFORM-DYN",BANK,expiry,105);
+            UUID bigBatch=UUID.randomUUID();
+            int count=0;
+            try(var c=dynDb.getConnection();var p=c.prepareStatement("SELECT * FROM public.claim_platform_batch_submit(?,?,?::jsonb)")){
+                p.setString(1,dynCert);p.setObject(2,bigBatch);p.setString(3,bigManifest);
+                try(var r=p.executeQuery()){while(r.next())count++;}
+            }
+            assertEquals(105,count);
+            exec(owner,"UPDATE ipn_settings SET value=2 WHERE key='claim_platform_max_batch_items'");
+            String overSmallManifest=buildBatchManifest(id,"PLATFORM-DYN",BANK,expiry,3);
+            UUID rejectedBatch=UUID.randomUUID();
+            SQLException ex=assertThrows(SQLException.class,()->{
+                try(var c=dynDb.getConnection();var p=c.prepareStatement("SELECT * FROM public.claim_platform_batch_submit(?,?,?::jsonb)")){
+                    p.setString(1,dynCert);p.setObject(2,rejectedBatch);p.setString(3,overSmallManifest);
+                    p.executeQuery();
+                }
+            });
+            assertEquals("22023",ex.getSQLState());
+        }finally{
+            exec(owner,"UPDATE ipn_settings SET value="+original+" WHERE key='claim_platform_max_batch_items'");
+        }
+    }
+    private String buildBatchManifest(ClaimIdentity id,String platform,String sponsor,Instant expiry,int count)throws Exception{
+        var manifest=new java.util.StringJoiner(",","[","]");
+        var amount=new BigDecimal("1.0000");
+        for(int k=0;k<count;k++){
+            UUID cid=UUID.randomUUID(),ref=UUID.randomUUID();
+            var intent=new ClaimIntent(cid,platform,ref,sponsor,id.tag("GHA-123456789-0"),amount,ClaimIntent.Purpose.CREATOR_EARNINGS,expiry);
+            manifest.add("{\"claim\":\""+intent.id()+"\",\"reference\":\""+intent.platformReference()+"\",\"keyVersion\":"+intent.subject().version()+
+                ",\"tag\":\""+intent.subject().digest()+"\",\"amount\":\""+intent.amount().toPlainString()+"\",\"purpose\":\""+intent.purpose().name()+
+                "\",\"expiry\":\""+intent.expiresAt()+"\",\"digest\":\""+intent.digest(domain)+"\",\"quote\":null}");
+        }
+        return manifest.toString();
+    }
     private PGSimpleDataSource login(String user,String password,String platform,String cert,boolean domestic,boolean foreign)throws Exception{
 
         return login(user,password,platform,cert,domestic,foreign,"ipn_claim_intake");

@@ -6,7 +6,7 @@ import {spawn} from "node:child_process";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHash} from "node:crypto";
 import {setTimeout as sleep} from "node:timers/promises";
 
 const scope=randomUUID(),foreign=randomUUID(),receipt=randomUUID(),second=randomUUID(),missing=randomUUID();
@@ -14,7 +14,7 @@ const stamp=new Date().toISOString();
 const root=new URL("../",import.meta.url);
 const assets=new Map([["/","index.html"],["/portal.css","portal.css"],["/portal.js","portal.js"],["/portal-model.mjs","portal-model.mjs"]]);
 const mime={html:"text/html",css:"text/css",js:"text/javascript",mjs:"text/javascript"};
-let mode="normal",inquiryRequests=0,reviewRequests=0;
+let mode="normal",inquiryRequests=0,reviewRequests=0,holdReview=false,reviewArrived=null,releaseReview=null;
 const counts={};
 const server=createServer(async(req,res)=>{
  try{
@@ -39,10 +39,15 @@ const server=createServer(async(req,res)=>{
     "developer-only":{view:"developer",endpoints:{developer:{api:"/read/api"}},actions:{developerCheck:"/developer/check"}},
     "registrar-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case",onboardingTracking:"/onboarding/tracking"},registrarRole:"onboarding.verify"},
     "checker-only":{view:"registrar",endpoints:{},actions:{onboardingCase:"/onboarding/case"},registrarRole:"onboarding.checker"},
-    "incident-operator":{view:"operator",endpoints:{operator:{incidents:"/read/incident-fixture"}},actions:{governance:"/action/governance"},governanceOperations:["pause"]},
+    "incident-operator":{view:"operator",endpoints:{operator:{incidents:"/read/incident-fixture"}},actions:{governance:"/action/governance"},governanceOperations:["pause","daily-statistics"]},
     "incident-oversight":{view:"oversight",endpoints:{oversight:{incidents:"/read/incident-fixture"}}},
-    "operator-only":{view:"operator",endpoints:{operator:{network:"/read/network-telemetry",durableTelemetry:"/read/durable-telemetry"}}},
-    "oversight-only":{view:"oversight",endpoints:{oversight:{reconciliation:"/read/reconciliation"}}}
+    "operator-only":{view:"operator",endpoints:{operator:{network:"/read/network-telemetry",durableTelemetry:"/read/durable-telemetry"}},telemetryMode:"signed"},
+    "oversight-only":{view:"oversight",endpoints:{oversight:{reconciliation:"/read/reconciliation"}}},
+    "multi-currency":{view:"participant",endpoints:{participant:{liquidity:"/read/liquidity-ngn"}},inquiries:{claimStatus:"/inquiry/claimStatus",claimLocalDispatch:"/inquiry/claimLocalDispatch"},actions:{claimSubmit:"/action/claim-submit"},settlementCurrency:"NGN",identitySchemeLabel:"NIN"},
+    "fx-ngn":{view:"platform",endpoints:{platform:{}},actions:{platformFxRequest:"/platform/fx/request"},settlementCurrency:"NGN"},
+    "onboarding-verify":{view:"registrar",endpoints:{},actions:{onboarding:"/onboarding/verify"},registrarRole:"onboarding.verify",limits:{maxUploadBytes:1024}},
+    "maker-compliance":{view:"registrar",endpoints:{},actions:{onboardingCompliance:"/onboarding/compliance"},registrarRole:"onboarding.maker"},
+    "error-modes":{view:"participant",endpoints:{participant:{liquidity:"/read/err-429",events:"/read/err-504",risk:"/read/err-400",directory:"/read/err-409"}}}
    }[mode];
    if(dedicated){
     const {view,...rest}=dedicated;
@@ -62,6 +67,11 @@ const server=createServer(async(req,res)=>{
   if(req.method==="GET"){
    switch(url.pathname){
     case "/read/liquidity":json({schema:"ipn-portal-native-read-v1",scope:mode==="foreign"?foreign:scope,section:"liquidity",cursor:"0",asOf:stamp,nativeBodyBase64:Buffer.from(JSON.stringify({available:"9999999999999999.0001",reserved:"0.0000",currency:"GHS"})).toString("base64")});return;
+    case "/read/liquidity-ngn":json({schema:"ipn-portal-native-read-v1",scope,section:"liquidity",cursor:"0",asOf:stamp,nativeBodyBase64:Buffer.from(JSON.stringify({available:"50000.0000",reserved:"100.0000",currency:"NGN"})).toString("base64")});return;
+    case "/read/err-429":json({error:"rate_limited"},429);return;
+    case "/read/err-504":json({error:"timeout"},504);return;
+    case "/read/err-400":json({error:"bad_request"},400);return;
+    case "/read/err-409":json({error:"conflict"},409);return;
     case "/read/events":{
      const cursor=url.searchParams.get("cursor");
      if(cursor===null){data({events:[{sequence:"9007199254740993",transferId:receipt,kind:"RESERVED",amount:"2.0000",currency:"GHS"},{sequence:"9007199254740994",transferId:second,kind:"SETTLED",amount:"3.0000",currency:"GHS"}],nextCursor:"9007199254740994"});return;}
@@ -92,7 +102,7 @@ const server=createServer(async(req,res)=>{
    assert.match(id,/^[0-9a-f-]{36}$/);
    if(url.pathname==="/platform/status"){
     assert.equal(mode,"platform-only");assert.equal(req.headers["x-ipn-portal-intent"],"platform-status");assert.ok(["payout","batch"].includes(kind));assert.equal(rest.length,0);
-    const payout={claimId:second,amount:"12.5000",currency:"GHS",expiresAt:stamp,status:"INTERBANK_SETTLED"};
+    const payout={claimId:second,amount:"12.5000",currency:"GHS",expiresAt:stamp,status:kind==="payout"&&id===second?"LOCAL_NONCREDIT_ATTESTED":"INTERBANK_SETTLED"};
     if(kind==="payout"&&id===missing)await sleep(250);
     json({schema:"ipn-platform-status-v1",scope:kind==="payout"&&id===missing?foreign:scope,reference:id,kind,asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(kind==="batch"?{batchId:id,items:[{ordinal:1,reference:receipt,payout}]}:payout)).toString("base64")});return;
    }
@@ -103,27 +113,55 @@ const server=createServer(async(req,res)=>{
    assert.ok(["registrar-only","checker-only"].includes(mode));assert.equal(req.headers["x-ipn-portal-intent"],"onboarding-case");assert.equal(kind,"lookup");assert.equal(rest.length,0);
    json({schema:"ipn-portal-case-v1",scope,reference:id,state:"INTAKE_RECORDED",participant:"BANK-A",category:"BANK",registration:"REG-1",recordedAt:stamp});return;
   }
+  if(req.method==="POST"&&url.pathname==="/onboarding/verify"){
+   assert.equal(mode,"onboarding-verify");assert.equal(req.headers["x-ipn-portal-intent"],"onboarding-proof");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<2048);}
+   const nl=body.indexOf("\n"),challengeId=body.slice(0,nl),proof=body.slice(nl+1);
+   const digest=createHash("sha256").update(Buffer.from(proof,"ascii")).digest("hex");
+   json({schema:"ipn-portal-onboarding-v1",scope,challengeId,asOf:stamp,outcome:"PROOF_VERIFIED",participant:"BANK-NEW",keyId:"key-new",ticket:"TKT-1",digest,certificateFingerprint:"b".repeat(64),validFrom:new Date(Date.parse(stamp)-60000).toISOString(),validUntil:new Date(Date.parse(stamp)+3600000).toISOString()});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/onboarding/compliance"){
+   assert.equal(mode,"maker-compliance");assert.equal(req.headers["x-ipn-portal-intent"],"onboarding-compliance");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<2048);}
+   const parts=body.split("|"),op=parts[0],ref=parts[1];
+   if(op==="lookup"){json({schema:"ipn-portal-compliance-v1",scope,reference:ref,caseDigest:"d".repeat(64),maker:null,checker:null});return;}
+   if(op==="proof"){json({schema:"ipn-portal-handoff-v1",scope,reference:ref,state:"PROOF_VERIFIED",proofDigest:"a".repeat(64),participant:"BANK-A",keyId:"key-1",challengeId:ref,asOf:stamp,challengeExpires:new Date(Date.parse(stamp)+3600000).toISOString(),validUntil:new Date(Date.parse(stamp)+7200000).toISOString()});return;}
+   if(op==="propose"){json({schema:"ipn-portal-compliance-v1",scope,reference:ref,caseDigest:"d".repeat(64),maker:{digest:"e".repeat(64),proofDigest:parts[3],evidence:parts[4],decision:parts[5],staff:"maker-1",recordedAt:stamp},checker:null});return;}
+   json({},400);return;
+  }
   if(req.method==="POST"&&url.pathname==="/action/governance"){
    assert.equal(mode,"incident-operator");assert.equal(req.headers["x-ipn-portal-intent"],"operator-governance");
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
-   const [op,id,empty,participant,ticket]=body.split("|");assert.match(id,/^[0-9a-f-]{36}$/);
-   assert.deepEqual([op,empty,participant,ticket],["pause","","BANK-A","INC-TEST"]);
+   const [op,id,p1,p2,p3]=body.split("|");assert.match(id,/^[0-9a-f-]{36}$/);
+   if(op==="daily-statistics"){
+    const report={schema:"ipn-structured-report-v1",operation:"daily-statistics",asOf:stamp,columns:["day","submitted","settled","rejected","in_flight","settled_value","median_settle_ms","p95_settle_ms","participants_active"],rows:[["2026-01-01","10","9","1","0","500.0000","12.0","30.0","2"]]};
+    json({schema:"ipn-portal-governance-v1",scope,operation:op,requestId:id,state:"READ",outputBase64:Buffer.from(JSON.stringify(report)).toString("base64")});return;
+   }
+   assert.deepEqual([op,p1,p2,p3],["pause","","BANK-A","INC-TEST"]);
    json({schema:"ipn-portal-governance-v1",scope,operation:op,requestId:id,state:"COMMITTED",outputBase64:Buffer.from("Test fixture receipt").toString("base64")});return;
   }
   if(req.method==="POST"&&["/platform/batch/submit","/platform/payout/submit"].includes(url.pathname)){json({},403);return;}
   if(req.method==="POST"&&url.pathname==="/platform/fx/request"){
-   assert.equal(mode,"fx-intake");assert.equal(req.headers["x-ipn-portal-intent"],"platform-fx-request");
+   assert.ok(["fx-intake","fx-ngn"].includes(mode));assert.equal(req.headers["x-ipn-portal-intent"],"platform-fx-request");
    assert.equal(req.headers["content-type"],"text/plain");
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
-   assert.equal(body,[receipt,second,missing,"USD","100.01"].join("|"));
-   const terms={quoteId:receipt,claimId:second,reference:missing,sourceCurrency:"USD",targetCurrency:"GHS",sourceAmount:"100.0100",rate:null,grossGhs:null,markupBps:null,markupGhs:null,netGhs:null,expiresAt:null,status:"PENDING_QUOTE"};
+   const targetCurrency=mode==="fx-ngn"?"NGN":"GHS",expectedSrc=mode==="fx-ngn"?"GHS":"USD";
+   assert.equal(body,[receipt,second,missing,expectedSrc,"100.01"].join("|"));
+   const terms={quoteId:receipt,claimId:second,reference:missing,sourceCurrency:expectedSrc,targetCurrency,sourceAmount:"100.0100",rate:null,grossGhs:null,markupBps:null,markupGhs:null,netGhs:null,expiresAt:null,status:"PENDING_QUOTE"};
    json({schema:"ipn-platform-status-v1",scope,reference:receipt,kind:"fx",asOf:stamp,outcome:"found",bodyBase64:Buffer.from(JSON.stringify(terms)).toString("base64")});return;
   }
   if(req.method==="POST"&&url.pathname==="/bank-review"){
    assert.equal(mode,"review-only");assert.equal(req.headers["x-ipn-portal-intent"],"bank-review");
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
    const q=JSON.parse(body);assert.deepEqual(q,{transferId:receipt,decision:"DENY",grantId:second});reviewRequests++;
+   if(holdReview){await new Promise(resolve=>{releaseReview=resolve;const cb=reviewArrived;reviewArrived=null;cb?.();});}
    json({schema:"ipn-portal-review-v1",scope,transferId:receipt,requestId:second,state:"QUEUED"});return;
+  }
+  if(req.method==="POST"&&url.pathname==="/inquiry/review"){
+   assert.equal(mode,"review-only");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
+   let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
+   const q=JSON.parse(body);assert.equal(q.kind,"review");
+   json({schema:"ipn-portal-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,outcome:"found",data:{processing:"COMPLETE",requestId:q.reference,outcome:"DENIED"}});return;
   }
   if(req.method==="POST"&&url.pathname==="/action/claim-submit"){
    assert.equal(mode,"claim-submit");assert.equal(req.headers["x-ipn-portal-intent"],"claim-submit");assert.equal(req.headers["content-type"],"text/plain");
@@ -132,10 +170,12 @@ const server=createServer(async(req,res)=>{
    json({schema:"ipn-portal-claim-submission-v1",scope,action:"redeem",requestId:receipt,state:"QUEUED"});return;
   }
   if(req.method==="POST"&&url.pathname==="/inquiry/claimLocalDispatch"){
-   assert.equal(mode,"claim-reader");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
+   assert.ok(["claim-reader","multi-currency"].includes(mode));assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
    let body="";for await(const chunk of req){body+=chunk;assert.ok(body.length<1024);}
-   const q=JSON.parse(body);assert.equal(q.kind,"claimLocalDispatch");assert.equal(q.reference,second);
-   json({schema:"ipn-portal-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,outcome:"found",data:{claimId:missing,attemptId:second,receiver:"BANK-A",amount:"100.0000",currency:"GHS",dispatchedAt:stamp,postUntil:null,action:"INQUIRY_ONLY",state:"LOCAL_CREDIT_ATTESTED"}});return;
+   const q=JSON.parse(body);assert.equal(q.kind,"claimLocalDispatch");
+   const ccy=mode==="multi-currency"?"NGN":"GHS";
+   const state=q.reference===missing?"LOCAL_NONCREDIT_ATTESTED":"LOCAL_CREDIT_ATTESTED";
+   json({schema:"ipn-portal-inquiry-v1",scope,kind:q.kind,reference:q.reference,asOf:stamp,outcome:"found",data:{claimId:missing,attemptId:q.reference,receiver:"BANK-A",amount:"100.0000",currency:ccy,dispatchedAt:stamp,postUntil:null,action:"INQUIRY_ONLY",state}});return;
   }
   if(req.method==="POST"&&url.pathname==="/inquiry/claimResult"){
    assert.equal(mode,"claim-reader");assert.equal(req.headers["x-ipn-portal-intent"],"read-only-inquiry");
@@ -193,7 +233,7 @@ try{
   await waitText("Read-only view");await waitText("Synthetic Bank B");
   assert.equal(await evaluate("document.querySelectorAll('#navigation button').length"),1);
   assert.equal(await evaluate("document.querySelector('#content').innerText.includes('Unable to retrieve data')"),false);
-  assert.ok(await evaluate("[...document.querySelectorAll('.card strong')].some(e=>e.textContent.startsWith('GHS '))"));
+  assert.ok(await evaluate("[...document.querySelectorAll('.card strong')].some(e=>/^[A-Z]{3} [0-9,]+\\.[0-9]{4}$/.test(e.textContent))"));
   await evaluate("(()=>{const i=document.querySelector('#inquiry-request');i.value="+JSON.stringify(realReference)+";i.dispatchEvent(new Event('input'));i.parentElement.querySelector('button').click();return true})()");
   await waitText("Source timestamp:");
   assert.ok(await evaluate("document.querySelector('#content').innerText.includes('QUEUED')||document.querySelector('#content').innerText.includes('COMPLETE')"));
@@ -258,6 +298,16 @@ try{
  assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('Prepare participant pause')"),false);await clickText("Close");
  await fill("gov-field-1","BANK-A");await fill("gov-confirm","pause BANK-A");
  await clickText("Execute selected operation");await waitText("Test fixture receipt");assert.equal(counts["/action/governance"],beforePause+1);
+ // Bug 4 regression: execute button re-enables on input edit without switching operation dropdown
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Execute selected operation').disabled"),true);
+ await fill("gov-field-1","BANK-B");
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Execute selected operation').disabled"),false);
+ // Bug 6 regression: governance report table is NOT inside role="status" live region
+ await evaluate("(()=>{const s=document.querySelector('#gov-operation');s.value='daily-statistics';s.dispatchEvent(new Event('change'));return true})()");
+ await fill("gov-field-0","2026-01-01");await fill("gov-field-1","2026-01-01");
+ await clickText("Execute selected operation");await waitText("500.0000");
+ assert.equal(await evaluate("document.querySelector('[role=\"status\"] table')===null"),true);
+ assert.equal(await evaluate("document.querySelector('.governance-result table')!==null"),true);
  await dedicatedMode("incident-oversight","Published security incident page");await waitText("BANK-A");
  await evaluate("[...document.querySelectorAll('button[aria-label=\"View record in Published security incident page\"]')][0].click()");
  assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('Prepare participant pause')"),false);await clickText("Close");
@@ -280,6 +330,10 @@ try{
  assert.equal(counts["/action/claim-submit"],1);
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Submit authorized claim request').disabled"),true);
  await clickText("Check original claim request result");assert.equal(await evaluate("document.querySelector('#inquiry-claimResult').value"),receipt);
+ // Bug 5 regression: Reset ("New request") button appears and re-enables cleared controls
+ await clickText("New request");
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Submit authorized claim request').disabled"),false);
+ assert.equal(await evaluate("document.querySelector('#claim-request').value"),"");
  await dedicatedMode("claim-reader","Claim request result");
  assert.equal(await evaluate("document.querySelector('#claim-request')===null"),true);
  await fill("inquiry-claimResult",receipt);
@@ -293,6 +347,10 @@ try{
  await clickText("Check current redemption status");
  assert.equal(await evaluate("document.querySelector('#inquiry-claimStatus').value"),second);
  assert.equal(counts["/inquiry/claimStatus"]||0,0);
+ // LOCAL_NONCREDIT_ATTESTED rendering in claim-reader
+ await fill("inquiry-claimLocalDispatch",missing);
+ await evaluate("document.querySelector('#inquiry-claimLocalDispatch').parentElement.querySelector('button').click()");
+ await waitText("LOCAL_NONCREDIT_ATTESTED");await waitText("Not credited; funds remain held, no retry");
  await fill("inquiry-claimResult",missing);
  await evaluate("document.querySelector('#inquiry-claimResult').parentElement.querySelector('button').click()");
  await waitText("Awaiting independent evidence verification");
@@ -309,6 +367,37 @@ try{
  await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='DENY';document.querySelector('#review-confirm').checked=true");
  await clickText("Submit authorized review");await waitText("Review queued; not settlement.");assert.equal(reviewRequests,1);
  await clickText("Open original review receipt inquiry");assert.equal(await evaluate("document.querySelector('#inquiry-review').value"),second);
+ await clickText("New request");
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Submit authorized review').disabled"),false);
+ assert.equal(await evaluate("document.querySelector('#review-grant').value"),"");
+ // CHAL2-01 regression: visibilitychange (hidden -> visible) during in-flight mutation must not brick subsequent read-only inquiries
+ holdReview=true;
+ const arrived1=new Promise(r=>{reviewArrived=r;});
+ await fill("review-transfer",receipt);await fill("review-grant",second);
+ await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='DENY';document.querySelector('#review-confirm').checked=true");
+ await clickText("Submit authorized review");
+ await arrived1;
+ await evaluate("(()=>{window.__vis='hidden';Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>window.__vis});document.dispatchEvent(new Event('visibilitychange'));window.__vis='visible';document.dispatchEvent(new Event('visibilitychange'));return true})()");
+ holdReview=false;releaseReview();releaseReview=null;
+ await waitText("Review queued; not settlement.");
+ await clickText("Open original review receipt inquiry");
+ await evaluate("document.querySelector('#inquiry-review').parentElement.querySelector('button').click()");
+ await waitText("COMPLETE");
+ assert.equal(counts["/inquiry/review"],1);
+ // CHAL2-01 secondary: if mutation completes while tab is still hidden, session must invalidate on completion and reconnect on return
+ await clickText("New request");
+ holdReview=true;
+ const arrived2=new Promise(r=>{reviewArrived=r;});
+ await fill("review-transfer",receipt);await fill("review-grant",second);
+ await evaluate("document.querySelector('select[aria-label=\"Bank review decision\"]').value='DENY';document.querySelector('#review-confirm').checked=true");
+ await clickText("Submit authorized review");
+ await arrived2;
+ await evaluate("(()=>{window.__vis='hidden';document.dispatchEvent(new Event('visibilitychange'));return true})()");
+ holdReview=false;releaseReview();releaseReview=null;
+ await waitText("Workspace hidden. Reconnect on return.");
+ assert.equal(await evaluate("document.querySelector('#content').childElementCount"),0);
+ await evaluate("(()=>{window.__vis='visible';document.dispatchEvent(new Event('visibilitychange'));delete document.visibilityState;return true})()");
+ await waitText("Authorized review workspace");
  for(const unsafe of ["batch-intake","payout-intake"]){
   mode=unsafe;await clickText("Reconnect");await waitText("No authorized browser data interface is connected");
   assert.equal(await evaluate("document.querySelector('#payout-card,#batch-intake-rows')===null"),true);
@@ -326,17 +415,60 @@ try{
  await clickText("Request authorized quote");await waitText("PENDING_QUOTE");
  assert.equal(counts["/platform/fx/request"],1);
  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Request authorized quote').disabled"),true);
+ await clickText("New request");
+ assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='Request authorized quote').disabled"),false);
+ assert.equal(await evaluate("document.querySelector('#fx-quote-id').value"),"");
  await dedicatedMode("platform-only","Platform payment monitoring");
  assert.equal(await evaluate("document.querySelector('#fx-quote-id,#payout-card')===null"),true);
  await fill("platform-payout",receipt);
  await evaluate("document.getElementById('platform-payout').parentElement.querySelector('button').click()");
  await waitText("Interbank settlement; beneficiary credit not yet attested");
+ // LOCAL_NONCREDIT_ATTESTED in platform-only
+ await fill("platform-payout",second);
+ await evaluate("document.getElementById('platform-payout').parentElement.querySelector('button').click()");
+ await waitText("LOCAL_NONCREDIT_ATTESTED");await waitText("Not credited; funds remain held, no retry");
  await fill("platform-batch",missing);
  await evaluate("document.getElementById('platform-batch').parentElement.querySelector('button').click()");
  await waitText("Inspect payout");await fill("platform-payout",second);
  const beforeDrill=counts["/platform/status"];
  await clickText("Inspect payout");assert.equal(await evaluate("document.querySelector('#platform-payout').value"),receipt);
  assert.equal(counts["/platform/status"],beforeDrill);
+ // Multi-currency (NGN) & custom identitySchemeLabel (NIN) rendering
+ await dedicatedMode("multi-currency","Submit independently verified claim evidence","Authorized claim submission workspace");
+ await waitText("NGN 50,000.0000");await waitText("NIN redemption status");
+ assert.equal(await evaluate("document.querySelector('#content').innerText.includes('Ghana Card')"),false);
+ assert.equal(await evaluate("document.querySelector('#content').innerText.includes('GHS')"),false);
+ await fill("inquiry-claimLocalDispatch",second);
+ await evaluate("document.querySelector('#inquiry-claimLocalDispatch').parentElement.querySelector('button').click()");
+ await waitText("NGN 100.0000");
+ // Multi-currency FX intake: rejects domestic NGN, accepts foreign GHS
+ await dedicatedMode("fx-ngn","Request an FX quote","Authorized FX intake workspace");
+ for(const [id,v] of [["fx-quote-id",receipt],["fx-claim-id",second],["fx-business-id",missing],["fx-currency","NGN"],["fx-amount","100.01"]])await fill(id,v);
+ await evaluate("document.querySelector('#fx-retained').checked=true");
+ await clickText("Request authorized quote");await waitText("non-NGN currency code");
+ await fill("fx-currency","GHS");await evaluate("document.querySelector('#fx-retained').checked=true");
+ await clickText("Request authorized quote");await waitText("Gross NGN");
+ // Onboarding file upload & maxUploadBytes rejection
+ await dedicatedMode("onboarding-verify","Verify institutional credential package","Authorized onboarding workspace");
+ await fill("onboarding-id",receipt);
+ await evaluate("(()=>{const dt=new DataTransfer();dt.items.add(new File(['X'.repeat(2048)],'big.req',{type:'text/plain'}));const f=document.querySelector('#onboarding-file');f.files=dt.files;f.dispatchEvent(new Event('change'));return true})()");
+ await clickText("Verify proof of possession");await waitText("no larger than 1 KiB");
+ await evaluate("(()=>{const dt=new DataTransfer();dt.items.add(new File(['VALID-ASCII-PROOF'],'req.txt',{type:'text/plain'}));const f=document.querySelector('#onboarding-file');f.files=dt.files;f.dispatchEvent(new Event('change'));return true})()");
+ await clickText("Verify proof of possession");await waitText("Both signatures verified against the original challenge.");await waitText("BANK-NEW");
+ // Compliance maker workflow & non-stacking validation error (Bug 3)
+ await dedicatedMode("maker-compliance","Independent compliance review","Authorized onboarding workspace");
+ await fill("compliance-case",receipt);await clickText("Load case review");await waitText("d".repeat(64));
+ await clickText("Record recommendation");await clickText("Record recommendation");await clickText("Record recommendation");
+ await waitText("Valid independent evidence identifiers and recommendation required.");
+ assert.equal(await evaluate("[...document.querySelectorAll('p')].filter(p=>p.textContent==='Valid independent evidence identifiers and recommendation required.').length"),1);
+ await clickText("Verify original case proof");await waitText("Original case proof verified.");
+ await fill("compliance-evidence","EV/2026-01");
+ await evaluate("(()=>{const s=document.querySelector('select[aria-label=\"Recommendation\"]');s.value='RECOMMEND';s.dispatchEvent(new Event('change'));return true})()");
+ await clickText("Record recommendation");await waitText("RECOMMEND · maker-1");
+ // HTTP 429 / 504 / 400 / 409 error categorization (Bug 1)
+ await dedicatedMode("error-modes","Settlement liquidity");
+ await waitText("Rate limited");await waitText("Upstream request timed out");await waitText("Request rejected by validation");await waitText("Conflict with existing record");
+ await dedicatedMode("platform-only","Platform payment monitoring");
  await cmd("Emulation.setDeviceMetricsOverride",{width:360,height:800,deviceScaleFactor:1,mobile:true});
  assert.ok(await evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth"));
  await cmd("Emulation.clearDeviceMetricsOverride");

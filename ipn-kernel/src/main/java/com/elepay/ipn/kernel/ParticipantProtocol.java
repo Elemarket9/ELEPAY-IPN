@@ -15,6 +15,12 @@ public final class ParticipantProtocol {
     public static boolean isParticipantId(String value){return value!=null&&ID.matcher(value).matches();}
     /** ISO 20022 operations; their bodies are validated by the ISO profile, not here. */
     public static final Set<String> NATIVE=Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014");
+    private static final Set<String> BASE_REVIEW_VERIFICATION_METHODS =
+        Set.of("REGISTERED_CONTACT_CALLBACK", "TRUSTED_DEVICE_CONFIRMATION");
+    public static boolean isAllowedReviewVerificationMethod(String method) {
+        return method != null && (BASE_REVIEW_VERIFICATION_METHODS.contains(method)
+            || Settings.identityVerificationMethods().contains(method));
+    }
     /** A requested wait: 0 to 99 seconds as written by the caller; the gateway caps it at GATEWAY_WAIT_MAX_SECONDS. */
     public static boolean waitSeconds(String value){return value.matches("0|[1-9][0-9]?");}
     /** Shape only: exact field count and no empty field. The claim gateway authority parses and verifies the content. */
@@ -76,7 +82,7 @@ public final class ParticipantProtocol {
                 if("DENY".equals(fields[1])){
                     if(fields.length!=3)throw new IllegalArgumentException("denial");
                 }else{
-                    if(fields.length!=6||!Set.of("REGISTERED_CONTACT_CALLBACK","IN_PERSON_NIA_BIOMETRIC","TRUSTED_DEVICE_CONFIRMATION").contains(fields[3])
+                    if(fields.length!=6||!isAllowedReviewVerificationMethod(fields[3])
                         ||!fields[5].matches("[0-9a-f]{64}"))throw new IllegalArgumentException("confirmation");
                     try{if(!java.time.Instant.parse(fields[4]).toString().equals(fields[4]))throw new IllegalArgumentException("confirmation timestamp");}
                     catch(java.time.DateTimeException e){throw new IllegalArgumentException("confirmation timestamp",e);}

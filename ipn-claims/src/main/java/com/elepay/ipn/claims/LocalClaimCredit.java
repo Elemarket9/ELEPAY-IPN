@@ -21,7 +21,7 @@ public record LocalClaimCredit(UUID claim,UUID attempt,String receiver,String ke
     }
     public HybridVerifier.Message message(SigningDomain domain){
         byte[] body=String.join("\n",domain.statement("CLAIM-LOCAL-CREDIT"),claim.toString(),attempt.toString(),receiver,keyId,
-            reference.toString(),postingReference.toString(),intentDigest,accountDigest,amount.toPlainString(),"GHS",
+            reference.toString(),postingReference.toString(),intentDigest,accountDigest,amount.toPlainString(),Settings.settlementCurrency(),
             creditedAt.toString(),signedAt.toString(),"LOCAL_CUSTOMER_LEDGER_CREDIT_COMMITTED").getBytes(StandardCharsets.US_ASCII);
         return new HybridVerifier.Message(receiver,keyId,"ipn.claim.local.credit",reference,signedAt,body);
     }
@@ -29,7 +29,7 @@ public record LocalClaimCredit(UUID claim,UUID attempt,String receiver,String ke
             HybridVerifier.Keys keys,KeyAttestation attestation,TrustAnchor anchor,SigningDomain domain,Instant now,byte[] pq,byte[] ec)throws GeneralSecurityException{
         if(!intentDigest.equals(expectedIntent)||!accountDigest.equals(expectedAccount)||amount.compareTo(expectedAmount)!=0||
             creditedAt.isBefore(dispatch)||signedAt.isAfter(now)||!receiver.equals(keys.participant())||!keyId.equals(keys.keyId())||
-            !attestation.signedBy(anchor)||!attestation.covers(receiver,keyId,keys.mlDsa(),keys.ecdsa(),signedAt)||
+            !attestation.signedBy(anchor,domain)||!attestation.covers(receiver,keyId,keys.mlDsa(),keys.ecdsa(),signedAt)||
             !attestation.covers(receiver,keyId,keys.mlDsa(),keys.ecdsa(),now))return false;
         return new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC),domain).verify(receiver,keys,message(domain),pq,ec);
     }

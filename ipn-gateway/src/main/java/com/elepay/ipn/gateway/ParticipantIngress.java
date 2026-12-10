@@ -49,8 +49,10 @@ public final class ParticipantIngress implements AutoCloseable {
     public ParticipantIngress(SSLContext context,String participant,ParticipantAuthenticator authenticator,
                               int port,int concurrency,int queue,int perSecond) throws IOException {
         com.elepay.ipn.kernel.Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.DEVELOPMENT);
-        if(participant==null || !ACTOR.matcher(participant).matches() || concurrency<1 || concurrency>32 ||
-                queue<1 || queue>256 || perSecond<1 || perSecond>10000)
+        if(participant==null || !ACTOR.matcher(participant).matches()
+                || concurrency<Settings.Key.GATEWAY_WORKERS.min() || concurrency>Settings.Key.GATEWAY_WORKERS.max()
+                || queue<Settings.Key.GATEWAY_QUEUE.min() || queue>Settings.Key.GATEWAY_QUEUE.max()
+                || perSecond<Settings.Key.GATEWAY_REQUESTS_PER_SECOND.min() || perSecond>Settings.Key.GATEWAY_REQUESTS_PER_SECOND.max())
             throw new IllegalArgumentException("invalid ingress configuration");
         this.participant=participant;this.authenticator=Objects.requireNonNull(authenticator);
         this.perSecond=perSecond;
@@ -131,12 +133,13 @@ public final class ParticipantIngress implements AutoCloseable {
         if(eku==null || !eku.contains("1.3.6.1.5.5.7.3.2"))return false;
         var names=peer.getSubjectAlternativeNames();
         if(names==null)return false;
+        String prefix=Settings.participantCertUrnPrefix();
         int matching=0;
         for(var name:names){
             if(name.size()<2 || !Integer.valueOf(6).equals(name.get(0)))continue;
             if(!(name.get(1) instanceof String value))continue;
-            if(value.startsWith("urn:elepay:participant:")){
-                if(!value.equals("urn:elepay:participant:"+participant))return false;
+            if(value.startsWith(prefix)){
+                if(!value.equals(prefix+participant))return false;
                 matching++;
             }
         }
@@ -160,7 +163,8 @@ public final class ParticipantIngress implements AutoCloseable {
         try{listener.close();}catch(IOException ignored){/* closed */}
         connections.forEach(this::discard);workers.shutdownNow();
         if(Thread.currentThread()!=acceptor){
-            try{acceptor.join(3000);workers.awaitTermination(3,TimeUnit.SECONDS);}
+            long drainSeconds=Settings.get(Settings.Key.HTTP_SHUTDOWN_DRAIN_SECONDS);
+            try{acceptor.join(TimeUnit.SECONDS.toMillis(drainSeconds));workers.awaitTermination(drainSeconds,TimeUnit.SECONDS);}
             catch(InterruptedException e){Thread.currentThread().interrupt();}
         }
     }

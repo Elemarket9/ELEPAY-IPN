@@ -2,6 +2,7 @@ package com.elepay.ipn.proof;
 
 import com.elepay.ipn.kernel.HybridVerifier;
 import com.elepay.ipn.kernel.NativeResponseSigner;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.kernel.ProtocolLimits;
 import com.elepay.ipn.kernel.ParticipantProtocol;
@@ -72,13 +73,12 @@ public final class ParticipantClient {
     private final Trust trust;
     private final HttpClient http;
     private final Duration timeout;
-    private static final int MAX_REPLY=2*1024*1024;
     public ParticipantClient(URI origin,String participant,String keyId,SigningDomain domain,Clock clock,
                              SSLContext mutualTls,Signer signer,Trust trust,Duration timeout){
         if(!"https".equals(origin.getScheme())||origin.getHost()==null||origin.getUserInfo()!=null||
             origin.getQuery()!=null||origin.getFragment()!=null||!(origin.getPath().isEmpty()||origin.getPath().equals("/")))
             throw new IllegalArgumentException("HTTPS gateway origin required");
-        if(timeout.isZero()||timeout.isNegative()||timeout.compareTo(Duration.ofMinutes(2))>0)
+        if(timeout.isZero()||timeout.isNegative()||timeout.compareTo(Duration.ofSeconds(Settings.get(Settings.Key.CLIENT_MAX_TIMEOUT_SECONDS)))>0)
             throw new IllegalArgumentException("invalid timeout");
         this.origin=origin;this.participant=Objects.requireNonNull(participant);this.keyId=Objects.requireNonNull(keyId);
         this.domain=Objects.requireNonNull(domain);this.clock=Objects.requireNonNull(clock);
@@ -166,6 +166,7 @@ public final class ParticipantClient {
         }finally{if(!future.isDone())future.cancel(true);}
     }
     static HttpResponse.BodySubscriber<byte[]> boundedReply(){
+        int maxReply=Settings.getInt(Settings.Key.CLIENT_MAX_REPLY_BYTES);
         var delegate=HttpResponse.BodySubscribers.ofByteArray();
         return new HttpResponse.BodySubscriber<>(){
             private Flow.Subscription subscription;private long received;private boolean failed;
@@ -173,7 +174,7 @@ public final class ParticipantClient {
             public void onSubscribe(Flow.Subscription s){subscription=s;delegate.onSubscribe(s);}
             public void onNext(List<ByteBuffer> buffers){
                 if(failed)return;
-                for(var b:buffers){received+=b.remaining();if(received>MAX_REPLY){failed=true;subscription.cancel();
+                for(var b:buffers){received+=b.remaining();if(received>maxReply){failed=true;subscription.cancel();
                     delegate.onError(new java.io.IOException("IPN response exceeds size limit"));return;}}
                 delegate.onNext(buffers);
             }

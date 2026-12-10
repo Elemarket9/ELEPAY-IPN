@@ -1,0 +1,58 @@
+# Elepay IPN hardened systemd template unit.
+# Instantiate per role, e.g.:
+#   systemctl enable --now elepay-ipn@clearing-production.service
+#   systemctl enable --now elepay-ipn@witness.service
+#
+# Expected configuration files (owned by root:elepay, mode 0640; secret files 0400 owned by elepay:elepay):
+#   /etc/elepay-ipn/network-profile.env   (shared non-secret network profile & tunables)
+#   /etc/elepay-ipn/%i.env                (role-specific env vars + IPN_ROLE_ARGS)
+#
+# Note: MemoryDenyWriteExecute=yes is intentionally omitted because the HotSpot JVM JIT
+# requires writable+executable memory pages for compiled code caches.
+
+[Unit]
+Description=Elepay IPN Production Role (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=elepay
+Group=elepay
+WorkingDirectory=/opt/elepay
+Environment=TMPDIR=/tmp
+EnvironmentFile=/etc/elepay-ipn/network-profile.env
+EnvironmentFile=/etc/elepay-ipn/%i.env
+ExecStart=/usr/bin/java -Djava.io.tmpdir=/tmp -cp /opt/elepay/ipn-app.jar:/opt/elepay/lib/* com.elepay.ipn.app.Ipn $IPN_ROLE_ARGS
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35
+KillSignal=SIGTERM
+
+# Filesystem and privilege hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+ReadOnlyPaths=/opt/elepay
+StateDirectory=elepay-ipn/%i
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

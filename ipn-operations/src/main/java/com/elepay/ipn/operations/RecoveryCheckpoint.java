@@ -85,7 +85,7 @@ public final class RecoveryCheckpoint {
                     }
                 }
                 try(var p=c.prepareStatement("SELECT to_jsonb(t)::text AS row_data FROM public."+table+" t ORDER BY to_jsonb(t)::text COLLATE \"C\"")){
-                    p.setFetchSize(256);try(var r=p.executeQuery()){while(r.next()){put(digest,"ROW");put(digest,r.getString(1));rows++;}}
+                    p.setFetchSize(Settings.getInt(Settings.Key.RECONCILIATION_FETCH_SIZE));try(var r=p.executeQuery()){while(r.next()){put(digest,"ROW");put(digest,r.getString(1));rows++;}}
                 }
                 put(digest,"END");
             }
@@ -106,6 +106,7 @@ public final class RecoveryCheckpoint {
     public static void productionMain(String[] args)throws Exception{
         Settings.requireMode(com.elepay.ipn.kernel.RuntimeMode.PRODUCTION);
         com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        Settings.validate();
         run(args);
     }
     private static void run(String[] args)throws Exception{

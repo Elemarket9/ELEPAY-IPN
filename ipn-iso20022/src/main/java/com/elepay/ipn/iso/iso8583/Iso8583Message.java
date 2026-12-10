@@ -39,7 +39,7 @@ public final class Iso8583Message {
         add(m, 42, Format.FIXED, 15, false);   // Card Acceptor ID Code
         add(m, 43, Format.FIXED, 40, false);   // Card Acceptor Name / Location
         add(m, 48, Format.LLLVAR, 999, false); // Additional Private Data (structured key=value;)
-        add(m, 49, Format.FIXED, 3, false);    // Currency Code (936 or GHS)
+        add(m, 49, Format.FIXED, 3, false);    // Currency Code (ISO 4217 numeric or alpha)
         add(m, 90, Format.FIXED, 42, false);   // Original Data Elements
         add(m, 102, Format.LLVAR, 34, false);  // Account Identification 1 (Debtor)
         add(m, 103, Format.LLVAR, 34, false);  // Account Identification 2 (Creditor)

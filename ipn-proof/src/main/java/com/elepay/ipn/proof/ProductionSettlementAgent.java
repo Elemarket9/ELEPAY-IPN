@@ -51,16 +51,16 @@ public final class ProductionSettlementAgent {
                     agentPq,agentEc,attestation,signer,domain);
                 String err=fi.verify(anchor,domain);
                 if(err!=null)throw new GeneralSecurityException("funding instruction failed self-verification: "+err);
-                System.out.println(fi.encode());
+                System.out.println(fi.encode(domain));
             }
             case "statement" -> {
                 if(args.length!=4&&args.length!=5)usage();
                 Instant asOf=args.length==5?Instant.parse(args[4]):Instant.now();
-                var stmt=SettlementStatement.issue(UUID.randomUUID(),args[2],Money.parse(args[3]),asOf,agentKeyId,
+                var stmt=SettlementStatement.issue(UUID.randomUUID(),args[2],Money.parseNonNegative(args[3]),asOf,agentKeyId,
                     agentPq,agentEc,attestation,signer,domain);
                 String err=stmt.verify(anchor,domain);
                 if(err!=null)throw new GeneralSecurityException("settlement statement failed self-verification: "+err);
-                System.out.println(stmt.encode());
+                System.out.println(stmt.encode(domain));
             }
             default -> usage();
         }

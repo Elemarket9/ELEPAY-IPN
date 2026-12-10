@@ -95,8 +95,12 @@ public record WitnessHeadAttestation(int shard,long sequence,String headHash,Ins
             Instant now=clock.instant();
             if(signedAt.isAfter(now.plus(ProtocolLimits.MAX_SIGNATURE_SKEW)))return "witness head timestamp is in the future";
             if(signedAt.isBefore(now.minus(maxAge)))return "witness head attestation is older than maximum age";
+            if(revocations==null||!revocations.signedBy(anchor,domain))
+                return "revocation list is not signed by the pinned scheme authority";
+            if(!ProofCrypto.validSignatureLengths(pqSignature,ecSignature))return "signature length is invalid";
             PublicKey ml=KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(mlDsaSpki));
             PublicKey ec=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(ecdsaSpki));
+            if(!ProofCrypto.isP256(ec))return "ecdsa key must use P-256";
             var a=KeyAttestation.decode(attestation,domain);
             if(!a.signedBy(anchor,domain))return "witness key is not attested by the pinned scheme authority";
             if(!a.covers(KeyAttestation.Role.WITNESS,WITNESS,witnessKeyId,ml,ec,signedAt))

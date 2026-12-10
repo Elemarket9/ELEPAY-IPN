@@ -26,7 +26,7 @@ public record LocalNoncreditEvidence(UUID claim,UUID attempt,String receiver,Str
         boolean control=role==Role.POSTING_CONTROL;
         byte[] body=String.join("\n",domain.statement("CLAIM-LOCAL-NONCREDIT-"+role.name()),claim.toString(),attempt.toString(),
             receiver,controlKey,reconcileKey,closure.toString(),controlReference.toString(),reconcileReference.toString(),
-            intentDigest,accountDigest,amount.toPlainString(),"GHS",closedAt.toString(),signedAt.toString(),
+            intentDigest,accountDigest,amount.toPlainString(),Settings.settlementCurrency(),closedAt.toString(),signedAt.toString(),
             control?"ATTEMPT_PERMANENTLY_CLOSED_WITHOUT_CREDIT":"INDEPENDENT_LEDGER_RECONCILIATION_NO_CREDIT").getBytes(StandardCharsets.US_ASCII);
         return new HybridVerifier.Message(receiver,control?controlKey:reconcileKey,"ipn.claim.local.noncredit",
             control?controlReference:reconcileReference,signedAt,body);
@@ -39,13 +39,13 @@ public record LocalNoncreditEvidence(UUID claim,UUID attempt,String receiver,Str
             !controlKey.equals(control.keyId())||!reconcileKey.equals(reconcile.keyId())||
             MessageDigest.isEqual(control.mlDsa().getEncoded(),reconcile.mlDsa().getEncoded())||
             MessageDigest.isEqual(control.ecdsa().getEncoded(),reconcile.ecdsa().getEncoded())||
-            !attested(control,ca,anchor,now)||!attested(reconcile,ra,anchor,now))return false;
+            !attested(control,ca,anchor,domain,now)||!attested(reconcile,ra,anchor,domain,now))return false;
         var verifier=new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC),domain);
         return verifier.verify(receiver,control,message(Role.POSTING_CONTROL,domain),cpq,cec)&&
             verifier.verify(receiver,reconcile,message(Role.INDEPENDENT_RECONCILIATION,domain),rpq,rec);
     }
-    private boolean attested(HybridVerifier.Keys k,KeyAttestation a,TrustAnchor anchor,Instant now)throws GeneralSecurityException{
-        return a.signedBy(anchor)&&a.covers(receiver,k.keyId(),k.mlDsa(),k.ecdsa(),signedAt)&&a.covers(receiver,k.keyId(),k.mlDsa(),k.ecdsa(),now);
+    private boolean attested(HybridVerifier.Keys k,KeyAttestation a,TrustAnchor anchor,SigningDomain domain,Instant now)throws GeneralSecurityException{
+        return a.signedBy(anchor,domain)&&a.covers(receiver,k.keyId(),k.mlDsa(),k.ecdsa(),signedAt)&&a.covers(receiver,k.keyId(),k.mlDsa(),k.ecdsa(),now);
     }
     private static boolean key(String k){return k!=null&&k.matches("[A-Za-z0-9_-]{1,64}");}
     private static boolean hash(String h){return h!=null&&h.matches("[0-9a-f]{64}");}

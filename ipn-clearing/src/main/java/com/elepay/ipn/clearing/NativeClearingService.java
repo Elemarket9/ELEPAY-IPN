@@ -31,7 +31,7 @@ public final class NativeClearingService {
     public static void runDevelopmentWorker(String actor,DataSource db,int workers)throws Exception{
         Settings.requireMode(RuntimeMode.DEVELOPMENT);
         ParticipantProtocol.validateActor(actor);
-        if(workers<0||workers>61)throw new IllegalArgumentException("invalid development worker count");
+        if(workers<0||workers>Settings.Key.CLEARING_PRODUCTION_WORKERS.max())throw new IllegalArgumentException("invalid development worker count");
         RuntimeIsolation.check(db);
         runWorker(actor,db,workers);
     }

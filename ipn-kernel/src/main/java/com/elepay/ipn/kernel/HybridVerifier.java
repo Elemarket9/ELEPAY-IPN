@@ -70,7 +70,7 @@ public final class HybridVerifier {
      * Freshness is not replay prevention: the gateway must atomically consume request IDs. */
     public boolean verify(String authenticatedParticipant,Keys keys,Message message,byte[] pq,byte[] classical) {
         if (authenticatedParticipant==null || keys==null || message==null || pq==null || pq.length!=ProtocolLimits.ML_DSA_65_SIGNATURE_BYTES ||
-                classical==null || classical.length<8 || classical.length>72) return false;
+                classical==null || classical.length<ProtocolLimits.ECDSA_MIN_SIGNATURE_BYTES || classical.length>ProtocolLimits.ECDSA_MAX_SIGNATURE_BYTES) return false;
         Instant now=clock.instant();
         if (keys.revoked() || !authenticatedParticipant.equals(message.participant()) ||
                 !keys.participant().equals(message.participant()) || !keys.keyId().equals(message.keyId()) ||

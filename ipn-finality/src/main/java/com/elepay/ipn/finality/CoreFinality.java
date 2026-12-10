@@ -49,7 +49,7 @@ public final class CoreFinality {
             f=new String[13];System.arraycopy(raw,0,f,0,8);System.arraycopy(raw,9,f,8,5);f[0]=DOMAIN;
         }
         if(f.length!=13||!DOMAIN.equals(f[0])||!f[1].matches("[A-Za-z0-9_-]{1,64}")
-            ||!"GHS".equals(f[6])||!"SETTLED_FINAL".equals(f[7])||!f[8].matches("[1-9][0-9]{0,18}")
+            ||!Settings.settlementCurrency().equals(f[6])||!"SETTLED_FINAL".equals(f[7])||!f[8].matches("[1-9][0-9]{0,18}")
             ||!f[9].matches("[0-9a-f]{64}")||!f[10].matches("[0-9a-f]{64}")||!f[11].matches("[0-9a-f]{64}")
             ||!f[5].matches("[0-9]{1,16}\\.[0-9]{4}"))throw new IllegalArgumentException("evidence fields");
         UUID id=UUID.fromString(f[2]);if(!id.toString().equals(f[2]))throw new IllegalArgumentException("transfer");

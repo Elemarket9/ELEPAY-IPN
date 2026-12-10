@@ -1,5 +1,6 @@
 package com.elepay.ipn.monitoring;
 
+import com.elepay.ipn.kernel.Settings;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -9,11 +10,11 @@ import java.util.regex.Pattern;
 /** Strict allowlist for the existing IPN Prometheus exposition. No ledger inference. */
 public final class NetworkTelemetry {
     private NetworkTelemetry(){}
-    private static final Set<String> OPS=Set.of("pacs.008","pacs.002","pacs.028","pacs.004");
+    private static final Set<String> OPS=Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014");
     private static final List<String> LANES=List.of("ipn_clearing_lanes_configured","ipn_clearing_lanes_active","ipn_clearing_lane_busy_ms_total","ipn_clearing_lane_capacity_ms_total");
     private static final List<String> POOL=List.of("ipn_pool_active","ipn_pool_idle","ipn_pool_pending","ipn_pool_capacity");
     private static final List<String> RECEIPTS=List.of("completed","failed","le_10ms","le_100ms","le_1s","le_3s","le_10s","latency_seconds_sum");
-    private static final Pattern ROW=Pattern.compile("([a-zA-Z_][a-zA-Z0-9_]*)(?:\\{operation=\"(pacs\\.[0-9]{3})\"\\})? ([0-9]+(?:\\.[0-9]+)?)");
+    private static final Pattern ROW=Pattern.compile("([a-zA-Z_][a-zA-Z0-9_]*)(?:\\{operation=\"((?:pacs|camt|pain)\\.[0-9]{3})\"\\})? ([0-9]+(?:\\.[0-9]+)?)");
     private static final Pattern HIST=Pattern.compile("ipn_request_latency_seconds_bucket\\{le=\"(0\\.001|0\\.005|0\\.01|0\\.025|0\\.05|0\\.1|0\\.25|0\\.5|1\\.0|3\\.0|10\\.0|\\+Inf)\"\\} ([0-9]+)");
     private static final Pattern WAIT_HIST=Pattern.compile(HIST.pattern().replace("ipn_request_latency_seconds_bucket","ipn_authority_executor_wait_seconds_bucket"));
     private static final List<String> BOUNDS=List.of("0.001","0.005","0.01","0.025","0.05","0.1","0.25","0.5","1.0","3.0","10.0","+Inf");
@@ -40,7 +41,7 @@ public final class NetworkTelemetry {
             "\",\"health\":\"UNAVAILABLE\",\"pool\":null,\"processHistogram\":null,\"clearingLanes\":null,\"authorityExecutorWait\":null,\"receiptWindowSeconds\":null,\"receipts\":[]}";
     }
     public static String sample(String source,String role,Instant at,int health,String metrics)throws IOException{
-        if(!source.matches("[A-Za-z0-9_-]{1,64}")||!role.matches("[a-z][a-z0-9-]{0,31}")||!Set.of(200,503).contains(health)||metrics.length()>262144)
+        if(!source.matches("[A-Za-z0-9_-]{1,64}")||!role.matches("[a-z][a-z0-9-]{0,31}")||!Set.of(200,503).contains(health)||metrics.length()>Settings.getInt(Settings.Key.TELEMETRY_MAX_SCRAPE_BYTES))
             throw new IllegalArgumentException("sample identity or length");
         Map<String,String> values=new HashMap<>(),hist=new HashMap<>(),wait=new HashMap<>();
         Map<String,Map<String,String>> receipts=new TreeMap<>();
@@ -84,7 +85,7 @@ public final class NetworkTelemetry {
         if("clearing".equals(role)&&LANES.stream().allMatch(values::containsKey)){
             long configured=Long.parseLong(values.get(LANES.get(0))),active=Long.parseLong(values.get(LANES.get(1))),
                 busy=Long.parseLong(values.get(LANES.get(2))),capacity=Long.parseLong(values.get(LANES.get(3)));
-            if(configured<1||configured>62||active>configured||busy>capacity)throw new IOException("invalid lane metrics");
+            if(configured<1||configured>Settings.Key.CLEARING_PRODUCTION_WORKERS.max()+1||active>configured||busy>capacity)throw new IOException("invalid lane metrics");
             lanes="{\"configured\":\""+configured+"\",\"active\":\""+active+"\",\"busyMs\":\""+busy+"\",\"capacityMs\":\""+capacity+"\"}";
         }
         String executorWait="null";
@@ -98,7 +99,7 @@ public final class NetworkTelemetry {
         }
         var rows=new StringJoiner(",","[","]");
         String window=values.get("ipn_receipt_window_seconds");
-        if(window!=null&&(Long.parseLong(window)<10||Long.parseLong(window)>3600))throw new IOException("receipt window bounds");
+        if(window!=null&&(Long.parseLong(window)<Settings.Key.CLEARING_METRICS_WINDOW_SECONDS.min()||Long.parseLong(window)>Settings.Key.CLEARING_METRICS_WINDOW_SECONDS.max()))throw new IOException("receipt window bounds");
         for(var entry:receipts.entrySet()){
             var v=entry.getValue();if(window==null||!RECEIPTS.stream().allMatch(v::containsKey))throw new IOException("incomplete receipt window");
             long total=Long.parseLong(v.get("completed")),last=-1;

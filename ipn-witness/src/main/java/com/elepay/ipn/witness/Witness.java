@@ -1,19 +1,28 @@
 package com.elepay.ipn.witness;
 
+import com.elepay.ipn.iso.IsoEnvelope;
+import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.JournalDigest;
+import com.elepay.ipn.kernel.ProtocolLimits;
 import com.elepay.ipn.kernel.Settings;
+import com.elepay.ipn.kernel.SigningDomain;
 import com.elepay.ipn.proof.FundingInstruction;
 import com.elepay.ipn.proof.KeyAttestation;
+import com.elepay.ipn.proof.KeyRevocationList;
 import com.elepay.ipn.proof.SettlementStatement;
 import com.elepay.ipn.proof.SettlementProof;
 import com.elepay.ipn.proof.SettlementVerifier;
 import com.elepay.ipn.proof.TrustAnchor;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -22,8 +31,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import javax.sql.DataSource;
 
 /**
@@ -36,7 +46,7 @@ import javax.sql.DataSource;
  * the database pauses that participant. It also remembers what it has verified (in memory and in its own
  * {@link WitnessLog}), so a later rewrite of that history is caught too.
  */
-public final class Witness {
+public final class Witness implements AutoCloseable {
     public record Alarm(String participant,String kind,String detail){
         public String key(){return participant+"|"+kind;}
     }
@@ -59,28 +69,71 @@ public final class Witness {
     /** One ledger entry read from IPN, with its settlement proof assembled (or the reason it could not be). */
     private record Entry(int shard,long seq,UUID transfer,String debit,String credit,BigDecimal amount,byte[] prev,byte[] hash,
                          UUID instructionRequest,SettlementProof proof,String problem){}
+    private record InstructionExpiry(String key,Instant signedAt){}
 
     private static final byte[] GENESIS=new byte[32];
     private final DataSource db;
     private final TrustAnchor anchor;
-    private final SettlementVerifier verifier;
+    private final SigningDomain domain;
+    private volatile SettlementVerifier verifier;
+    private volatile KeyRevocationList revocations;
     private final Checkpoint remembered;
     private final Map<Integer,Object[]> rememberedHeads;
-    private static final int SHARDS=com.elepay.ipn.kernel.ProtocolLimits.MAX_JOURNAL_SHARD+1;
+    private final ExecutorService verifyPool;
+    private final IsoEnvelope isoEnvelope;
+    private static final int SHARDS=ProtocolLimits.MAX_JOURNAL_SHARD+1;
     private final long[] sequence=new long[SHARDS];          // V048: verified position per journal shard
     private final byte[][] head=new byte[SHARDS][];
     { for(int i=0;i<SHARDS;i++)head[i]=GENESIS.clone(); }
     private final Map<String,BigDecimal> booked=new HashMap<>();
     private final Map<String,Alarm> standing=new HashMap<>();   // ledger-entry alarms persist once found
-    private final Map<UUID,String> seenFundings=new LinkedHashMap<>();
+    private final Map<UUID,byte[]> seenFundings=new LinkedHashMap<>();
     private final Map<String,String> instructionUse=new HashMap<>();   // signed instruction -> the one entry it backs
+    private final ArrayDeque<InstructionExpiry> instructionExpiry=new ArrayDeque<>();
+    private Instant maxInstructionSignedAt;
     private Map<String,Alarm> active=new LinkedHashMap<>();
-    private List<UUID> fundingOrder=List.of();
+    private int fundingCount;
+    private String fundingDigest=digest(List.of());
+    private boolean checkedRememberedFundings;
 
     public Witness(DataSource db,TrustAnchor anchor,SettlementVerifier verifier,Checkpoint remembered){
-        this.db=Objects.requireNonNull(db);this.anchor=Objects.requireNonNull(anchor);this.verifier=Objects.requireNonNull(verifier);
+        this(db,anchor,verifier,remembered,SigningDomain.current(),KeyRevocationList.empty());
+    }
+
+    public Witness(DataSource db,TrustAnchor anchor,SettlementVerifier verifier,Checkpoint remembered,
+                   SigningDomain domain,KeyRevocationList revocations){
+        this.db=Objects.requireNonNull(db);this.anchor=Objects.requireNonNull(anchor);
+        this.domain=Objects.requireNonNull(domain);
+        this.verifier=Objects.requireNonNull(verifier);
+        Objects.requireNonNull(revocations);
+        if(!revocations.signedBy(anchor,domain))
+            throw new IllegalArgumentException("key revocation list is not signed by the pinned scheme authority");
+        this.revocations=revocations;
         this.remembered=remembered;
         this.rememberedHeads=remembered==null?Map.of():remembered.heads();
+        int threads=Settings.getInt(Settings.Key.WITNESS_VERIFY_THREADS);
+        this.verifyPool=threads>1?Executors.newFixedThreadPool(threads,Thread.ofPlatform().daemon().name("witness-verify-",0).factory()):null;
+        this.isoEnvelope=createIsoEnvelope();
+    }
+
+    private static IsoEnvelope createIsoEnvelope(){
+        try{return new IsoEnvelope(new IsoProfile());}
+        catch(java.io.IOException|org.xml.sax.SAXException e){throw new IllegalStateException("unable to initialize ISO profile",e);}
+    }
+
+    /** Atomically updates the verified revocation list and settlement verifier used by future passes. */
+    public void updateRevocations(KeyRevocationList revocations,SettlementVerifier verifier){
+        Objects.requireNonNull(revocations);
+        Objects.requireNonNull(verifier);
+        if(!revocations.signedBy(anchor,domain))
+            throw new IllegalArgumentException("key revocation list is not signed by the pinned scheme authority");
+        this.revocations=revocations;
+        this.verifier=verifier;
+    }
+
+    @Override
+    public void close(){
+        if(verifyPool!=null)verifyPool.shutdownNow();
     }
 
     /** One pass: read a consistent snapshot, verify, compare; then record alarms that started or cleared. */
@@ -147,19 +200,20 @@ public final class Witness {
         try(var p=c.prepareStatement("SELECT * FROM witness_settlement_statements()")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var r=p.executeQuery()){
+                String currency=Settings.settlementCurrency();
                 while(r.next()){
                     statementsSeen++;
                     UUID id=r.getObject("statement_id",UUID.class);
                     SettlementStatement s;
-                    try{s=SettlementStatement.decode(r.getString("encoded"));}
+                    try{s=SettlementStatement.decode(r.getString("encoded"),domain);}
                     catch(RuntimeException e){add(found,"*","INVALID_STATEMENT","settlement statement "+id+": unreadable");continue;}
-                    String why=!s.id().equals(id)||s.balance().compareTo(r.getBigDecimal("balance"))!=0?"stored terms differ from the signed statement":s.verify(anchor);
+                    String why=!s.id().equals(id)||s.balance().compareTo(r.getBigDecimal("balance"))!=0?"stored terms differ from the signed statement":s.verify(anchor,domain,revocations);
                     if(why!=null){add(found,"*","INVALID_STATEMENT","settlement statement "+id+": "+why);continue;}
                     BigDecimal signedIn=BigDecimal.ZERO;
                     for(var m:movements)if(!m.signedAt().isAfter(s.asOf()))signedIn=signedIn.add(m.amount());
                     if(signedIn.compareTo(s.balance())!=0)
                         add(found,"*","SETTLEMENT_ACCOUNT_MISMATCH","settlement account "+s.account()+" held "+s.balance().toPlainString()
-                            +" GHS at "+s.asOf()+" but signed funding into IPN totals "+signedIn.toPlainString()+" GHS");
+                            +" "+currency+" at "+s.asOf()+" but signed funding into IPN totals "+signedIn.toPlainString()+" "+currency);
                     else{
                         statementsMatched++;
                         if(latestMatchedStatement==null||s.asOf().isAfter(latestMatchedStatement))latestMatchedStatement=s.asOf();
@@ -178,18 +232,19 @@ public final class Witness {
                 while(r.next()){
                     UUID id=r.getObject("instruction_id",UUID.class);String who=r.getString("participant"),encoded=r.getString("encoded");
                     present.add(id);order.add(id);
-                    String before=seenFundings.get(id);
-                    if(before!=null&&!before.equals(encoded))add(found,who,"HISTORY_REWRITTEN","funding instruction "+id+" changed after it was verified");
+                    byte[] encodedHash=sha256(encoded);
+                    byte[] before=seenFundings.get(id);
+                    if(before!=null&&!MessageDigest.isEqual(before,encodedHash))add(found,who,"HISTORY_REWRITTEN","funding instruction "+id+" changed after it was verified");
                     String why;
                     try{
-                        var f=FundingInstruction.decode(encoded);
+                        var f=FundingInstruction.decode(encoded,domain);
                         if(!f.id().equals(id)||!f.participant().equals(who)||!f.direction().equals(r.getString("direction"))
                                 ||f.amount().compareTo(r.getBigDecimal("amount"))!=0)why="stored terms differ from the signed instruction";
-                        else why=f.verify(anchor);
+                        else why=f.verify(anchor,domain,revocations);
                         if(why==null){
                             funded.merge(who,"FUND".equals(f.direction())?f.amount():f.amount().negate(),BigDecimal::add);
                             movements.add(new Movement(f.signedAt(),"FUND".equals(f.direction())?f.amount():f.amount().negate()));
-                            seenFundings.putIfAbsent(id,encoded);
+                            seenFundings.putIfAbsent(id,encodedHash);
                         }
                     }catch(RuntimeException e){why="unreadable funding instruction";}
                     if(why!=null)add(found,who,"INVALID_FUNDING","funding instruction "+id+": "+why);
@@ -197,11 +252,13 @@ public final class Witness {
             }
         }
         for(UUID id:seenFundings.keySet())if(!present.contains(id))add(found,"*","HISTORY_REWRITTEN","verified funding instruction "+id+" was removed");
-        if(remembered!=null&&fundingOrder.isEmpty()){
+        if(remembered!=null&&!checkedRememberedFundings){
+            checkedRememberedFundings=true;
             if(order.size()<remembered.fundings()||!digest(order.subList(0,remembered.fundings())).equals(remembered.fundingsDigest()))
                 add(found,"*","HISTORY_REWRITTEN","funding history differs from the witness log");
         }
-        fundingOrder=List.copyOf(order);
+        fundingCount=order.size();
+        fundingDigest=digest(order);
         return funded;
     }
 
@@ -224,20 +281,21 @@ public final class Witness {
             try(var r=p.executeQuery()){while(r.next()){int sh=r.getInt(1);if(sh>=0&&sh<SHARDS){headSeq[sh]=r.getLong(2);headHash[sh]=r.getBytes(3);heads++;}}}
         }
         if(heads!=SHARDS)add(found,"*","BROKEN_CHAIN","the ledger reports "+heads+" journal shard heads, expected "+SHARDS);
-        int threads=Settings.getInt(Settings.Key.WITNESS_VERIFY_THREADS);
-        try(var pool=threads>1?java.util.concurrent.Executors.newFixedThreadPool(threads,Thread.ofPlatform().daemon().name("witness-verify-",0).factory()):null){
-            for(int shard=0;shard<SHARDS;shard++){
-                while(sequence[shard]<headSeq[shard]){
-                    var page=new ArrayList<Entry>();
-                    try(var p=c.prepareStatement("SELECT * FROM witness_journal(?::smallint,?,?)")){
-                        p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setInt(1,shard);p.setLong(2,sequence[shard]);p.setInt(3,batch);
-                        try(var r=p.executeQuery()){while(r.next())page.add(read(shard,r));}
-                    }
-                    if(page.isEmpty())break;
-                    // Signature checks are the expensive part and independent per entry: run them in parallel,
-                    // then apply the results in ledger order so chains, totals and reuse checks stay sequential.
-                    var verdicts=new ArrayList<java.util.concurrent.Future<String>>();
-                    for(var e:page)verdicts.add(pool==null?java.util.concurrent.CompletableFuture.completedFuture(verify(e)):pool.submit(()->verify(e)));
+        for(int shard=0;shard<SHARDS;shard++){
+            while(sequence[shard]<headSeq[shard]){
+                var page=new ArrayList<Entry>();
+                try(var p=c.prepareStatement("SELECT * FROM witness_journal(?::smallint,?,?)")){
+                    p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setInt(1,shard);p.setLong(2,sequence[shard]);p.setInt(3,batch);
+                    try(var r=p.executeQuery()){while(r.next())page.add(read(shard,r));}
+                }
+                if(page.isEmpty())break;
+                // Signature checks are the expensive part and independent per entry: run them in parallel,
+                // then apply the results in ledger order so chains, totals and reuse checks stay sequential.
+                if(verifyPool==null||page.size()<=1){
+                    for(var e:page)apply(e,verify(e));
+                }else{
+                    var verdicts=new ArrayList<java.util.concurrent.Future<String>>(page.size());
+                    for(var e:page)verdicts.add(verifyPool.submit(()->verify(e)));
                     for(int i=0;i<page.size();i++){
                         String why;
                         try{why=verdicts.get(i).get();}
@@ -245,10 +303,11 @@ public final class Witness {
                         catch(java.util.concurrent.ExecutionException ee){why="unreadable settlement evidence";}
                         apply(page.get(i),why);
                     }
-                    if(page.size()<batch)break;
                 }
+                if(page.size()<batch)break;
             }
         }
+        pruneExpiredInstructions();
         for(int shard=0;shard<SHARDS;shard++){
             if(headHash[shard]==null)continue;
             if(headSeq[shard]!=sequence[shard]||!MessageDigest.isEqual(headHash[shard],head[shard]))
@@ -293,8 +352,14 @@ public final class Witness {
         if(known!=null&&seq==(Long)known[0]&&!HexFormat.of().formatHex(e.hash()).equals(known[1]))
             standing.putIfAbsent("*|HISTORY_REWRITTEN",new Alarm("*","HISTORY_REWRITTEN","ledger entry "+at+" differs from the witness log"));
         if(why==null){      // one signed instruction backs at most one ledger entry (returns carry no signed transfer ID)
-            String earlier=instructionUse.putIfAbsent(e.debit()+"|"+e.instructionRequest(),at);
+            String key=e.debit()+"|"+e.instructionRequest();
+            String earlier=instructionUse.putIfAbsent(key,at);
             if(earlier!=null)why="its signed instruction already backs ledger entry "+earlier;
+            else if(e.proof()!=null){
+                Instant signedAt=Instant.parse(e.proof().instruction().signedAt());
+                if(maxInstructionSignedAt==null||signedAt.isAfter(maxInstructionSignedAt))maxInstructionSignedAt=signedAt;
+                instructionExpiry.addLast(new InstructionExpiry(key,signedAt));
+            }
         }
         if(why==null){
             booked.merge(e.debit(),e.amount().negate(),BigDecimal::add);booked.merge(e.credit(),e.amount(),BigDecimal::add);
@@ -302,6 +367,16 @@ public final class Witness {
             standing.putIfAbsent(e.credit()+"|UNSIGNED_SETTLEMENT",new Alarm(e.credit(),"UNSIGNED_SETTLEMENT","ledger entry "+at+" ("+e.transfer()+"): "+why));
         }
         sequence[shard]=seq;head[shard]=e.hash();
+    }
+
+    private void pruneExpiredInstructions(){
+        if(maxInstructionSignedAt==null)return;
+        Instant cutoff=maxInstructionSignedAt
+            .minusSeconds(Settings.get(Settings.Key.PROOF_MAX_AGE_SECONDS))
+            .minus(ProtocolLimits.MAX_SIGNATURE_SKEW);
+        while(!instructionExpiry.isEmpty()&&instructionExpiry.peekFirst().signedAt().isBefore(cutoff)){
+            instructionUse.remove(instructionExpiry.removeFirst().key());
+        }
     }
 
     private Map<String,BigDecimal> claimHolds(Connection c,Map<String,Alarm> found)throws SQLException{
@@ -312,7 +387,6 @@ public final class Witness {
                 while(row.next()){
                     String sponsor=row.getString("hold_sponsor");UUID id=row.getObject("claim_id",UUID.class);
                     try{
-                        var domain=com.elepay.ipn.kernel.SigningDomain.current();
                         var intent=new com.elepay.ipn.claims.ClaimIntent(id,row.getString("platform"),row.getObject("platform_reference",UUID.class),
                             row.getString("sponsor"),new com.elepay.ipn.claims.ClaimIdentity.Tag(row.getInt("identity_key_version"),row.getString("identity_tag")),
                             row.getBigDecimal("amount"),com.elepay.ipn.claims.ClaimIntent.Purpose.valueOf(row.getString("purpose")),instant(row,"expires_at"));
@@ -329,8 +403,9 @@ public final class Witness {
                         if(!row.getBoolean("credential_bound")||!intent.sponsor().equals(sponsor)||intent.amount().compareTo(row.getBigDecimal("hold_amount"))!=0||
                             verified.isBefore(issued)||verified.isAfter(at)||at.isAfter(now)||
                             (released!=null&&(released.isBefore(intent.expiresAt())||released.isAfter(now)))||
+                            revocations.isRevoked(intent.sponsor(),keys.keyId(),at)||
                             !com.elepay.ipn.claims.ClaimFundingAuthorization.verify(intent,req,keys,
-                                com.elepay.ipn.proof.KeyAttestation.decode(row.getString("attestation")),anchor,domain,at))
+                                KeyAttestation.decode(row.getString("attestation"),domain),anchor,domain,at))
                             throw new java.security.GeneralSecurityException("claim funding evidence");
                         boolean converted=verifyClaimConversion(c,intent,at,now);
                         if(converted&&released!=null)throw new java.security.GeneralSecurityException("converted claim also expired");
@@ -353,7 +428,6 @@ public final class Witness {
             p.setObject(1,intent.id());p.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var row=p.executeQuery()){
                 if(!row.next())return false;
-                var domain=com.elepay.ipn.kernel.SigningDomain.current();
                 var at=instant(row,"converted_at");var authorized=instant(row,"authorized_at");var until=instant(row,"usable_until");
                 UUID transfer=row.getObject("attempt_id",UUID.class);String receiver=row.getString("receiver");
                 if(at.isBefore(reserved)||authorized.isBefore(reserved)||at.isBefore(authorized)||!at.isBefore(until)||at.isAfter(now)||
@@ -368,11 +442,11 @@ public final class Witness {
                     java.time.Instant.parse(row.getString("identity_issued")),row.getBytes("identity_pq"),row.getBytes("identity_ec"));
                 var o=new com.elepay.ipn.claims.RedemptionEvidence.Signed(row.getObject("ownership_reference",UUID.class),
                     java.time.Instant.parse(row.getString("ownership_issued")),row.getBytes("ownership_pq"),row.getBytes("ownership_ec"));
-                // Historical rulebook cap; exact admission freshness is enforced by the clearing transaction.
+                // Configurable rulebook cap; exact admission freshness is enforced by the clearing transaction.
                 if(!com.elepay.ipn.claims.RedemptionEvidence.verify(intent,a,
                     new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.IDENTITY_PROVIDER,identity),i,
                     new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,bank),o,
-                    domain,at,java.time.Duration.ofSeconds(900)))
+                    domain,at,Duration.ofSeconds(Settings.get(Settings.Key.WITNESS_CLAIM_EVIDENCE_MAX_AGE_SECONDS))))
                     throw new java.security.GeneralSecurityException("claim ownership signatures");
                 var sender=claimKeys(row,"sender",intent.sponsor(),row.getString("payment_key"),at);
                 var signed=java.time.Instant.parse(row.getString("payment_signed"));
@@ -383,12 +457,12 @@ public final class Witness {
                     .verify(intent.sponsor(),sender,message,row.getBytes("payment_pq"),row.getBytes("payment_ec")))
                     throw new java.security.GeneralSecurityException("claim payment signature");
                 try{
-                    var parsed=new com.elepay.ipn.iso.IsoEnvelope(new com.elepay.ipn.iso.IsoProfile()).verify("pacs.008",intent.sponsor(),signed,body);
+                    var parsed=isoEnvelope.verify("pacs.008",intent.sponsor(),signed,body);
                     if(!(parsed instanceof com.elepay.ipn.iso.IsoProfile.Credit credit)||!credit.uetr().equals(transfer)||
                         !credit.receiver().equals(receiver)||credit.amount().compareTo(intent.amount())!=0||
                         !com.elepay.ipn.claims.ClaimAccount.digest(domain,receiver,credit.creditorAccount()).equals(a.accountDigest()))
                         throw new java.security.GeneralSecurityException("claim payment destination");
-                }catch(java.io.IOException|javax.xml.parsers.ParserConfigurationException|org.xml.sax.SAXException e){throw new java.security.GeneralSecurityException("claim payment parsing",e);}
+                }catch(java.io.IOException|javax.xml.parsers.ParserConfigurationException e){throw new java.security.GeneralSecurityException("claim payment parsing",e);}
                 return true;
             }
         }
@@ -400,7 +474,6 @@ public final class Witness {
             p.setObject(1,intent.id());p.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var row=p.executeQuery()){
                 if(!row.next())return 0;
-                var domain=com.elepay.ipn.kernel.SigningDomain.current();
                 var at=instant(row,"dispatched_at");var authorized=instant(row,"authorized_at");var until=instant(row,"usable_until");
                 var receiver=row.getString("receiver");UUID attempt=row.getObject("attempt_id",UUID.class);
                 if(!intent.sponsor().equals(receiver)||authorized.isBefore(reserved)||at.isBefore(authorized)||!at.isBefore(until)||
@@ -415,7 +488,7 @@ public final class Witness {
                 if(!com.elepay.ipn.claims.RedemptionEvidence.verify(intent,a,
                     new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.IDENTITY_PROVIDER,identity),i,
                     new com.elepay.ipn.claims.RedemptionEvidence.Authority(com.elepay.ipn.claims.RedemptionEvidence.Role.ACCOUNT_OWNER_INSTITUTION,bank),o,
-                    domain,at,java.time.Duration.ofSeconds(900)))throw new java.security.GeneralSecurityException("local ownership evidence");
+                    domain,at,Duration.ofSeconds(Settings.get(Settings.Key.WITNESS_CLAIM_EVIDENCE_MAX_AGE_SECONDS))))throw new java.security.GeneralSecurityException("local ownership evidence");
                 var released=instant(row,"released_at");var recorded=instant(row,"recorded_at");
                 if(recorded==null){if(released!=null)throw new java.security.GeneralSecurityException("local release without credit");return 1;}
                 var receipt=new com.elepay.ipn.claims.LocalClaimCredit(intent.id(),row.getObject("receipt_attempt",UUID.class),row.getString("receipt_receiver"),
@@ -425,7 +498,7 @@ public final class Witness {
                 var keys=claimKeys(row,"credit",receiver,receipt.keyId(),recorded);
                 if(!attempt.equals(receipt.attempt())||recorded.isAfter(now)||(released!=null&&(released.isBefore(recorded)||released.isAfter(now)))||
                     !receipt.verify(intent.digest(domain),a.accountDigest(),intent.amount(),at,keys,
-                        KeyAttestation.decode(row.getString("credit_attestation")),anchor,domain,recorded,row.getBytes("receipt_pq"),row.getBytes("receipt_ec")))
+                        KeyAttestation.decode(row.getString("credit_attestation"),domain),anchor,domain,recorded,row.getBytes("receipt_pq"),row.getBytes("receipt_ec")))
                     throw new java.security.GeneralSecurityException("local credit evidence");
                 return released==null?1:2;
             }
@@ -435,8 +508,8 @@ public final class Witness {
             throws SQLException,java.security.GeneralSecurityException{
         var pq=java.security.KeyFactory.getInstance("ML-DSA-65").generatePublic(new java.security.spec.X509EncodedKeySpec(row.getBytes(prefix+"_pq")));
         var ec=java.security.KeyFactory.getInstance("EC").generatePublic(new java.security.spec.X509EncodedKeySpec(row.getBytes(prefix+"_ec")));
-        var att=KeyAttestation.decode(row.getString(prefix+"_attestation"));
-        if(!att.signedBy(anchor)||!att.covers(actor,kid,pq,ec,at))throw new java.security.GeneralSecurityException("claim key attestation");
+        var att=KeyAttestation.decode(row.getString(prefix+"_attestation"),domain);
+        if(!att.signedBy(anchor,domain)||!att.covers(actor,kid,pq,ec,at)||revocations.isRevoked(actor,kid,at))throw new java.security.GeneralSecurityException("claim key attestation");
         var revoked=instant(row,prefix+"_revoked");
         return new com.elepay.ipn.kernel.HybridVerifier.Keys(actor,kid,pq,ec,instant(row,prefix+"_from"),instant(row,prefix+"_until"),revoked!=null&&!revoked.isAfter(at));
     }
@@ -482,15 +555,19 @@ public final class Witness {
     public Checkpoint checkpoint(){
         var hex=HexFormat.of();var shards=new StringBuilder();
         for(int i=1;i<SHARDS;i++)if(sequence[i]>0)shards.append(shards.isEmpty()?"":";").append(i).append(':').append(sequence[i]).append(':').append(hex.formatHex(head[i]));
-        return new Checkpoint(sequence[0],hex.formatHex(head[0]),fundingOrder.size(),digest(fundingOrder),shards.toString());
+        return new Checkpoint(sequence[0],hex.formatHex(head[0]),fundingCount,fundingDigest,shards.toString());
     }
     public List<Alarm> active(){return List.copyOf(active.values());}
 
     private static void add(Map<String,Alarm> found,String who,String kind,String detail){found.putIfAbsent(who+"|"+kind,new Alarm(who,kind,detail));}
+    private static byte[] sha256(String value){
+        try{return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));}
+        catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+    }
     static String digest(List<UUID> ids){
         try{
             var d=MessageDigest.getInstance("SHA-256");
-            for(UUID id:ids)d.update((id+"\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            for(UUID id:ids)d.update((id+"\n").getBytes(StandardCharsets.US_ASCII));
             return HexFormat.of().formatHex(d.digest());
         }catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }

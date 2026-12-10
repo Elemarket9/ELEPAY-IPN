@@ -21,7 +21,7 @@ public final class ClaimWebhookWorker{
             int leaseSeconds,int retryBase,int retryMax){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.signer=Objects.requireNonNull(signer);
         ParticipantProtocol.validateActor(platform);ParticipantProtocol.validateActor(sponsor);
-        if(key==null||!key.matches("[A-Za-z0-9_-]{1,64}")||leaseSeconds<10||leaseSeconds>300||retryBase<1||retryMax<retryBase||retryMax>3600)
+        if(key==null||!key.matches("[A-Za-z0-9_-]{1,64}")||leaseSeconds<10||leaseSeconds>300||retryBase<1||retryMax<retryBase||retryMax>Settings.Key.WEBHOOK_RETRY_MAX_SECONDS.max())
             throw new IllegalArgumentException("webhook settings");
         if(domain.isProduction()&&!signer.tokenBacked())throw new IllegalArgumentException("hardware signing required");
         this.platform=platform;this.sponsor=sponsor;this.key=key;this.leaseSeconds=leaseSeconds;this.retryBase=retryBase;this.retryMax=retryMax;
@@ -96,19 +96,36 @@ public final class ClaimWebhookWorker{
         try(var in=Files.newInputStream(config,LinkOption.NOFOLLOW_LINKS)){p.load(in);}
         String actor=PlatformClaimService.req(p,"platform.id"),sponsor=PlatformClaimService.req(p,"sponsor.id"),
             key=PlatformClaimService.req(p,"signing.key.id");
-        var signer=ResponseSigningBackend.provider(PlatformClaimService.req(p,"signing.provider"),PlatformClaimService.req(p,"signing.keystore.type"),
-            SecretFiles.readChars(Path.of(PlatformClaimService.req(p,"signing.pin.file"))),PlatformClaimService.req(p,"signing.pq.alias"),PlatformClaimService.req(p,"signing.ec.alias"));
-        int lease=PlatformClaimService.integer(p,"lease.seconds",10,300),timeout=PlatformClaimService.integer(p,"delivery.timeout.seconds",1,20),
-            poll=PlatformClaimService.integer(p,"poll.millis",100,60000);
+        char[] pin=SecretFiles.readChars(Path.of(PlatformClaimService.req(p,"signing.pin.file")));
+        final ResponseSigningBackend signer;
+        try{
+            signer=ResponseSigningBackend.provider(PlatformClaimService.req(p,"signing.provider"),PlatformClaimService.req(p,"signing.keystore.type"),
+                pin,PlatformClaimService.req(p,"signing.pq.alias"),PlatformClaimService.req(p,"signing.ec.alias"));
+        }finally{Arrays.fill(pin,'\0');}
+        int defaultLease=Math.max(10,Math.min(300,Settings.getInt(Settings.Key.WEBHOOK_LEASE_SECONDS)));
+        int lease=PlatformClaimService.integerOrDefault(p,"lease.seconds",defaultLease,10,300);
+        int timeout=PlatformClaimService.integerOrDefault(p,"delivery.timeout.seconds",Settings.getInt(Settings.Key.WEBHOOK_TIMEOUT_SECONDS),
+            (int)Settings.Key.WEBHOOK_TIMEOUT_SECONDS.min(),(int)Settings.Key.WEBHOOK_TIMEOUT_SECONDS.max());
+        int poll=PlatformClaimService.integerOrDefault(p,"poll.millis",Settings.getInt(Settings.Key.CLAIM_GATEWAY_POLL_MS),
+            (int)Settings.Key.CLAIM_GATEWAY_POLL_MS.min(),(int)Settings.Key.CLAIM_GATEWAY_POLL_MS.max());
         if(lease<=timeout+5)throw new IllegalArgumentException("lease must exceed callback deadline");
-        var worker=new ClaimWebhookWorker(Database.dataSource("IPN_CLAIM_WEBHOOK_DB"),SigningDomain.current(),signer,actor,sponsor,key,lease,
-            PlatformClaimService.integer(p,"retry.base.seconds",1,3600),PlatformClaimService.integer(p,"retry.max.seconds",1,3600));
+        int retryBase=PlatformClaimService.integerOrDefault(p,"retry.base.seconds",Settings.getInt(Settings.Key.WEBHOOK_RETRY_BASE_SECONDS),
+            (int)Settings.Key.WEBHOOK_RETRY_BASE_SECONDS.min(),(int)Settings.Key.WEBHOOK_RETRY_BASE_SECONDS.max());
+        int retryMax=PlatformClaimService.integerOrDefault(p,"retry.max.seconds",Settings.getInt(Settings.Key.WEBHOOK_RETRY_MAX_SECONDS),
+            retryBase,(int)Settings.Key.WEBHOOK_RETRY_MAX_SECONDS.max());
         URI endpoint=URI.create(PlatformClaimService.req(p,"callback.endpoint"));
         if(!"https".equalsIgnoreCase(endpoint.getScheme())||endpoint.getHost()==null||endpoint.getUserInfo()!=null||
             endpoint.getFragment()!=null||endpoint.getQuery()!=null)throw new IllegalArgumentException("fixed HTTPS callback required");
         var tls=new SSLParameters();tls.setProtocols(new String[]{"TLSv1.3"});tls.setEndpointIdentificationAlgorithm("HTTPS");
-        try(var client=HttpClient.newBuilder().sslContext(PlatformClaimService.tls(p)).sslParameters(tls)
+        int poolSize=Math.max(1,Math.min(Settings.getInt(Settings.Key.DB_POOL_MIN_IDLE),Settings.getInt(Settings.Key.PLATFORM_WORKERS)));
+        Thread main=Thread.currentThread();
+        Runtime.getRuntime().addShutdownHook(new Thread(main::interrupt));
+        try(var db=Database.pooled("IPN_CLAIM_WEBHOOK_DB","claim-webhook",poolSize);
+            var health=HealthServer.startIfConfigured("claim-webhook",Map.of("database",HealthServer.database(db)),()->Database.poolMetrics(db));
+            var client=HttpClient.newBuilder().sslContext(PlatformClaimService.tls(p)).sslParameters(tls)
                 .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(timeout)).build()){
+            if(health!=null)System.out.println("Claim webhook health endpoint active on port "+health.port());
+            var worker=new ClaimWebhookWorker(db,SigningDomain.current(),signer,actor,sponsor,key,lease,retryBase,retryMax);
             while(!Thread.currentThread().isInterrupted()){
                 try{
                     var result=worker.runOnce((event,proof)->{
@@ -127,7 +144,11 @@ public final class ClaimWebhookWorker{
                     });
                     if(result==Result.EMPTY||result==Result.RETRY||result==Result.LEASE_LOST)Thread.sleep(poll);
                 }catch(InterruptedException stop){Thread.currentThread().interrupt();break;}
-                catch(Exception e){System.err.println("webhook delivery unavailable: "+AuditLog.failureCode(e));Thread.sleep(poll);}
+                catch(Exception e){
+                    System.err.println("webhook delivery unavailable: "+AuditLog.failureCode(e));
+                    try{Thread.sleep(poll);}
+                    catch(InterruptedException stop){Thread.currentThread().interrupt();break;}
+                }
             }
         }
     }

@@ -37,13 +37,13 @@ public record ClaimDiscoveryProof(UUID request,String institution,String institu
             !providerKey.equals(iv.keyId())||!institutionKey.equals(bank.keyId())||issued.isAfter(now)||maxAge.isNegative()||maxAge.isZero()||
             Duration.between(biometricAt,now).compareTo(maxAge)>0||
             MessageDigest.isEqual(iv.mlDsa().getEncoded(),bank.mlDsa().getEncoded())||MessageDigest.isEqual(iv.ecdsa().getEncoded(),bank.ecdsa().getEncoded())||
-            !attested(iv,ivAtt,anchor,now)||!attested(bank,bankAtt,anchor,now))return false;
+            !attested(iv,ivAtt,anchor,domain,now)||!attested(bank,bankAtt,anchor,domain,now))return false;
         var verifier=new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC),domain);
         return verifier.verify(provider,iv,message(Role.IDENTITY_PROVIDER,domain),ipq,iec)&&
             verifier.verify(institution,bank,message(Role.REQUESTING_INSTITUTION,domain),bpq,bec);
     }
-    private boolean attested(HybridVerifier.Keys keys,KeyAttestation att,TrustAnchor anchor,Instant now)throws GeneralSecurityException{
-        return att.signedBy(anchor)&&att.covers(keys.participant(),keys.keyId(),keys.mlDsa(),keys.ecdsa(),issued)&&
+    private boolean attested(HybridVerifier.Keys keys,KeyAttestation att,TrustAnchor anchor,SigningDomain domain,Instant now)throws GeneralSecurityException{
+        return att.signedBy(anchor,domain)&&att.covers(keys.participant(),keys.keyId(),keys.mlDsa(),keys.ecdsa(),issued)&&
             att.covers(keys.participant(),keys.keyId(),keys.mlDsa(),keys.ecdsa(),now);
     }
     private static boolean key(String k){return k!=null&&k.matches("[A-Za-z0-9_-]{1,64}");}

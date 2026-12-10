@@ -6,6 +6,7 @@ import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ResponseSigningBackend;
 import com.elepay.ipn.kernel.RuntimeMode;
 import com.elepay.ipn.kernel.SecretFiles;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.SigningDomain;
 import com.sun.net.httpserver.*;
 import javax.net.ssl.*;
@@ -32,6 +33,15 @@ public final class PortalService {
     private static final int MAX_REPLY=2*1024*1024;
     private static final int MAX_COMMAND=2048;
     private static final int MIN_KDF=600_000;
+    static final String CONTENT_SECURITY_POLICY=
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "+
+        "img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    private static int maxReplyBytes(){
+        return Math.max(MAX_REPLY,Settings.getInt(Settings.Key.CLIENT_MAX_REPLY_BYTES));
+    }
+    private static int maxBatchBytes(){
+        return Math.max(65536,PlatformPayoutClient.maxBatchItems()*656);
+    }
     private static final Map<String,String> ASSETS=Map.of("/","index.html","/index.html","index.html",
         "/portal.css","portal.css","/portal.js","portal.js","/portal-model.mjs","portal-model.mjs");
     private static final Map<String,PortalReads.Read> READS=Map.of("liquidity",PortalReads.Read.LIQUIDITY,
@@ -170,7 +180,8 @@ public final class PortalService {
         boolean incidents=(operator||oversight)&&c.p.containsKey("incidents.file");
         if(operator&&oversight)throw new IllegalArgumentException("separate oversight portal required");
         URI connector=operator||oversight||registrar||developer||platform?null:origin(c.get("connector.origin"));
-        var client=operator||oversight||registrar||developer||platform?null:client(c.tls("connector.client"),c.duration("connector.timeout.seconds"));
+        Duration connectorTimeout=operator||oversight||registrar||developer||platform?null:c.duration("connector.timeout.seconds");
+        var client=operator||oversight||registrar||developer||platform?null:client(c.tls("connector.client"),connectorTimeout);
         URI operatorOrigin=operator?origin(c.get("operator.connector.origin")):null;
         Duration operatorTimeout=operator?c.duration("operator.connector.timeout.seconds"):null;
         HttpClient operatorClient=operator?client(c.tls("operator.connector.client"),operatorTimeout):null;
@@ -183,13 +194,24 @@ public final class PortalService {
         Duration claimTimeout=claimEnabled?c.duration("claim.connector.timeout.seconds"):null;
         HttpClient claimClient=claimEnabled?client(c.tls("claim.connector.client"),claimTimeout):null;
         if(claimEnabled&&(claimOrigin.equals(connector)||claimOrigin.equals(reviewOrigin)))throw new IllegalArgumentException("separate claim submission connector required");
+        long sessionTimeoutMs;
+        if(platform)sessionTimeoutMs=(platformTimeout.toSeconds()+2L)*1000L;
+        else if(developer)sessionTimeoutMs=(developerTimeout.toSeconds()+2L)*1000L;
+        else if(operator)sessionTimeoutMs=(operatorTimeout.toSeconds()+2L)*1000L;
+        else if(oversight||registrar)sessionTimeoutMs=Settings.get(Settings.Key.PORTAL_REQUEST_TIMEOUT_SECONDS)*1000L;
+        else{
+            long maxConnectorSec=connectorTimeout.toSeconds();
+            if(reviewTimeout!=null)maxConnectorSec=Math.max(maxConnectorSec,reviewTimeout.toSeconds());
+            if(claimTimeout!=null)maxConnectorSec=Math.max(maxConnectorSec,claimTimeout.toSeconds());
+            sessionTimeoutMs=(maxConnectorSec+2L)*1000L;
+        }
         Path staffFile=c.path("staff.file");
         var staff=new StaffPolicy(staffFile,c.number("staff.failed.attempts",1,100),c.duration("staff.lockout.seconds"));
         safeLabel(c.get("environment.label"));
         staff.load(); // fail closed before listening
         var assets=new HashMap<String,byte[]>();
         for(var entry:ASSETS.entrySet()){
-            byte[] bytes=readBounded(c.path("assets.directory").resolve(entry.getValue()),MAX_REPLY);
+            byte[] bytes=readBounded(c.path("assets.directory").resolve(entry.getValue()),maxReplyBytes());
             assets.put(entry.getKey(),bytes);
         }
         start(c,"staff.server",x->{
@@ -218,7 +240,7 @@ public final class PortalService {
                 send(x,200,name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"text/javascript",assets.get(path));return;
             }
             if("GET".equals(method)&&"/session".equals(path)&&query==null){
-                json(x,200,platform?platformManifest(account,c.get("environment.label"),platformFx,platformPayout,platformBatch):developer?developerManifest(account,c.get("environment.label"),certification):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents,telemetry,durableTelemetry):manifest(account,c.get("environment.label"),reviewEnabled,claimEnabled));return;
+                json(x,200,platform?platformManifest(account,c.get("environment.label"),platformFx,platformPayout,platformBatch,sessionTimeoutMs):developer?developerManifest(account,c.get("environment.label"),certification,sessionTimeoutMs):registrar?registrarManifest(account,c.get("environment.label"),cases,compliance,tracking,sessionTimeoutMs):oversight?oversightManifest(account,c.get("environment.label"),reconciliation,incidents,sessionTimeoutMs):operator?operatorManifest(account,c.get("environment.label"),reconciliation,incidents,telemetry,durableTelemetry,sessionTimeoutMs):manifest(account,c.get("environment.label"),reviewEnabled,claimEnabled,sessionTimeoutMs));return;
             }
             // A scope is a policy generation, not a bearer credential. Authentication remains mandatory.
             if(!scopeMatches(account.scope,x.getRequestHeaders().get("X-IPN-Portal-Scope"))){
@@ -414,7 +436,7 @@ public final class PortalService {
         String[] f=command.split("\\|",-1);
         if(f.length!=5)throw new IllegalArgumentException("FX request format");
         for(int i=0;i<3;i++)uuid(f[i]);
-        if(!f[3].matches("[A-Z]{3}")||"GHS".equals(f[3])||!f[4].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?")||
+        if(!f[3].matches("[A-Z]{3}")||Settings.settlementCurrency().equals(f[3])||!f[4].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?")||
             new java.math.BigDecimal(f[4]).signum()<=0)throw new IllegalArgumentException("FX request terms");
         return command;
     }
@@ -435,9 +457,9 @@ public final class PortalService {
         @Override public String toString(){return "BatchInstruction[redacted]";}
     }
     static BatchInstruction parseBatchInstruction(String command){
-        if(command.length()>65536)throw new IllegalArgumentException("batch size");
+        if(command.length()>maxBatchBytes())throw new IllegalArgumentException("batch size");
         String[] lines=command.split("\\n",-1);
-        if(lines.length<2||lines.length>PlatformPayoutClient.MAX_BATCH_ITEMS+1)throw new IllegalArgumentException("batch size");
+        if(lines.length<2||lines.length>PlatformPayoutClient.maxBatchItems()+1)throw new IllegalArgumentException("batch size");
         UUID batch=UUID.fromString(uuid(lines[0]));var items=new ArrayList<PlatformPayoutClient.Instruction>();
         for(int i=1;i<lines.length;i++)items.add(parsePayoutInstruction(lines[i]));
         PlatformPayoutClient.validateBatch(items);
@@ -461,16 +483,17 @@ public final class PortalService {
             if(!fingerprint.equals(peer(x)))throw new Denied(403);
             if(!"POST".equals(x.getRequestMethod())||!"/platform/batch/submit".equals(x.getRequestURI().getRawPath())||
                 x.getRequestURI().getRawQuery()!=null||!"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type")))throw new Denied(404);
-            String[] parts=batchBody(x,65536+37).split("\\|",2);
+            String[] parts=batchBody(x,maxBatchBytes()+37).split("\\|",2);
             if(parts.length!=2)throw new Denied(400);
             String scope=uuid(parts[0]);var command=parseBatchInstruction(parts[1]);
             var batch=intake.submitBatch(command.batch(),command.items());
             var items=new StringJoiner(",","[","]");
             int ordinal=0;
+            String currency=Settings.settlementCurrency();
             for(var receipt:batch.items()){
                 var ref=receipt.reference();
                 items.add("{\"ordinal\":"+(++ordinal)+",\"reference\":\""+ref.platformReference()+"\",\"payout\":{\"claimId\":\""+ref.claimId()+
-                    "\",\"amount\":\""+ref.amount().toPlainString()+"\",\"currency\":\"GHS\",\"expiresAt\":\""+ref.expiresAt()+"\",\"status\":\""+receipt.status().name()+"\"}}");
+                    "\",\"amount\":\""+ref.amount().toPlainString()+"\",\"currency\":\""+currency+"\",\"expiresAt\":\""+ref.expiresAt()+"\",\"status\":\""+receipt.status().name()+"\"}}");
             }
             String nativeBody="{\"batchId\":\""+batch.batchId()+"\",\"items\":"+items+"}";
             json(x,200,"{\"schema\":\"ipn-platform-status-v1\",\"scope\":\""+scope+"\",\"reference\":\""+batch.batchId()+
@@ -494,7 +517,7 @@ public final class PortalService {
             var receipt=intake.submit(parsePayoutInstruction(parts[1]));
             var ref=receipt.reference();
             String nativeBody="{\"claimId\":\""+ref.claimId()+"\",\"amount\":\""+ref.amount().toPlainString()+
-                "\",\"currency\":\"GHS\",\"expiresAt\":\""+ref.expiresAt()+"\",\"status\":\""+receipt.status().name()+"\"}";
+                "\",\"currency\":\""+Settings.settlementCurrency()+"\",\"expiresAt\":\""+ref.expiresAt()+"\",\"status\":\""+receipt.status().name()+"\"}";
             json(x,200,"{\"schema\":\"ipn-platform-status-v1\",\"scope\":\""+scope+
                 "\",\"reference\":\""+ref.platformReference()+"\",\"kind\":\"payout\",\"asOf\":\""+Instant.now()+
                 "\",\"outcome\":\"found\",\"bodyBase64\":\""+Base64.getEncoder().encodeToString(nativeBody.getBytes(StandardCharsets.US_ASCII))+"\"}");
@@ -521,7 +544,7 @@ public final class PortalService {
             var response=ParticipantClient.sendBounded(http,req,timeout);
             byte[] bytes=response.body();
             if(response.statusCode()!=202||!response.headers().firstValue("Content-Type").orElse("").startsWith("application/json")||
-                bytes.length==0||bytes.length>262144)throw new Denied(503);
+                bytes.length==0||bytes.length>Settings.getInt(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES))throw new Denied(503);
             json(x,200,"{\"schema\":\"ipn-platform-status-v1\",\"scope\":\""+scope+
                 "\",\"reference\":\""+quote+"\",\"kind\":\"fx\",\"asOf\":\""+Instant.now()+
                 "\",\"outcome\":\"found\",\"bodyBase64\":\""+Base64.getEncoder().encodeToString(bytes)+"\"}");
@@ -647,22 +670,49 @@ public final class PortalService {
         if(incidents)routes.add("\"incidents\":\"/read/incidents\"");
         return routes.toString();
     }
-    private static String platformManifest(Staff a,String environment,boolean fx,boolean payout,boolean batch){
+    private static String jsonEscape(String s){
+        var sb=new StringBuilder(s.length()+8);
+        for(int i=0;i<s.length();i++){
+            char ch=s.charAt(i);
+            if(ch=='\\'||ch=='"')sb.append('\\').append(ch);
+            else sb.append(ch);
+        }
+        return sb.toString();
+    }
+    private static String sessionConfig(long requestTimeoutMs,String telemetryMode){
+        var purposes=new StringJoiner(",","[","]");
+        for(var purpose:PlatformPayoutClient.Purpose.values())purposes.add("\""+purpose.name()+"\"");
+        return ",\"settlementCurrency\":\""+Settings.settlementCurrency()+"\""+
+            ",\"identitySchemeLabel\":\""+jsonEscape(Settings.identitySchemeLabel())+"\""+
+            ",\"requestTimeoutMs\":"+requestTimeoutMs+
+            ",\"telemetryMode\":\""+telemetryMode+"\""+
+            ",\"limits\":{\"maxReplyBytes\":"+maxReplyBytes()+
+            ",\"maxUploadBytes\":"+(OnboardingPortal.MAX_BODY-37)+
+            ",\"maxTableRows\":"+Math.max(500,Settings.getInt(Settings.Key.EVENT_PAGE_LIMIT))+
+            ",\"maxReportRows\":"+Settings.getInt(Settings.Key.REPORT_MAX_ENTRIES)+
+            ",\"maxBatchItems\":"+PlatformPayoutClient.maxBatchItems()+
+            ",\"maxTelemetrySources\":"+Settings.getInt(Settings.Key.TELEMETRY_MAX_SOURCES)+
+            ",\"maxClearingLanes\":"+Math.max(62,Settings.getInt(Settings.Key.CLEARING_PRODUCTION_WORKERS))+"}"+
+            ",\"taxonomies\":{\"institutionTypes\":[\"BANK\",\"EMI\",\"PSP\",\"OTHER\"],\"payoutPurposes\":"+purposes+"}";
+    }
+    private static String platformManifest(Staff a,String environment,boolean fx,boolean payout,boolean batch,long requestTimeoutMs){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"platform\"],\"endpoints\":{\"platform\":{}},\"actions\":"+(batch?"{\"platformBatchSubmit\":\"/platform/batch/submit\"}":payout?"{\"platformPayoutSubmit\":\"/platform/payout/submit\"}":fx?"{\"platformFxRequest\":\"/platform/fx/request\"}":"{\"platformStatus\":\"/platform/status\"}")+"}";
+            "\",\"views\":[\"platform\"],\"endpoints\":{\"platform\":{}},\"actions\":"+(batch?"{\"platformBatchSubmit\":\"/platform/batch/submit\"}":payout?"{\"platformPayoutSubmit\":\"/platform/payout/submit\"}":fx?"{\"platformFxRequest\":\"/platform/fx/request\"}":"{\"platformStatus\":\"/platform/status\"}")+
+            sessionConfig(requestTimeoutMs,"metrics")+"}";
     }
-    private static String developerManifest(Staff a,String environment,boolean certification){
+    private static String developerManifest(Staff a,String environment,boolean certification,long requestTimeoutMs){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
             "\",\"views\":[\"developer\"],\"endpoints\":{\"developer\":{\"api\":\"/read/developer-api\""+
             (certification?",\"certification\":\"/read/developer-certification\"":"")+"}},"+
-            "\"actions\":{\"developerCheck\":\"/developer/check\"}}";
+            "\"actions\":{\"developerCheck\":\"/developer/check\"}"+
+            sessionConfig(requestTimeoutMs,"metrics")+"}";
     }
     private static boolean registrarPermission(String permission){
         return Set.of("onboarding.verify","onboarding.maker","onboarding.checker").contains(permission);
     }
-    private static String registrarManifest(Staff a,String environment,boolean cases,boolean compliance,boolean tracking){
+    private static String registrarManifest(Staff a,String environment,boolean cases,boolean compliance,boolean tracking,long requestTimeoutMs){
         var actions=new StringJoiner(",","{","}");
         if(a.sections.contains("onboarding.verify"))actions.add("\"onboarding\":\"/onboarding/verify\"");
         if(cases)actions.add("\"onboardingCase\":\"/onboarding/case\"");
@@ -671,14 +721,16 @@ public final class PortalService {
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
             "\",\"views\":[\"registrar\"],\"endpoints\":{},\"actions\":"+actions+
-            ",\"registrarRole\":\""+a.sections.iterator().next()+"\"}";
+            ",\"registrarRole\":\""+a.sections.iterator().next()+"\""+
+            sessionConfig(requestTimeoutMs,"metrics")+"}";
     }
-    private static String oversightManifest(Staff a,String environment,boolean reconciliation,boolean incidents){
+    private static String oversightManifest(Staff a,String environment,boolean reconciliation,boolean incidents,long requestTimeoutMs){
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"oversight\"],\"endpoints\":{\"oversight\":"+observationRoutes(reconciliation,incidents,true)+"}}";
+            "\",\"views\":[\"oversight\"],\"endpoints\":{\"oversight\":"+observationRoutes(reconciliation,incidents,true)+"}"+
+            sessionConfig(requestTimeoutMs,"metrics")+"}";
     }
-    private static String operatorManifest(Staff a,String environment,boolean reconciliation,boolean incidents,boolean telemetry,boolean durableTelemetry){
+    private static String operatorManifest(Staff a,String environment,boolean reconciliation,boolean incidents,boolean telemetry,boolean durableTelemetry,long requestTimeoutMs){
         String role=a.sections.stream().filter(OPERATOR::containsKey).findFirst().orElseThrow();
         String routes=observationRoutes(reconciliation,incidents,false);
         if(telemetry)routes=routes.substring(0,routes.length()-1)+(routes.length()>2?",":"")+"\"network\":\"/read/network-telemetry\"}";
@@ -687,9 +739,10 @@ public final class PortalService {
         OPERATOR.get(role).stream().sorted().forEach(op->operations.add("\""+op+"\""));
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":"+routes+"},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+"}";
+            "\",\"views\":[\"operator\"],\"endpoints\":{\"operator\":"+routes+"},\"actions\":{\"governance\":\"/action/governance\"},\"governanceOperations\":"+operations+
+            sessionConfig(requestTimeoutMs,telemetry?"signed":"metrics")+"}";
     }
-    private static String manifest(Staff a,String environment,boolean reviewEnabled,boolean claimEnabled){
+    private static String manifest(Staff a,String environment,boolean reviewEnabled,boolean claimEnabled,long requestTimeoutMs){
         var endpoints=new StringJoiner(",","{","}");var inquiries=new StringJoiner(",","{","}");var actions=new StringJoiner(",","{","}");
         if(reviewEnabled&&a.sections.contains("review.submit"))actions.add("\"review\":\"/action/review\"");
         if(claimEnabled&&a.sections.contains("claim.submit"))actions.add("\"claimSubmit\":\"/action/claim-submit\"");
@@ -699,7 +752,8 @@ public final class PortalService {
         }
         return "{\"schema\":\"ipn-portal-session-v1\",\"identity\":{\"displayName\":\""+a.user+
             "\",\"scope\":\""+a.scope+"\"},\"environment\":\""+safeLabel(environment)+
-            "\",\"views\":[\"participant\"],\"endpoints\":{\"participant\":"+endpoints+"},\"inquiries\":"+inquiries+(actions.length()>2?",\"actions\":"+actions:"")+"}";
+            "\",\"views\":[\"participant\"],\"endpoints\":{\"participant\":"+endpoints+"},\"inquiries\":"+inquiries+(actions.length()>2?",\"actions\":"+actions:"")+
+            sessionConfig(requestTimeoutMs,"metrics")+"}";
     }
     private static String safeLabel(String s){
         if(!s.matches("[A-Za-z0-9 ._-]{1,80}"))throw new IllegalArgumentException("invalid environment label");return s;
@@ -707,26 +761,104 @@ public final class PortalService {
     static boolean scopeMatches(String expected,List<String> supplied){
         return supplied!=null&&supplied.size()==1&&expected.equals(supplied.getFirst());
     }
-    record Staff(String user,byte[] salt,byte[] hash,int iterations,Set<String> sections,String scope,Instant validUntil,AuthThrottle throttle){
+    /** Bounded-TTL, per-instance peppered digest cache for verified staff credentials. Never stores plaintext passwords. */
+    static final class VerifiedCredentialCache {
+        static final int MAX_ENTRIES=1024;
+        private record CacheEntry(byte[] policyDigest,byte[] credentialDigest,Instant expiresAt){}
+        private final long ttlSeconds;
+        private final Clock clock;
+        private final byte[] pepper=new byte[32];
+        private final ConcurrentHashMap<String,CacheEntry> entries=new ConcurrentHashMap<>();
+        VerifiedCredentialCache(){this(Settings.get(Settings.Key.PORTAL_AUTH_CACHE_TTL_SECONDS),Clock.systemUTC());}
+        VerifiedCredentialCache(long ttlSeconds,Clock clock){
+            this.ttlSeconds=ttlSeconds;this.clock=Objects.requireNonNull(clock);
+            RANDOM.nextBytes(pepper);
+        }
+        byte[] digest(String fingerprint,byte[] policyDigest,byte[] rawCredential)throws GeneralSecurityException{
+            var sha=MessageDigest.getInstance("SHA-256");
+            sha.update(pepper);
+            sha.update(fingerprint.getBytes(StandardCharsets.US_ASCII));
+            sha.update((byte)0);
+            sha.update(policyDigest);
+            sha.update((byte)0);
+            sha.update(rawCredential);
+            return sha.digest();
+        }
+        boolean isValid(String fingerprint,byte[] policyDigest,byte[] credentialDigest){
+            if(ttlSeconds<=0)return false;
+            CacheEntry entry=entries.get(fingerprint);
+            if(entry==null)return false;
+            Instant now=clock.instant();
+            if(!now.isBefore(entry.expiresAt)||!MessageDigest.isEqual(entry.policyDigest,policyDigest)){
+                entries.remove(fingerprint,entry);
+                return false;
+            }
+            return MessageDigest.isEqual(entry.credentialDigest,credentialDigest);
+        }
+        void put(String fingerprint,byte[] policyDigest,byte[] credentialDigest,Instant validUntil){
+            if(ttlSeconds<=0)return;
+            Instant now=clock.instant();
+            Instant candidate=now.plusSeconds(ttlSeconds);
+            Instant expiresAt=candidate.isBefore(validUntil)?candidate:validUntil;
+            if(!now.isBefore(expiresAt))return;
+            if(entries.size()>=MAX_ENTRIES&&!entries.containsKey(fingerprint)){
+                entries.entrySet().removeIf(e->!now.isBefore(e.getValue().expiresAt));
+                if(entries.size()>=MAX_ENTRIES){
+                    String oldestKey=null;Instant oldest=null;
+                    for(var e:entries.entrySet()){
+                        if(oldest==null||e.getValue().expiresAt.isBefore(oldest)){
+                            oldest=e.getValue().expiresAt;oldestKey=e.getKey();
+                        }
+                    }
+                    if(oldestKey!=null)entries.remove(oldestKey);
+                }
+            }
+            entries.put(fingerprint,new CacheEntry(policyDigest.clone(),credentialDigest.clone(),expiresAt));
+        }
+        void invalidate(String fingerprint){entries.remove(fingerprint);}
+        void clear(){entries.clear();}
+        int size(){return entries.size();}
+    }
+    record Staff(String user,byte[] salt,byte[] hash,int iterations,Set<String> sections,String scope,Instant validUntil,AuthThrottle throttle,
+                 String fingerprint,byte[] policyDigest,VerifiedCredentialCache cache){
         boolean matches(String header)throws GeneralSecurityException{
             synchronized(throttle){
-                if(throttle.blocked())return false;
-                boolean ok=verify(header);
-                throttle.record(ok);
-                return ok;
+                if(throttle.blocked()){cache.invalidate(fingerprint);return false;}
             }
-        }
-        private boolean verify(String header)throws GeneralSecurityException{
-            if(header==null||!header.startsWith("Basic ")||header.length()>MAX_COMMAND)return false;
+            if(header==null||!header.startsWith("Basic ")||header.length()>MAX_COMMAND)return recordFailure();
             byte[] raw;
-            try{raw=Base64.getDecoder().decode(header.substring(6));}catch(IllegalArgumentException bad){return false;}
+            try{raw=Base64.getDecoder().decode(header.substring(6));}catch(IllegalArgumentException bad){return recordFailure();}
             try{
                 String value=new String(raw,StandardCharsets.UTF_8);int colon=value.indexOf(':');
-                if(colon<1||!user.equals(value.substring(0,colon)))return false;
+                if(colon<1||!user.equals(value.substring(0,colon)))return recordFailure();
+                byte[] credDigest=cache.digest(fingerprint,policyDigest,raw);
+                if(cache.isValid(fingerprint,policyDigest,credDigest)){
+                    synchronized(throttle){
+                        if(throttle.blocked()){cache.invalidate(fingerprint);return false;}
+                        throttle.record(true);
+                        return true;
+                    }
+                }
                 char[] password=value.substring(colon+1).toCharArray();
-                try{return MessageDigest.isEqual(hash,derive(password,salt,iterations));}
+                boolean ok;
+                try{ok=MessageDigest.isEqual(hash,derive(password,salt,iterations));}
                 finally{Arrays.fill(password,'\0');}
+                synchronized(throttle){
+                    if(throttle.blocked()){cache.invalidate(fingerprint);return false;}
+                    throttle.record(ok);
+                    if(ok)cache.put(fingerprint,policyDigest,credDigest,validUntil);
+                    else if(throttle.blocked())cache.invalidate(fingerprint);
+                    return ok;
+                }
             }finally{Arrays.fill(raw,(byte)0);}
+        }
+        private boolean recordFailure(){
+            synchronized(throttle){
+                if(throttle.blocked()){cache.invalidate(fingerprint);return false;}
+                throttle.record(false);
+                if(throttle.blocked())cache.invalidate(fingerprint);
+                return false;
+            }
         }
     }
     /** Per registered certificate, no unbounded map keyed by attacker-controlled usernames or addresses. */
@@ -745,8 +877,12 @@ public final class PortalService {
     }
     /** Atomic replacement is supported. Any edit revokes prior scopes, any malformed policy denies all requests. */
     static final class StaffPolicy{
-        private final Path file;private final int attempts;private final Duration cooldown;private byte[] digest;private Map<String,Staff> accounts=Map.of();
-        StaffPolicy(Path file,int attempts,Duration cooldown){this.file=file;this.attempts=attempts;this.cooldown=cooldown;}
+        private final Path file;private final int attempts;private final Duration cooldown;private final VerifiedCredentialCache cache;
+        private byte[] digest;private Map<String,Staff> accounts=Map.of();
+        StaffPolicy(Path file,int attempts,Duration cooldown){this(file,attempts,cooldown,new VerifiedCredentialCache());}
+        StaffPolicy(Path file,int attempts,Duration cooldown,VerifiedCredentialCache cache){
+            this.file=file;this.attempts=attempts;this.cooldown=cooldown;this.cache=Objects.requireNonNull(cache);
+        }
         Staff current(String fingerprint)throws Denied{
             try{return load().get(fingerprint);}catch(Exception failure){throw new Denied(403);}
         }
@@ -754,11 +890,11 @@ public final class PortalService {
             try{return readPolicy();}
             catch(Exception failure){
                 // Retain throttles, but never revive the previous generation after an observed invalid policy.
-                digest=null;throw failure;
+                digest=null;cache.clear();throw failure;
             }
         }
         private Map<String,Staff> readPolicy()throws Exception{
-            SecretFiles.requirePrivate(file);byte[] bytes=readBounded(file,MAX_REPLY);
+            SecretFiles.requirePrivate(file);byte[] bytes=readBounded(file,maxReplyBytes());
             byte[] next=MessageDigest.getInstance("SHA-256").digest(bytes);
             if(MessageDigest.isEqual(next,digest==null?new byte[0]:digest))return accounts;
             Properties props=new Properties(){
@@ -794,8 +930,9 @@ public final class PortalService {
                 Staff prior=accounts.get(fingerprint);
                 // Editing permissions or another staff record must not reset a retained certificate's lockout.
                 var throttle=prior==null?new AuthThrottle(attempts,cooldown):prior.throttle;
-                map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),validUntil,throttle));
+                map.put(fingerprint,new Staff(f[0],salt,hash,iterations,permissions,UUID.randomUUID().toString(),validUntil,throttle,fingerprint,next,cache));
             }
+            cache.clear();
             accounts=Map.copyOf(map);digest=next;return accounts;
         }
     }
@@ -813,7 +950,7 @@ public final class PortalService {
 
         var r=ParticipantClient.sendBounded(client,req,timeout);
         if(r.statusCode()!=200||!r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"))throw new Denied(503);
-        byte[] bytes=r.body();if(bytes.length==0||bytes.length>MAX_REPLY)throw new Denied(503);
+        byte[] bytes=r.body();if(bytes.length==0||bytes.length>maxReplyBytes())throw new Denied(503);
         send(x,200,"application/json",bytes);
     }
     private static HttpClient client(SSLContext tls,Duration timeout){
@@ -847,7 +984,17 @@ public final class PortalService {
             catch(Exception unavailable){if(unavailable instanceof InterruptedException)Thread.currentThread().interrupt();json(exchange,503,"{\"error\":\"unavailable\"}");}
             finally{exchange.close();}
         });
-        Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);exec.shutdownNow();}));
+        int drainSeconds=Settings.getInt(Settings.Key.HTTP_SHUTDOWN_DRAIN_SECONDS);
+        Runtime.getRuntime().addShutdownHook(new Thread(()->{
+            server.stop(drainSeconds);
+            exec.shutdown();
+            try{
+                if(!exec.awaitTermination(drainSeconds,TimeUnit.SECONDS))exec.shutdownNow();
+            }catch(InterruptedException interrupted){
+                exec.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        },"portal-shutdown"));
         server.start();System.out.println("ELEPAY IPN presentation role listening on configured interface");
     }
     private static String peer(HttpsExchange x)throws Exception{
@@ -876,12 +1023,12 @@ public final class PortalService {
         }
     }
     private static Properties properties(Path p)throws IOException{
-        SecretFiles.requirePrivate(p);var result=new Properties();result.load(new ByteArrayInputStream(readBounded(p,MAX_REPLY)));return result;
+        SecretFiles.requirePrivate(p);var result=new Properties();result.load(new ByteArrayInputStream(readBounded(p,maxReplyBytes())));return result;
     }
     private static void json(HttpExchange x,int status,String value)throws IOException{send(x,status,"application/json",value.getBytes(StandardCharsets.UTF_8));}
     private static void send(HttpExchange x,int status,String type,byte[] value)throws IOException{
         var h=x.getResponseHeaders();h.set("Content-Type",type+"; charset=utf-8");h.set("Cache-Control","no-store");
-        h.set("X-Content-Type-Options","nosniff");h.set("Content-Security-Policy","frame-ancestors 'none'");
+        h.set("X-Content-Type-Options","nosniff");h.set("Content-Security-Policy",CONTENT_SECURITY_POLICY);
         h.set("Strict-Transport-Security","max-age=31536000");h.set("Referrer-Policy","no-referrer");
         x.sendResponseHeaders(status,value.length);x.getResponseBody().write(value);
     }
@@ -894,7 +1041,7 @@ public final class PortalService {
         String get(String key){String v=p.getProperty(key);if(v==null||v.isBlank())throw new IllegalArgumentException("missing "+key);return v;}
         Path path(String key){return Path.of(get(key));}
         int number(String key,int min,int max){int n=Integer.parseInt(get(key));if(n<min||n>max)throw new IllegalArgumentException("invalid "+key);return n;}
-        Duration duration(String key){return Duration.ofSeconds(number(key,1,120));}
+        Duration duration(String key){return Duration.ofSeconds(number(key,1,(int)Settings.Key.PORTAL_REQUEST_TIMEOUT_SECONDS.max()));}
         SSLContext tls(String prefix)throws Exception{
             char[] kp=SecretFiles.readChars(path(prefix+".key.password.file")),tp=SecretFiles.readChars(path(prefix+".trust.password.file"));
             try{

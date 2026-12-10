@@ -12,14 +12,18 @@ import java.util.*;
 public final class NetworkTelemetryPublication {
     private NetworkTelemetryPublication(){}
     public static void main(String[] args)throws Exception{
-        RuntimeMode.require(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
+        Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());Settings.validate();
         for(String key:System.getenv().keySet())if(key.endsWith("_DB_URL")||key.endsWith("_DB_PASSWORD")||key.endsWith("_DB_PASSWORD_FILE")||
             key.equals("IPN_OWNER_URL")||key.equals("IPN_OWNER_PASSWORD"))throw new IllegalStateException("database credentials forbidden in telemetry publisher");
         if(args.length!=1)throw new IllegalArgumentException("PRIVATE_TELEMETRY_CONFIG");
         Path config=Path.of(args[0]);SecretFiles.requirePrivate(config);
         var p=new Properties();try(var in=Files.newInputStream(config,LinkOption.NOFOLLOW_LINKS)){p.load(in);}
-        int count=Integer.parseInt(p.getProperty("telemetry.sources")),timeout=Integer.parseInt(p.getProperty("telemetry.timeout.ms"));
-        if(count<1||count>32||timeout<100||timeout>10000)throw new IllegalArgumentException("telemetry source count or timeout");
+        int maxSources=Settings.getInt(Settings.Key.TELEMETRY_MAX_SOURCES);
+        int count=Integer.parseInt(p.getProperty("telemetry.sources"));
+        String rawTimeout=p.getProperty("telemetry.timeout.ms");
+        int timeout=(rawTimeout==null||rawTimeout.isBlank())?Settings.getInt(Settings.Key.TELEMETRY_TIMEOUT_MS):Integer.parseInt(rawTimeout.trim());
+        if(count<1||count>maxSources||timeout<Settings.Key.TELEMETRY_TIMEOUT_MS.min()||timeout>Settings.Key.TELEMETRY_TIMEOUT_MS.max())
+            throw new IllegalArgumentException("telemetry source count or timeout");
         var names=new HashSet<String>();var rows=new StringJoiner(",","[","]");
         Instant started=Instant.now();
         for(int i=0;i<count;i++){
@@ -63,11 +67,12 @@ public final class NetworkTelemetryPublication {
             int status=c.getResponseCode();if(status!=200&&status!=503)throw new IOException("unexpected scrape status");
             try(var in=status==200?c.getInputStream():c.getErrorStream()){
                 if(in==null)return new Reply(status,"");
+                int maxBytes=Settings.getInt(Settings.Key.TELEMETRY_MAX_SCRAPE_BYTES);
                 var out=new java.io.ByteArrayOutputStream();byte[] chunk=new byte[4096];
                 while(true){
                     if(System.nanoTime()-start>timeout*1_000_000L)throw new IOException("scrape deadline");
                     int n=in.read(chunk);if(n<0)break;
-                    if(out.size()+n>262144)throw new IOException("scrape too large");
+                    if(out.size()+n>maxBytes)throw new IOException("scrape too large");
                     out.write(chunk,0,n);
                 }
                 return new Reply(status,out.toString(StandardCharsets.US_ASCII));

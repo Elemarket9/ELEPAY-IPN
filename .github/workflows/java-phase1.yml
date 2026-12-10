@@ -13,12 +13,15 @@ on:
         description: 'Concurrent synthetic bank clients (2–6)'
         type: number
         default: 4
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   clearing:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18
@@ -69,6 +72,13 @@ jobs:
           IPN_OWNER_URL: jdbc:postgresql://127.0.0.1:55471/elepay_ipn_ci
           IPN_OWNER_USER: ipn_owner
           IPN_OWNER_PASSWORD: disposable-ci-owner-password
+          IPN_CI_CLEARING_BANKS: '4'
+          IPN_CI_CLEARING_ROUNDS: '2'
+          IPN_CI_CLEARING_PER_ROUND: '32'
+          IPN_CI_CLEARING_WORKERS: '8'
+          IPN_CI_CLEARING_PREPARERS: '4'
+          IPN_CI_CLEARING_HOT_PERCENT: '80'
+          IPN_CI_CLEARING_STRIPES: '4'
         run: |
           set -euo pipefail
           pg=(docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U ipn_owner -d elepay_ipn_ci)
@@ -86,9 +96,9 @@ jobs:
           export IPN_TEST_CLASSPATH="$IPN_CP:ipn-app/target/ipn-app.jar"
           junit=$(ls ipn-verification/target/junit/junit-platform-console-standalone-*.jar)
           # Run ordinary regression tests separately, without dropping the adversarial suite.
-          java -jar "$junit" execute --class-path "$IPN_TEST_CLASSPATH" --select-package com.elepay.ipn --include-classname '.*Test' --exclude-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree
+          java -jar "$junit" execute --class-path "$IPN_TEST_CLASSPATH" --select-package com.elepay.ipn --include-classname '.*Test' --exclude-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree --reports-dir=target/junit-reports/regression
           java -jar "$junit" execute --class-path "$IPN_TEST_CLASSPATH" --select-package com.elepay.ipn.verification \
-            --include-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree
+            --include-classname '.*AdversarialTest' --fail-if-no-tests --disable-banner --details=tree --reports-dir=target/junit-reports/adversarial
           bash scripts/check-production-startup.sh
           java -cp "$IPN_CP" com.elepay.ipn.verification.ParticipantAuthChecks
           IPN_TEST_REAL_PORTAL_BROWSER=1 java -cp "$IPN_CP" com.elepay.ipn.verification.IngressChecks
@@ -101,7 +111,10 @@ jobs:
           java -cp "$IPN_CP" com.elepay.ipn.verification.FundsAuthorityChecks
           java -cp "$IPN_CP" com.elepay.ipn.verification.PaymentBindingChecks
           # Small clearing-core capacity sample; does not establish national or full-path throughput.
-          java -cp "$IPN_CP" com.elepay.ipn.verification.ClearingLoadTest 4 2 32 8 4 80 4 | tee clearing-capacity-ci.txt
+          java -cp "$IPN_CP" com.elepay.ipn.verification.ClearingLoadTest \
+            "$IPN_CI_CLEARING_BANKS" "$IPN_CI_CLEARING_ROUNDS" "$IPN_CI_CLEARING_PER_ROUND" \
+            "$IPN_CI_CLEARING_WORKERS" "$IPN_CI_CLEARING_PREPARERS" \
+            "$IPN_CI_CLEARING_HOT_PERCENT" "$IPN_CI_CLEARING_STRIPES" | tee clearing-capacity-ci.txt
           {
             echo '### Disposable clearing-only capacity sample'
             echo '~~~text'
@@ -165,4 +178,12 @@ jobs:
       - name: Production TLS preflight and role-separation drill
         # Own TLS-enabled Postgres 18 container with non-login ipn_schema_owner and exclusive service logins.
         run: bash scripts/check-production-preflight.sh
+      - name: Upload JUnit XML reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: junit-reports
+          path: target/junit-reports/
+          if-no-files-found: ignore
+          retention-days: 14
 

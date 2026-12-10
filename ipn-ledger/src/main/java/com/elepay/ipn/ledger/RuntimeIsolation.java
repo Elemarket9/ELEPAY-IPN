@@ -19,18 +19,19 @@ public final class RuntimeIsolation {
                       'ipn_security_monitor','ipn_security_auditor','ipn_risk_worker','ipn_risk_reader','ipn_recovery_reader','ipn_witness','ipn_claim_intake','ipn_claim_webhook')
                       AND pg_has_role(session_user,other_role.oid,'MEMBER'))
                   AND NOT EXISTS(
-                    SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
-                    WHERE n.nspname='public' AND t.relname IN
-                      ('positions','position_stripes','position_accounts','transfers','journal','journal_heads','participant_event',
-                       'debit_mandates','financial_authorizations','ipn_network_identity','ipn_settings',
-                       'core_finality_keys','core_finality_proofs','gateway_principals','gateway_response_keys',
-                       'participant_signing_keys','participant_certificates','recovery_state','governance_controls',
-                       'governance_proposals','governance_audit','customer_payment_observations',
-                       'customer_review_requirements','customer_review_decisions','participants','participant_event_cursor',
-                       'authenticated_requests','ingress_inbox','native_dispatch_leases','funding_instructions',
-                       'witness_alarms','recovery_reviews','recovery_approvals','id_claim_intents','id_claim_funding_authorizations','id_claim_holds','id_claim_expirations','claim_payout_keys','claim_ivsp_keys','id_claim_redemption_authorizations','id_claim_redemption_references','id_claim_conversions','claim_credit_keys','id_claim_credit_receipts','id_claim_local_dispatch','id_claim_local_receipts','id_claim_local_releases','claim_discovery_keys','id_claim_discovery_audit','id_claim_discovery_references','claim_fx_keys','claim_fx_routes','claim_fx_quotes','claim_fx_bindings','claim_fx_execution_receipts','claim_fx_execution_proofs','claim_platform_principals','claim_platform_batches','claim_platform_batch_items','claim_platform_fx_requests','claim_webhook_principals','claim_webhook_events','claim_webhook_delivery','id_claim_funding_renewals','claim_effective_funding','claim_local_noncredit_keys','id_claim_local_noncredit','id_claim_local_noncredit_refs')
-                    AND (has_table_privilege(current_user,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
-                      OR has_any_column_privilege(current_user,t.oid,'INSERT,UPDATE')))
+                    SELECT 1 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+                    WHERE n.nspname='public' AND t.relkind IN ('r','p','v','m','f')
+                    AND (
+                      has_table_privilege(current_user,t.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER')
+                      OR has_any_column_privilege(current_user,t.oid,'UPDATE')
+                      OR (t.relname NOT IN (
+                        'iso_transfer_reference','iso_message_receipts','iso_processing_results','iso_rejection_reasons',
+                        'iso_payment_returns','iso_recall_cases','iso_recall_resolutions','iso_recall_return_links',
+                        'iso_rtp_requests','iso_rtp_decisions','iso_rtp_payment_links','verified_cop_receipts',
+                        'customer_review_receipts'
+                      ) AND (has_table_privilege(current_user,t.oid,'INSERT')
+                        OR has_any_column_privilege(current_user,t.oid,'INSERT')))
+                    ))
                   AND NOT has_table_privilege(current_user,'public.journal','UPDATE')
                   AND NOT has_table_privilege(current_user,'public.journal','DELETE')
                   AND NOT has_table_privilege(current_user,'public.participant_event','INSERT')

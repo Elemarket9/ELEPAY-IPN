@@ -1,26 +1,50 @@
-import {VIEWS,SECTIONS,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,INQUIRIES,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus,fxRequest,parseFxRequestReceipt ,claimSubmissionCommand,parseClaimSubmissionReceipt} from "./portal-model.mjs";
+import {VIEWS,SECTIONS,DEFAULT_REQUEST_TIMEOUT_MS,DEFAULT_LIMITS,sectionFields,inquirySpec,parseSession,parseSection,display,sameOriginPath,WORKFLOWS,filterRows,statesFor,reference,parseInquiry,ScopeError,recordDetails,evidenceReference,parseReviewResult,GOVERNANCE,parseGovernanceResult,REPORT_COLUMNS,parseReport,parseOnboardingResult,caseSubmission,parseCaseResult,parseCompliance,parseHandoff,parseTracking,parseDeveloperCheck,parseIntegrationEvidence,parseNetworkTelemetry,parseDurableTelemetry,parsePlatformStatus,fxRequest,parseFxRequestReceipt,claimSubmissionCommand,parseClaimSubmissionReceipt} from "./portal-model.mjs";
 const $=id=>document.getElementById(id);
-let session=null,view=null,epoch=0,aborter=null;
+let session=null,view=null,epoch=0,aborter=null,pendingMutations=0,hiddenDuringMutation=false;
 const panels=new Map();
-const limit=2*1024*1024;
 class AccessError extends Error{}
+class HttpError extends Error{constructor(status,category){super(category);this.status=status;this.category=category;}}
+function errorHint(e){
+ if(e instanceof HttpError)return e.category;
+ if(e?.name==="TimeoutError")return "Upstream request timed out — verify status before retrying.";
+ return "";
+}
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e;}
 function notice(text){$("notice").textContent=text;}
 let detail=null;
 function closeDetail(){if(detail){const old=detail;detail=null;old.remove();}}
 function reset(){closeDetail();panels.clear();$("cards").replaceChildren();$("content").replaceChildren();}
-function invalidate(message){epoch++;aborter?.abort();session=null;view=null;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
-async function readJson(url,signal,inquiry=null,intent="read-only-inquiry"){
+function invalidate(message){epoch++;aborter?.abort();session=null;view=null;hiddenDuringMutation=false;reset();$("navigation").replaceChildren();$("nav-empty").hidden=false;$("refresh").hidden=true;$("identity").textContent="Not connected";$("environment").textContent="";$("heading").textContent="Connect to IPN";$("description").textContent="Your authorized dashboards will appear after connection.";notice(message);}
+async function readJson(url,signal,inquiry=null,intent="read-only-inquiry",mutating=false){
  if(url.origin!==location.origin)throw new Error("Cross-origin endpoint denied");
  const headers=inquiry?{"Accept":"application/json","Content-Type":["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","claim-submit"].includes(intent)?"text/plain":"application/json","X-IPN-Portal-Intent":intent}:{"Accept":"application/json"};
  if(session)headers["X-IPN-Portal-Scope"]=session.identity.scope;
- const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","claim-submit"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
- if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
- if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new Error("Data unavailable");
- const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw new Error("Response too large");text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
- finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
- return JSON.parse(text);
+ const timeoutMs=session?.requestTimeoutMs??DEFAULT_REQUEST_TIMEOUT_MS;
+ const replyLimit=session?.limits?.maxReplyBytes??DEFAULT_LIMITS.maxReplyBytes;
+ const requestSignal=mutating?AbortSignal.timeout(timeoutMs):AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]);
+ if(mutating)pendingMutations++;
+ try{
+  const r=await fetch(url,{method:inquiry?"POST":"GET",credentials:"same-origin",cache:"no-store",redirect:"error",headers,body:inquiry?(["operator-governance","onboarding-proof","onboarding-case","onboarding-compliance","onboarding-tracking","developer-check","platform-status","platform-fx-request","claim-submit"].includes(intent)?inquiry:JSON.stringify(inquiry)):undefined,signal:requestSignal});
+  if(r.status===401||r.status===403)throw new AccessError("Access denied or session expired");
+  if(r.status===429)throw new HttpError(429,"Rate limited — wait briefly before retrying.");
+  if(r.status===504)throw new HttpError(504,"Upstream request timed out — verify status before retrying.");
+  if(r.status===400)throw new HttpError(400,"Request rejected by validation — check the entered parameters.");
+  if(r.status===409)throw new HttpError(409,"Conflict with existing record — check current status before taking another action.");
+  if(r.status===502||r.status===503)throw new HttpError(r.status,"Upstream service temporarily unavailable.");
+  if(!r.ok||!/^application\/json(?:\s*;|$)/i.test(r.headers.get("content-type")||"")||!r.body)throw new HttpError(r.status,"Data unavailable.");
+  const reader=r.body.getReader();let size=0;const decoder=new TextDecoder("utf-8",{fatal:true});let text="";
+  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>replyLimit)throw new Error("Response too large");text+=decoder.decode(value,{stream:true});}text+=decoder.decode();}
+  finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+  return JSON.parse(text);
+ }finally{
+  if(mutating){
+   pendingMutations--;
+   if(pendingMutations===0&&hiddenDuringMutation&&document.visibilityState==="hidden"){
+    hiddenDuringMutation=false;
+    invalidate("Workspace hidden. Reconnect on return.");
+   }
+  }
+ }
 }
 function card(label,value){const d=el("div",undefined,"card");d.append(el("small",label),el("strong",value));return d;}
 function buildPanel(key){
@@ -78,7 +102,7 @@ function renderData(key,data,state){
  const spec=SECTIONS[key];state.body.replaceChildren();state.stamp.textContent="As of "+data.asOf+(data.period?" · Period "+data.period.from+" to "+data.period.to:"")+(data.observationNote?" · "+data.observationNote:"");
  if(spec.type==="metrics"){
   const grid=el("div",undefined,"cards");
-  spec.fields.forEach(([field,label,type])=>grid.append(card(label,display(data.metrics[field],type,data.metrics.currency))));
+  spec.fields.forEach(([field,label,type])=>grid.append(card(label,display(data.metrics[field],type,data.metrics.currency??data.currency??session?.settlementCurrency))));
   state.body.append(grid);return;
  }
  const toolbar=el("div",undefined,"table-tools"),search=el("input"),filter=el("select"),count=el("span","","muted"),results=el("div");
@@ -92,9 +116,10 @@ function renderData(key,data,state){
   results.replaceChildren();
   if(!items.length){results.append(el("p",data.items.length?"No matching records on this page.":"No records returned.","muted"));return;}
   const scroll=el("div",undefined,"table-scroll"),table=el("table"),thead=el("thead"),tr=el("tr"),tbody=el("tbody");
-  spec.fields.forEach(([,label])=>{const th=el("th",label);th.scope="col";tr.append(th);});const actions=el("th","Details");actions.scope="col";tr.append(actions);thead.append(tr);
+  const fields=sectionFields(key,session?.settlementCurrency);
+  fields.forEach(([,label])=>{const th=el("th",label);th.scope="col";tr.append(th);});const actions=el("th","Details");actions.scope="col";tr.append(actions);thead.append(tr);
   for(const item of items){
-   const row=el("tr");spec.fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));
+   const row=el("tr");fields.forEach(([field,,type])=>row.append(el("td",display(item[field],type,item.currency??data.currency))));
    const cell=el("td"),button=el("button","View record","secondary");
    button.setAttribute("aria-label","View record in "+spec.title);button.addEventListener("click",()=>openDetail(key,item,data,button));cell.append(button);row.append(cell);tbody.append(row);
   }
@@ -118,48 +143,56 @@ async function loadSection(key,state,cursor,token,signal){
   if(!path){state.body.replaceChildren(el("p","Not available through this session's authorized interface.","muted"));return;}
   const url=sameOriginPath(path,location.href);if(cursor!=="0")url.searchParams.set("cursor",cursor);
   const payload=await readJson(url,signal);if(token!==epoch)return;
-  const data=parseSection(key,payload,session.identity.scope,cursor);renderData(key,data,state);
+  const data=parseSection(key,payload,session.identity.scope,cursor,session);renderData(key,data,state);
  }catch(e){if(token!==epoch||signal.aborted)return;if(e instanceof AccessError||e instanceof ScopeError){invalidate("Session expired, access denied or scope mismatch. Reconnect to continue.");return;}
- state.body.replaceChildren(el("p","Unable to retrieve data. No cached or assumed values are displayed.","muted"));
+ const hint=errorHint(e);
+ state.body.replaceChildren(el("p",(hint?"Unable to retrieve data ("+hint+")":"Unable to retrieve data.")+" No cached or assumed values are displayed.","muted"));
  const retry=el("button","Retry","secondary");retry.addEventListener("click",()=>loadSection(key,state,cursor,epoch,aborter.signal));state.body.append(retry);
  }finally{state.busy=false;}
 }
 function buildClaimSubmission(token,signal){
  if(!session.actions.claimSubmit)return;
- const p=el("article",undefined,"panel");p.append(el("h2","Submit independently verified claim evidence"),el("p","Use only a request prepared and authorized by your institution's approved identity, ownership or customer-credit system. This screen accepts no Ghana Card, account number or proof material.","muted"));
- const action=el("select"),id=el("input"),confirm=el("input"),submit=el("button","Submit authorized claim request","secondary"),result=el("div");
+ const p=el("article",undefined,"panel");p.append(el("h2","Submit independently verified claim evidence"),el("p","Use only a request prepared and authorized by your institution's approved identity, ownership or customer-credit system. This screen accepts no "+session.identitySchemeLabel+", account number or proof material.","muted"));
+ const action=el("select"),id=el("input"),confirm=el("input"),submit=el("button","Submit authorized claim request","secondary"),resetBtn=el("button","New request","secondary"),result=el("div");
+ resetBtn.hidden=true;
  action.id="claim-action";id.id="claim-request";id.maxLength=36;id.autocomplete="off";id.spellcheck=false;
  for(const [value,label] of [["","Select operation"],["lookup","Discover available claims"],["redeem","Authorize redemption"],["credit","Submit committed customer credit or non-credit closure"]]){const option=el("option",label);option.value=value;action.append(option);}
  for(const [input,title] of [[action,"Claim operation"],[id,"Original authorized request UUID"]]){const label=el("label",title);label.htmlFor=input.id;p.append(label,input);}
  confirm.type="checkbox";confirm.id="claim-submit-confirm";
  const label=el("label","I confirm that the independent institution evidence request is authorized for this operation.");label.htmlFor=confirm.id;
- const row=el("div",undefined,"table-tools");row.append(confirm,label,submit);p.append(row,result);result.setAttribute("role","status");
+ const row=el("div",undefined,"table-tools");row.append(confirm,label,submit,resetBtn);p.append(row,result);result.setAttribute("role","status");
  for(const input of [action,id]){const clear=()=>{confirm.checked=false;result.replaceChildren();};input.addEventListener("input",clear);input.addEventListener("change",clear);}
+ resetBtn.addEventListener("click",()=>{
+  action.value="";id.value="";confirm.checked=false;result.replaceChildren();
+  submit.disabled=false;action.disabled=false;id.disabled=false;confirm.disabled=false;resetBtn.hidden=true;action.focus();
+ });
  submit.addEventListener("click",async()=>{
   if(token!==epoch||submit.disabled)return;
   const kind=action.value,request=id.value.trim();let command;
   try{command=claimSubmissionCommand(kind,request);}catch{result.textContent="Select an operation and enter the original canonical request UUID.";return;}
   if(!confirm.checked){result.textContent="Confirm independent institution authorization before submitting.";return;}
-  submit.disabled=true;action.disabled=true;id.disabled=true;confirm.disabled=true;
+  submit.disabled=true;action.disabled=true;id.disabled=true;confirm.disabled=true;resetBtn.hidden=true;
   result.textContent="Submitting original request "+request+" — awaiting authenticated receipt.";
   function offerInquiry(){if(!session.inquiries.claimResult)return;const jump=el("button","Check original claim request result","secondary");jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimResult"),request));result.append(jump);}
   try{
-   const raw=await readJson(sameOriginPath(session.actions.claimSubmit,location.href),signal,command,"claim-submit");
+   const raw=await readJson(sameOriginPath(session.actions.claimSubmit,location.href),signal,command,"claim-submit",true);
    if(token!==epoch)return;
    const state=parseClaimSubmissionReceipt(raw,session.identity.scope,kind,request);
    result.textContent=(state==="QUEUED"?"Request queued for independent verification; not paid.":"Outcome unknown; do not resubmit.")+" Original request: "+request;offerInquiry();
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Claim submission access denied or scope mismatch. Reconcile the original request.");return;}
-   result.textContent="Outcome unknown. Check the original request "+request+" before taking another action.";offerInquiry();
-  }
+   const hint=errorHint(e);
+   result.textContent="Outcome unknown"+(hint?" ("+hint+")":"")+". Check the original request "+request+" before taking another action.";offerInquiry();
+  }finally{if(token===epoch)resetBtn.hidden=false;}
  });
  $("content").append(p);
 }
 function buildReview(token,signal){
  if(!session.actions.review)return;
  const panel=el("article",undefined,"panel");panel.append(el("h2","Sending-bank fraud decision"),el("p","Use only an independently authorized bank review grant. Approval requires actual customer confirmation and the original payment digest. A queued review is not settlement.","muted"));
- const transfer=el("input"),grant=el("input"),decision=el("select"),confirm=el("input"),submit=el("button","Submit authorized review","secondary"),result=el("p");
+ const transfer=el("input"),grant=el("input"),decision=el("select"),confirm=el("input"),submit=el("button","Submit authorized review","secondary"),resetBtn=el("button","New request","secondary"),result=el("p");
+ resetBtn.hidden=true;
  for(const [input,id,label] of [[transfer,"review-transfer","Transfer UUID"],[grant,"review-grant","Independent grant UUID"]]){
   input.id=id;input.type="text";input.maxLength=36;input.autocomplete="off";input.spellcheck=false;
   const l=el("label",label);l.htmlFor=id;const row=el("div",undefined,"table-tools");row.append(l,input);panel.append(row);
@@ -172,24 +205,29 @@ function buildReview(token,signal){
  grant.addEventListener("input",()=>{confirm.checked=false;result.textContent="";});
  decision.addEventListener("change",()=>{confirm.checked=false;result.textContent="";});
  const label=el("label","I have checked this transfer and its independently issued review grant.");label.htmlFor=confirm.id;
- const row=el("div",undefined,"table-tools");row.append(decision,confirm,label,submit);panel.append(row,result);result.setAttribute("role","status");
+ const row=el("div",undefined,"table-tools");row.append(decision,confirm,label,submit,resetBtn);panel.append(row,result);result.setAttribute("role","status");
+ resetBtn.addEventListener("click",()=>{
+  transfer.value="";grant.value="";decision.value="";confirm.checked=false;result.replaceChildren();
+  submit.disabled=false;transfer.disabled=false;grant.disabled=false;decision.disabled=false;confirm.disabled=false;resetBtn.hidden=true;transfer.focus();
+ });
  submit.addEventListener("click",async()=>{
   if(token!==epoch||submit.disabled)return;
   let transferId,grantId;try{transferId=reference(transfer.value.trim());grantId=reference(grant.value.trim());}catch{result.textContent="Enter canonical UUIDs.";return;}
   if(!["APPROVE","DENY"].includes(decision.value)||!confirm.checked){result.textContent="Select a decision and confirm the independent grant.";return;}
   const choice=decision.value;
-  submit.disabled=true;transfer.disabled=true;grant.disabled=true;decision.disabled=true;confirm.disabled=true;
+  submit.disabled=true;transfer.disabled=true;grant.disabled=true;decision.disabled=true;confirm.disabled=true;resetBtn.hidden=true;
   result.textContent="Submitting one authorized review. Keep original request reference: "+grantId;
   try{
-   const raw=await readJson(sameOriginPath(session.actions.review,location.href),signal,{transferId,decision:choice,grantId},"bank-review");
+   const raw=await readJson(sameOriginPath(session.actions.review,location.href),signal,{transferId,decision:choice,grantId},"bank-review",true);
    if(token!==epoch)return;
    const state=parseReviewResult(raw,session.identity.scope,transferId,grantId);
    result.textContent=(state==="QUEUED"?"Review queued; not settlement.":"Outcome unknown; do not resubmit.")+" Original request reference: "+grantId+". Check fraud review receipt.";offerReceipt(grantId);
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Review access denied or scope mismatch. Use the original grant reference to reconcile.");return;}
-   result.textContent="No verified outcome. Do not resubmit. Check fraud review receipt with original request reference: "+grantId;offerReceipt(grantId);
-  }
+   const hint=errorHint(e);
+   result.textContent="No verified outcome"+(hint?" ("+hint+")":"")+". Do not resubmit. Check fraud review receipt with original request reference: "+grantId;offerReceipt(grantId);
+  }finally{if(token===epoch)resetBtn.hidden=false;}
  });
  function offerReceipt(grantId){
   if(!session.inquiries.review)return;
@@ -210,45 +248,51 @@ function buildGovernance(token,signal){
  const confirmation=el("input");confirmation.id="gov-confirm";confirmation.maxLength=160;confirmation.autocomplete="off";
  const confirmLabel=el("label");confirmLabel.htmlFor=confirmation.id;
  const confirmRow=el("div",undefined,"table-tools");confirmRow.append(confirmLabel,confirmation);
- const button=el("button","Execute selected operation","secondary"),result=el("div");result.className="governance-result";result.setAttribute("role","status");
- const toolbar=el("div",undefined,"table-tools");toolbar.append(select);panel.append(toolbar,...rows,confirmRow,button,result);
+ const button=el("button","Execute selected operation","secondary"),status=el("div"),output=el("div",undefined,"governance-result");
+ status.setAttribute("role","status");status.setAttribute("aria-live","polite");
+ const toolbar=el("div",undefined,"table-tools");toolbar.append(select);panel.append(toolbar,...rows,confirmRow,button,status,output);
  function update(){
   const spec=GOVERNANCE[select.value];inputs.forEach((input,i)=>{input.value="";rows[i].hidden=!spec[i+1];labels[i].textContent=spec[i+1]||"";});
   confirmation.value="";confirmRow.hidden=!spec[4];updateConfirmationLabel();
-  button.disabled=false;result.textContent="";
+  button.disabled=false;status.textContent="";output.replaceChildren();
  }
  function confirmationPhrase(){
   return select.value==="pause"?(inputs[1].value.trim()==="*"?"pause ALL PARTICIPANTS":"pause "+inputs[1].value.trim()):select.value;
  }
  function updateConfirmationLabel(){confirmLabel.textContent="Type "+confirmationPhrase()+" to confirm";}
- inputs.forEach(input=>input.addEventListener("input",()=>{confirmation.value="";updateConfirmationLabel();}));
+ inputs.forEach(input=>input.addEventListener("input",()=>{confirmation.value="";updateConfirmationLabel();button.disabled=false;}));
+ confirmation.addEventListener("input",()=>{button.disabled=false;});
  select.addEventListener("change",update);update();
  button.addEventListener("click",async()=>{
   if(token!==epoch||button.disabled)return;
   const op=select.value,spec=GOVERNANCE[op],values=inputs.map((input,i)=>spec[i+1]?input.value.trim():"");
-  if(values.some((value,i)=>spec[i+1]&&!value)||values.some(value=>!/^[A-Za-z0-9.*_:@-]{0,128}$/.test(value))){result.textContent="Complete the required fields with valid identifiers.";return;}
-  if(op==="pause"&&values[1]!=="*"&&!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(values[1])){result.textContent="Enter a valid participant ID or explicit global scope (*).";return;}
-  if(spec[4]&&confirmation.value!==confirmationPhrase()){result.textContent="Type the exact confirmation phrase.";return;}
+  if(values.some((value,i)=>spec[i+1]&&!value)||values.some(value=>!/^[A-Za-z0-9.*_:@-]{0,128}$/.test(value))){status.textContent="Complete the required fields with valid identifiers.";output.replaceChildren();return;}
+  if(op==="pause"&&values[1]!=="*"&&!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(values[1])){status.textContent="Enter a valid participant ID or explicit global scope (*).";output.replaceChildren();return;}
+  if(spec[4]&&confirmation.value!==confirmationPhrase()){status.textContent="Type the exact confirmation phrase.";output.replaceChildren();return;}
   const id=crypto.randomUUID();
   button.disabled=true;select.disabled=true;inputs.forEach(i=>i.disabled=true);confirmation.disabled=true;
-  result.textContent="Request "+id+" — waiting for verified result.";
+  status.textContent="Request "+id+" — waiting for verified result.";output.replaceChildren();
   try{
-   const raw=await readJson(sameOriginPath(session.actions.governance,location.href),signal,[op,id,...values].join("|"),"operator-governance");
+   const raw=await readJson(sameOriginPath(session.actions.governance,location.href),signal,[op,id,...values].join("|"),"operator-governance",Boolean(spec[4]));
    if(token!==epoch)return;
-   const response=parseGovernanceResult(raw,session.identity.scope,op,id);
-   result.textContent="Request "+id+"\n"+response.state;
+   const response=parseGovernanceResult(raw,session.identity.scope,op,id,session);
    if(response.state==="READ"&&Object.hasOwn(REPORT_COLUMNS,op)){
-    const report=parseReport(response.output,op),table=el("table"),head=el("thead"),hr=el("tr"),body=el("tbody");
+    const report=parseReport(response.output,op,session),table=el("table"),head=el("thead"),hr=el("tr"),body=el("tbody");
     for(const c of report.columns)hr.append(el("th",c.replaceAll("_"," ")));head.append(hr);table.append(head);
     for(const row of report.rows){const tr=el("tr");for(const v of row)tr.append(el("td",v===null?"Unavailable":v));body.append(tr);}
     table.append(body);const wrap=el("div",undefined,"table-wrap");wrap.append(table);
-    result.append(el("p","Source timestamp: "+report.asOf),wrap);
-    if(!report.rows.length)result.append(el("p","No rows for this period; not a declaration of zero activity."));
-   }else result.append(document.createTextNode("\n"+response.output));
+    status.textContent="Request "+id+" — "+response.state+" · "+report.rows.length+" rows · Source timestamp: "+report.asOf;
+    output.replaceChildren(el("p","Source timestamp: "+report.asOf),wrap);
+    if(!report.rows.length)output.append(el("p","No rows for this period; not a declaration of zero activity."));
+   }else{
+    status.textContent="Request "+id+" — "+response.state;
+    output.replaceChildren(el("pre",response.output));
+   }
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Governance access denied or scope mismatch; reconcile the original request.");return;}
-   result.textContent="Request "+id+" — outcome unknown. Reconcile before repeating.";
+   const hint=errorHint(e);
+   status.textContent="Request "+id+" — outcome unknown"+(hint?" ("+hint+")":"")+". Reconcile before repeating.";output.replaceChildren();
   }finally{if(token===epoch){select.disabled=false;inputs.forEach(i=>i.disabled=false);confirmation.disabled=false;if(!spec[4])button.disabled=false;}}
  });
  $("content").append(panel);
@@ -258,53 +302,54 @@ function buildInquiries(token,signal){
  if(!entries.length)return;
  const p=el("article",undefined,"panel");p.append(el("h2","Transaction and settlement inquiries"));
  for(const [kind,path] of entries){
-  const spec=INQUIRIES[kind],section=el("section",undefined,"inquiry"),label=el("label",spec.title),input=el("input"),button=el("button","Check reference","secondary"),result=el("div");
+  const spec=inquirySpec(kind,session.identitySchemeLabel),section=el("section",undefined,"inquiry"),label=el("label",spec.title),input=el("input"),button=el("button","Check reference","secondary"),status=el("div"),output=el("div");
   input.id="inquiry-"+kind;label.htmlFor=input.id;input.type="text";input.autocomplete="off";input.spellcheck=false;input.maxLength=36;input.placeholder="Original UUID";
-  result.setAttribute("role","status");result.setAttribute("aria-live","polite");
-  const tools=el("div",undefined,"table-tools");tools.append(input,button);section.append(label,el("p",spec.description,"muted"),tools,result);p.append(section);
+  status.setAttribute("role","status");status.setAttribute("aria-live","polite");
+  const tools=el("div",undefined,"table-tools");tools.append(input,button);section.append(label,el("p",spec.description,"muted"),tools,status,output);p.append(section);
   let attempt=0;
-  input.addEventListener("input",()=>{attempt++;button.disabled=false;result.replaceChildren();});
+  input.addEventListener("input",()=>{attempt++;button.disabled=false;status.replaceChildren();output.replaceChildren();});
   async function lookup(){
    if(token!==epoch||button.disabled)return;
-   const run=++attempt;result.replaceChildren();
+   const run=++attempt;status.replaceChildren();output.replaceChildren();
    let id;
-   try{id=reference(input.value.trim());}catch{result.textContent="Enter the original canonical UUID.";return;}
-   button.disabled=true;result.textContent="Retrieving authorized evidence…";
+   try{id=reference(input.value.trim());}catch{status.textContent="Enter the original canonical UUID.";return;}
+   button.disabled=true;status.textContent="Retrieving authorized evidence…";
    try{
     const url=sameOriginPath(path,location.href);
     // POST read-only inquiry keeps identifiers out of browser history and URL access logs.
     const raw=await readJson(url,signal,{kind,reference:id});if(token!==epoch)return;
-    const data=parseInquiry(kind,raw,session.identity.scope,id);if(run!==attempt)return;
-    result.replaceChildren(el("p","Source timestamp: "+data.asOf,"muted"));
-    if(data.outcome==="absent")result.append(el("p","No matching evidence returned. The financial outcome is not established."));
-    else{const list=el("dl",undefined,"evidence");for(const [name,value] of data.fields)list.append(el("dt",name),el("dd",value));result.append(list);}
+    const data=parseInquiry(kind,raw,session.identity.scope,id,session);if(run!==attempt)return;
+    status.replaceChildren(el("p","Source timestamp: "+data.asOf,"muted"));
+    if(data.outcome==="absent")status.append(el("p","No matching evidence returned. The financial outcome is not established."));
+    else{const list=el("dl",undefined,"evidence");for(const [name,value] of data.fields)list.append(el("dt",name),el("dd",value));output.append(list);}
     if(kind==="claimResult"&&Array.isArray(data.claims)){
-     if(!data.claims.length)result.append(el("p","No claims were returned by this verified discovery request."));
+     if(!data.claims.length)output.append(el("p","No claims were returned by this verified discovery request."));
      else{
       const table=el("table"),head=el("thead"),header=el("tr"),body=el("tbody"),wrap=el("div",undefined,"table-wrap");
       for(const label of ["Claim reference","Platform","Amount","Purpose","Expiry"]){const th=el("th",label);th.scope="col";header.append(th);}
       head.append(header);
       for(const fields of data.claims){const row=el("tr");for(const value of fields)row.append(el("td",value));body.append(row);}
-      table.append(head,body);wrap.append(table);result.append(wrap);
+      table.append(head,body);wrap.append(table);output.append(wrap);
      }
     }
     if(kind==="claimResult"&&data.attempt&&session.inquiries.claimStatus){
      const jump=el("button","Check redemption attempt status","secondary");
-     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));result.append(jump);
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));output.append(jump);
     }
     if(kind==="claimStatus"&&data.outcome==="found"&&session.inquiries.claimLocalDispatch&&data.fields.some(([l,v])=>l==="Route"&&v==="LOCAL")){
      const jump=el("button","Inspect local dispatch evidence","secondary");
-     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimLocalDispatch"),id));result.append(jump);
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimLocalDispatch"),id));output.append(jump);
     }
     if(kind==="claimLocalDispatch"&&data.attempt&&session.inquiries.claimStatus){
      const jump=el("button","Check current redemption status","secondary");
-     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));result.append(jump);
+     jump.addEventListener("click",()=>populateAuthorizedField($("inquiry-claimStatus"),data.attempt));output.append(jump);
     }
-    result.append(el("p","This view does not independently verify settlement or authorize a payment.","muted"));
+    output.append(el("p","This view does not independently verify settlement or authorize a payment.","muted"));
    }catch(e){
     if(token!==epoch||signal.aborted)return;
     if(e instanceof AccessError||e instanceof ScopeError){invalidate("Session expired, access denied or scope mismatch. Reconnect to continue.");return;}
-    if(run===attempt)result.textContent="Inquiry unavailable. No financial conclusion can be drawn.";
+    const hint=errorHint(e);
+    if(run===attempt){status.textContent=(hint?"Inquiry unavailable ("+hint+")":"Inquiry unavailable.")+" No financial conclusion can be drawn.";output.replaceChildren();}
    }finally{if(run===attempt)button.disabled=false;}
   }
   button.addEventListener("click",lookup);input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();lookup();}});
@@ -322,7 +367,7 @@ function buildCases(token,signal){
   const l=el("label",label);l.htmlFor=id;
   if(input===lookup){p.append(submit,el("h3","Case lookup"),l,input,find);}else p.append(l,input);
  }
- for(const [value,label] of [["","Choose institution type"],["BANK","Bank"],["EMI","Electronic money issuer"],["PSP","Payment service provider"],["OTHER","Other institution"]]){const o=el("option",label);o.value=value;category.append(o);}
+ for(const [value,label] of [["","Choose institution type"],...session.taxonomies.institutionTypes.map(t=>[t.code,t.label])]){const o=el("option",label);o.value=value;category.append(o);}
  if(readOnly){for(const x of [participant,category,registration,submit]){x.disabled=true;} }
  result.setAttribute("role","status");p.append(result);
  let busy=false,submitted=readOnly;
@@ -331,15 +376,15 @@ function buildCases(token,signal){
   let id,command;
   try{
    id=create?crypto.randomUUID():reference(lookup.value.trim());
-   command=create?caseSubmission(id,participant.value.trim(),category.value,registration.value.trim()):"lookup|"+id;
+   command=create?caseSubmission(id,participant.value.trim(),category.value,registration.value.trim(),session):"lookup|"+id;
   }catch{result.textContent="Complete the corporate identifiers or enter the original canonical case UUID.";return;}
   busy=true;submit.disabled=true;find.disabled=true;lookup.disabled=true;participant.disabled=true;category.disabled=true;registration.disabled=true;
   if(create){submitted=true;lookup.value=id;}
   result.textContent="Case "+id+" — checking durable intake receipt. Keep this reference.";
   try{
-   const raw=await readJson(sameOriginPath(session.actions.onboardingCase,location.href),signal,command,"onboarding-case");
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCase,location.href),signal,command,"onboarding-case",create);
    if(token!==epoch)return;
-   const fields=parseCaseResult(raw,session.identity.scope,id,create?command:null);
+   const fields=parseCaseResult(raw,session.identity.scope,id,create?command:null,session);
    const list=el("dl",undefined,"evidence");for(const [name,value] of fields)list.append(el("dt",name),el("dd",value));
    result.replaceChildren(list,el("p","Independent compliance review must take place in the authorized case system. This record cannot activate a participant.","muted"));
    for(const [action,field,title] of [["onboardingCompliance","compliance-case","Open case compliance review"],["onboardingTracking","tracking-case","Open provisioning tracking"]]){
@@ -351,7 +396,8 @@ function buildCases(token,signal){
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Registrar access denied or scope mismatch. Reconcile case "+id+" independently.");return;}
-   result.textContent="Case "+id+" — receipt unavailable. Look up the same reference; do not create a replacement for an uncertain submission.";
+   const hint=errorHint(e);
+   result.textContent="Case "+id+" — receipt unavailable"+(hint?" ("+hint+")":"")+". Look up the same reference; do not create a replacement for an uncertain submission.";
   }finally{
    if(token===epoch){busy=false;find.disabled=false;lookup.disabled=false;if(!submitted){submit.disabled=false;participant.disabled=false;category.disabled=false;registration.disabled=false;}}
   }
@@ -382,21 +428,30 @@ function buildCompliance(token,signal){
    controls.append(handoff);handoff.addEventListener("click",()=>inspectProof(ref,true,proofResult));
   }
   if(session.registrarRole==="onboarding.maker"&&!data.maker){
-   const proof=el("input"),evidence=el("input"),choice=el("select"),button=el("button","Record recommendation","secondary");
+   const proof=el("input"),evidence=el("input"),choice=el("select"),button=el("button","Record recommendation","secondary"),validation=el("p","","muted");
+   validation.setAttribute("role","status");
    for(const [input,k,l,max] of [[proof,"compliance-proof","Verified case request SHA-256 (use proof check)",64],[evidence,"compliance-evidence","External eligibility evidence reference",128]]){
     input.id=k;input.maxLength=max;input.autocomplete="off";const lab=el("label",l);lab.htmlFor=k;controls.append(lab,input);
    }
    for(const v of ["","RECOMMEND","DECLINE"]){const o=el("option",v||"Select recommendation");o.value=v;choice.append(o);}
-   choice.setAttribute("aria-label","Recommendation");controls.append(choice,button);
-   button.addEventListener("click",()=>{if(!/^[a-f0-9]{64}$/.test(proof.value)||!/^[A-Za-z0-9._/-]{1,128}$/.test(evidence.value)||!choice.value){result.append(el("p","Valid independent evidence identifiers and recommendation required."));return;}
+   choice.setAttribute("aria-label","Recommendation");controls.append(choice,button,validation);
+   const clearValidation=()=>{validation.textContent="";};
+   proof.addEventListener("input",clearValidation);evidence.addEventListener("input",clearValidation);choice.addEventListener("change",clearValidation);
+   button.addEventListener("click",()=>{if(!/^[a-f0-9]{64}$/.test(proof.value)||!/^[A-Za-z0-9._/-]{1,128}$/.test(evidence.value)||!choice.value){validation.textContent="Valid independent evidence identifiers and recommendation required.";return;}
+    validation.textContent="";
     request(["propose",ref,data.caseDigest,proof.value,evidence.value,choice.value].join("|"),ref,true);
    });
   }
   if(session.registrarRole==="onboarding.checker"&&data.maker&&!data.checker){
-   const choice=el("select"),button=el("button","Record independent decision","secondary");
+   const choice=el("select"),button=el("button","Record independent decision","secondary"),validation=el("p","","muted");
+   validation.setAttribute("role","status");
    for(const v of ["","CONCUR","RETURN"]){const o=el("option",v||"Select decision");o.value=v;choice.append(o);}
-   choice.setAttribute("aria-label","Checker decision");controls.append(choice,button);
-   button.addEventListener("click",()=>{if(choice.value)request(["decide",ref,data.maker.digest,choice.value].join("|"),ref,true);});
+   choice.setAttribute("aria-label","Checker decision");controls.append(choice,button,validation);
+   choice.addEventListener("change",()=>{validation.textContent="";});
+   button.addEventListener("click",()=>{if(!choice.value){validation.textContent="Select an independent checker decision.";return;}
+    validation.textContent="";
+    request(["decide",ref,data.maker.digest,choice.value].join("|"),ref,true);
+   });
   }
  }
  async function inspectProof(ref,reviewed,target){
@@ -414,7 +469,8 @@ function buildCompliance(token,signal){
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Handoff access denied or scope mismatch.");return;}
-   target.textContent="Original proof or review unavailable, invalid or expired. No attestation handoff established.";
+   const hint=errorHint(e);
+   target.textContent="Original proof or review unavailable, invalid or expired"+(hint?" ("+hint+")":"")+". No attestation handoff established.";
    const input=$("compliance-proof");if(input)input.value="";
   }finally{if(token===epoch){busy=false;id.disabled=false;lookup.disabled=false;}}
  }
@@ -422,12 +478,13 @@ function buildCompliance(token,signal){
   if(token!==epoch||busy||(write&&loaded?.ref!==ref))return;
   busy=true;id.disabled=true;lookup.disabled=true;controls.replaceChildren();result.textContent="Retrieving review record for "+ref;
   try{
-   const raw=await readJson(sameOriginPath(session.actions.onboardingCompliance,location.href),signal,command,"onboarding-compliance");
+   const raw=await readJson(sameOriginPath(session.actions.onboardingCompliance,location.href),signal,command,"onboarding-compliance",write);
    if(token!==epoch)return;render(parseCompliance(raw,session.identity.scope,ref),ref);
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Compliance access denied or scope mismatch.");return;}
-   loaded=null;result.textContent="Review outcome unavailable. Look up the original case before taking another action.";
+   const hint=errorHint(e);
+   loaded=null;result.textContent="Review outcome unavailable"+(hint?" ("+hint+")":"")+". Look up the original case before taking another action.";
   }finally{if(token===epoch){busy=false;id.disabled=false;lookup.disabled=false;}}
  }
  id.addEventListener("input",()=>{loaded=null;controls.replaceChildren();result.replaceChildren();});
@@ -460,7 +517,8 @@ function buildTracking(token,signal){
     }catch(e){
      if(token!==epoch||signal.aborted)return;
      if(e instanceof AccessError||e instanceof ScopeError){invalidate("Tracking access denied or scope mismatch.");return;}
-     if(run===generation)result.textContent="Evidence missing, invalid or stale. Status not established.";
+     const hint=errorHint(e);
+     if(run===generation)result.textContent="Evidence missing, invalid or stale"+(hint?" ("+hint+")":"")+". Status not established.";
     }
    }
   }finally{if(token===epoch&&run===generation)button.disabled=false;}
@@ -482,7 +540,9 @@ function buildOnboarding(token,signal){
   if(token!==epoch||button.disabled)return;
   let challenge;try{challenge=reference(id.value.trim());}catch{result.textContent="Enter the original canonical challenge UUID.";return;}
   const upload=file.files?.[0];
-  if(!upload||upload.size<1||upload.size>32768){result.textContent="Select a signed request no larger than 32 KiB.";return;}
+  const maxUpload=session.limits.maxUploadBytes;
+  const maxLabel=maxUpload%1024===0?(maxUpload/1024)+" KiB":maxUpload+" bytes";
+  if(!upload||upload.size<1||upload.size>maxUpload){result.textContent="Select a signed request no larger than "+maxLabel+".";return;}
   const run=++generation;button.disabled=true;result.textContent="Verifying both signatures against registrar records…";
   try{
    const bytes=new Uint8Array(await upload.arrayBuffer());
@@ -499,7 +559,8 @@ function buildOnboarding(token,signal){
   }catch(e){
    if(token!==epoch||signal.aborted)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Registrar access denied or scope mismatch.");return;}
-   if(run===generation)result.textContent="Verification unavailable or proof invalid. No onboarding decision has been made.";
+   const hint=errorHint(e);
+   if(run===generation)result.textContent="Verification unavailable or proof invalid"+(hint?" ("+hint+")":"")+". No onboarding decision has been made.";
   }finally{if(token===epoch&&run===generation){file.value="";button.disabled=false;}}
  });
  $("content").append(panel);
@@ -527,7 +588,8 @@ function buildDeveloper(token,signal){
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("Developer access denied or scope mismatch.");return;}
-   result.textContent="Diagnostic unavailable or unverified. No connection or readiness conclusion.";
+   const hint=errorHint(e);
+   result.textContent="Diagnostic unavailable or unverified"+(hint?" ("+hint+")":"")+". No connection or readiness conclusion.";
   }finally{if(token===epoch){busy=false;connection.disabled=false;credentials.disabled=false;}}
  }
  connection.addEventListener("click",()=>check("connection"));credentials.addEventListener("click",()=>check("credentials"));
@@ -551,7 +613,8 @@ async function buildCertification(token,signal){
  }catch(e){
   if(token!==epoch)return;
   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Certification evidence access denied or scope mismatch.");return;}
-  body.textContent="No current, verified evidence bundle available. Integration readiness is not established.";
+  const hint=errorHint(e);
+  body.textContent="No current, verified evidence bundle available"+(hint?" ("+hint+")":"")+". Integration readiness is not established.";
  }
 }
 async function buildNetworkTelemetry(token,signal){
@@ -561,7 +624,7 @@ async function buildNetworkTelemetry(token,signal){
  try{
   const raw=await readJson(sameOriginPath(session.endpoints.operator.network,location.href),signal);
   if(token!==epoch)return;
-  const data=parseNetworkTelemetry(raw,session.identity.scope);
+  const data=parseNetworkTelemetry(raw,session.identity.scope,session);
   body.replaceChildren(el("p","Publication: "+data.asOf));
   for(const s of data.sources){
    const section=el("section",undefined,"inquiry"),dl=el("dl",undefined,"evidence");
@@ -591,7 +654,8 @@ async function buildNetworkTelemetry(token,signal){
  }catch(e){
   if(token!==epoch)return;
   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Telemetry access denied or scope mismatch.");return;}
-  body.textContent="Current signed telemetry unavailable or invalid. No network status established.";
+  const hint=errorHint(e);
+  body.textContent="Current signed telemetry unavailable or invalid"+(hint?" ("+hint+")":"")+". No network status established.";
  }
 }
 async function buildDurableTelemetry(token,signal){
@@ -600,7 +664,7 @@ async function buildDurableTelemetry(token,signal){
  try{
   const raw=await readJson(sameOriginPath(session.endpoints.operator.durableTelemetry,location.href),signal);
   if(token!==epoch)return;
-  const d=parseDurableTelemetry(raw,session.identity.scope),dl=el("dl",undefined,"evidence");
+  const d=parseDurableTelemetry(raw,session.identity.scope,session),dl=el("dl",undefined,"evidence");
   for(const [l,v] of [["Measurement interval",d.from+" — "+d.until],["Committed settlement postings",d.delta],["Settlement postings / second",d.rate],
    ["Authority queue (including leased work)",d.authority.count],["Oldest sampled authority admission age",d.authority.age],
    ["Dispatch queue (including leased work)",d.dispatch.count],["Oldest sampled dispatch admission age",d.dispatch.age],
@@ -610,7 +674,8 @@ async function buildDurableTelemetry(token,signal){
  }catch(e){
   if(token!==epoch)return;
   if(e instanceof AccessError||e instanceof ScopeError){invalidate("Durable telemetry access denied or scope mismatch.");return;}
-  body.textContent="Verified durable financial observations unavailable.";
+  const hint=errorHint(e);
+  body.textContent="Verified durable financial observations unavailable"+(hint?" ("+hint+")":"")+".";
  }
 }
 function buildFxRequest(token,signal){
@@ -626,27 +691,32 @@ function buildFxRequest(token,signal){
  }
  const confirmed=el("input");confirmed.type="checkbox";confirmed.id="fx-retained";
  const label=el("label","These references and terms have been recorded in our platform's durable records.");label.htmlFor=confirmed.id;
- const submit=el("button","Request authorized quote","secondary"),result=el("div");result.setAttribute("role","status");
- const row=el("div",undefined,"table-tools");row.append(confirmed,label,submit);p.append(row,result);
+ const submit=el("button","Request authorized quote","secondary"),resetBtn=el("button","New request","secondary"),result=el("div");result.setAttribute("role","status");
+ resetBtn.hidden=true;
+ const row=el("div",undefined,"table-tools");row.append(confirmed,label,submit,resetBtn);p.append(row,result);
  for(const input of inputs)input.addEventListener("input",()=>{confirmed.checked=false;result.replaceChildren();});
+ resetBtn.addEventListener("click",()=>{
+  inputs.forEach(i=>{i.value="";i.disabled=false;});confirmed.checked=false;confirmed.disabled=false;submit.disabled=false;result.replaceChildren();resetBtn.hidden=true;inputs[0].focus();
+ });
  submit.addEventListener("click",async()=>{
   if(token!==epoch||submit.disabled)return;
-  let command;try{command=fxRequest(...inputs.map(i=>i.value.trim()));}catch{result.textContent="Enter canonical UUIDs, a non-GHS currency code and a positive decimal amount.";return;}
+  let command;try{command=fxRequest(...inputs.map(i=>i.value.trim()),session);}catch{result.textContent="Enter canonical UUIDs, a non-"+session.settlementCurrency+" currency code and a positive decimal amount.";return;}
   if(!confirmed.checked){result.textContent="Record the original references and terms before submitting.";return;}
   const quote=inputs[0].value.trim();
-  submit.disabled=true;confirmed.disabled=true;inputs.forEach(i=>i.disabled=true);
+  submit.disabled=true;confirmed.disabled=true;inputs.forEach(i=>i.disabled=true);resetBtn.hidden=true;
   result.textContent="Requesting quote "+quote+" — awaiting authenticated intake receipt.";
   try{
-   const raw=await readJson(sameOriginPath(session.actions.platformFxRequest,location.href),signal,command,"platform-fx-request");
+   const raw=await readJson(sameOriginPath(session.actions.platformFxRequest,location.href),signal,command,"platform-fx-request",true);
    if(token!==epoch)return;
-   const data=parseFxRequestReceipt(raw,session.identity.scope,command),dl=el("dl",undefined,"evidence");
+   const data=parseFxRequestReceipt(raw,session.identity.scope,command,session),dl=el("dl",undefined,"evidence");
    for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));
    result.replaceChildren(el("p","FX request receipt · "+data.asOf),dl,el("p","Use the separate monitoring workspace to check the original quote. A quote is not conversion, funding or settlement.","muted"));
   }catch(e){
    if(token!==epoch)return;
    if(e instanceof AccessError||e instanceof ScopeError){invalidate("FX request access denied or scope mismatch. Reconcile the original quote in the monitoring workspace.");return;}
-   result.textContent="Quote "+quote+" — outcome unknown. Check the original reference in the separate monitoring workspace before taking another action.";
-  }
+   const hint=errorHint(e);
+   result.textContent="Quote "+quote+" — outcome unknown"+(hint?" ("+hint+")":"")+". Check the original reference in the separate monitoring workspace before taking another action.";
+  }finally{if(token===epoch)resetBtn.hidden=false;}
  });
  $("content").append(p);
 }
@@ -655,23 +725,23 @@ function buildPlatform(token,signal){
  const p=el("article",undefined,"panel");
  p.append(el("h2","Platform payment monitoring"),el("p","Look up original references only. This workspace cannot create a payout, quote or batch, resend a webhook or release funds. Observations come from the existing platform API over mutual TLS; they are not independent settlement proofs.","muted"));
  for(const [kind,title,description] of [["payout","Single payout","Original platform business reference UUID"],["batch","Payout batch","Original batch UUID"],["fx","FX quote","Original quote UUID"],["webhook","Webhook delivery","Original event UUID"]]){
-  const section=el("section",undefined,"inquiry"),input=el("input"),button=el("button","Check status","secondary"),result=el("div"),label=el("label",title);
+  const section=el("section",undefined,"inquiry"),input=el("input"),button=el("button","Check status","secondary"),status=el("div"),output=el("div"),label=el("label",title);
   input.id="platform-"+kind;input.maxLength=36;input.autocomplete="off";input.spellcheck=false;label.htmlFor=input.id;input.placeholder=description;
-  const group=el("div",undefined,"table-tools");group.append(input,button);section.append(label,el("p",description,"muted"),group,result);p.append(section);result.setAttribute("role","status");
+  const group=el("div",undefined,"table-tools");group.append(input,button);section.append(label,el("p",description,"muted"),group,status,output);p.append(section);status.setAttribute("role","status");status.setAttribute("aria-live","polite");
   let generation=0;
-  input.addEventListener("input",()=>{generation++;button.disabled=false;result.replaceChildren();});
+  input.addEventListener("input",()=>{generation++;button.disabled=false;status.replaceChildren();output.replaceChildren();});
   async function check(){
    if(token!==epoch||button.disabled)return;
-   let id;try{id=reference(input.value.trim());}catch{result.textContent="Enter the original canonical UUID.";return;}
-   const run=++generation;button.disabled=true;result.textContent="Retrieving status…";
+   let id;try{id=reference(input.value.trim());}catch{status.textContent="Enter the original canonical UUID.";output.replaceChildren();return;}
+   const run=++generation;button.disabled=true;status.textContent="Retrieving status…";output.replaceChildren();
    try{
     const raw=await readJson(sameOriginPath(session.actions.platformStatus,location.href),signal,kind+"|"+id,"platform-status");
     if(token!==epoch)return;
-    const data=parsePlatformStatus(raw,session.identity.scope,id,kind);if(run!==generation)return;
-    result.replaceChildren(el("p","Observed at "+data.asOf,"muted"));
-    if(data.absent)result.append(el("p","No matching record. Outcome not established."));
+    const data=parsePlatformStatus(raw,session.identity.scope,id,kind,session);if(run!==generation)return;
+    status.replaceChildren(el("p","Observed at "+data.asOf,"muted"));
+    if(data.absent)status.append(el("p","No matching record. Outcome not established."));
     else{
-     const dl=el("dl",undefined,"evidence");for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));result.append(dl);
+     const dl=el("dl",undefined,"evidence");for(const [l,v] of data.fields)dl.append(el("dt",l),el("dd",v));output.append(dl);
      if(data.rows.length){
       const table=el("table"),thead=el("thead"),tr=el("tr");
       for(const l of ["Item","Reference","Claim","Amount","State","Meaning","Expiry","Details"]){const th=el("th",l);th.scope="col";tr.append(th);}
@@ -682,23 +752,24 @@ function buildPlatform(token,signal){
        open.addEventListener("click",()=>populateAuthorizedField($("platform-payout"),reference(fields[1])));
        cell.append(open);row.append(cell);tbody.append(row);
       }
-      table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);result.append(wrap);
+      table.append(tbody);const wrap=el("div",undefined,"table-wrap");wrap.append(table);output.append(wrap);
      }
      if(kind==="fx"||kind==="webhook"){
       const correlated=data.fields.find(([label])=>label==="Platform reference")?.[1];
       if(correlated){
        const open=el("button","Inspect related payout","secondary");
        open.addEventListener("click",()=>populateAuthorizedField($("platform-payout"),reference(correlated)));
-       result.append(open);
+       output.append(open);
       }
      }
-     if(kind==="fx")result.append(el("p","Quote or binding is not proof of conversion or allocation.","muted"));
-     if(kind==="webhook")result.append(el("p","Acknowledgement is callback transport evidence only, not beneficiary credit.","muted"));
+     if(kind==="fx")output.append(el("p","Quote or binding is not proof of conversion or allocation.","muted"));
+     if(kind==="webhook")output.append(el("p","Acknowledgement is callback transport evidence only, not beneficiary credit.","muted"));
     }
    }catch(e){
     if(token!==epoch||signal.aborted)return;
     if(e instanceof AccessError||e instanceof ScopeError){invalidate("Platform access denied or scope mismatch.");return;}
-    if(run===generation)result.textContent="Status unavailable. No financial outcome established.";
+    const hint=errorHint(e);
+    if(run===generation){status.textContent=(hint?"Status unavailable ("+hint+")":"Status unavailable.")+" No financial outcome established.";output.replaceChildren();}
    }finally{if(token===epoch&&run===generation)button.disabled=false;}
   }
   button.addEventListener("click",check);input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();check();}});
@@ -725,7 +796,7 @@ async function openView(key){
  if(key==="registrar"){buildCases(token,signal);buildOnboarding(token,signal);buildCompliance(token,signal);buildTracking(token,signal);}
  if(key==="developer"&&session.endpoints.developer?.certification)await buildCertification(token,signal);
  if(token!==epoch)return;
- const signedNetwork=key==="operator"&&session.endpoints.operator?.network==="/read/network-telemetry";
+ const signedNetwork=key==="operator"&&session.telemetryMode==="signed"&&Boolean(session.endpoints.operator?.network);
  if(signedNetwork)await buildNetworkTelemetry(token,signal);
  if(token!==epoch)return;
  if(key==="operator"&&session.endpoints.operator?.durableTelemetry)await buildDurableTelemetry(token,signal);
@@ -750,8 +821,14 @@ $("refresh").addEventListener("click",()=>{if(view)connect(view);});
 $("reconnect").addEventListener("click",()=>connect());
 let resumeView=null;
 document.addEventListener("visibilitychange",()=>{
- if(document.visibilityState==="hidden"){resumeView=view;invalidate("Workspace hidden. Reconnect on return.");}
- else if(document.visibilityState==="visible"){const preferred=resumeView;resumeView=null;connect(preferred);}
+ if(document.visibilityState==="hidden"){
+  resumeView=view;
+  if(pendingMutations>0){hiddenDuringMutation=true;}
+  else invalidate("Workspace hidden. Reconnect on return.");
+ }else if(document.visibilityState==="visible"){
+  if(hiddenDuringMutation){hiddenDuringMutation=false;return;}
+  const preferred=resumeView;resumeView=null;connect(preferred);
+ }
 });
 window.addEventListener("pagehide",()=>invalidate("Disconnected."));
 window.addEventListener("pageshow",e=>{if(e.persisted)connect();});
