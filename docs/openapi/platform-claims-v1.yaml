@@ -1,0 +1,355 @@
+openapi: 3.1.0
+info:
+  title: ELEPAY-IPN Platform / PSP / MTO Claims API
+  version: 1.0.0
+  description: >
+    Production machine-to-machine payout, batch, FX quote, status, and signed webhook API
+    for licensed PSPs, fintechs, and international MTOs connecting to ELEPAY-IPN.
+
+    ## Transport & Authentication (Mandatory)
+    - **TLS 1.3 mutual TLS (mTLS)** with an operator-pinned client X.509 certificate SHA-256 fingerprint.
+    - No query strings are permitted on any endpoint.
+    - All monetary amounts MUST be encoded as decimal strings (never JSON numbers) to eliminate floating-point rounding.
+    - Both `application/json` (recommended) and `text/plain; charset=us-ascii` (legacy positional wire format) are accepted on `POST` endpoints.
+
+    ## Outbound Webhooks
+    ELEPAY-IPN pushes signed JSON lifecycle events (`CLAIM_CREATED`, `FX_BOUND`, `FX_EXECUTION_ATTESTED`,
+    `FUNDING_AUTHORIZED`, `RESERVED`, `INTERBANK_PENDING`, `INTERBANK_SETTLED`, `BENEFICIARY_CREDIT_ATTESTED`,
+    `LOCAL_PENDING`, `LOCAL_CREDIT_ATTESTED`, `LOCAL_COMPLETED`, `LOCAL_NONCREDIT_ATTESTED`, `REJECTED`, `EXPIRED`)
+    signed with ELEPAY-IPN's hybrid response key (`ML-DSA-65` + `ECDSA P-256`).
+servers:
+  - url: https://{platformHost}:{port}
+    description: Dedicated isolated mTLS endpoint provisioned per onboarded PSP/platform
+    variables:
+      platformHost:
+        default: platform-mtls.elepay.example
+      port:
+        default: "8443"
+security:
+  - mutualTLS: []
+paths:
+  /v1/payouts:
+    post:
+      summary: Submit a single payout claim
+      operationId: submitPayout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayoutRequest'
+            example:
+              claimId: "11111111-1111-4111-8111-111111111111"
+              reference: "22222222-2222-4222-8222-222222222222"
+              recipientIdentity: "GHA-123456789-0"
+              amount: "150.00"
+              purpose: "REMITTANCE"
+              expiresAt: "2026-12-31T23:59:59Z"
+              fxQuoteId: null
+          text/plain; charset=us-ascii:
+            schema:
+              type: string
+              description: Legacy 7-line newline-delimited positional payload
+      responses:
+        '202':
+          description: Payout accepted for settlement processing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutStatus'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/payouts/{claimId}:
+    get:
+      summary: Retrieve payout claim status
+      operationId: getPayoutStatus
+      parameters:
+        - name: claimId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Current payout status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutStatus'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/payouts/batches:
+    post:
+      summary: Submit a batch of payout claims
+      operationId: submitPayoutBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchPayoutRequest'
+          text/plain; charset=us-ascii:
+            schema:
+              type: string
+              description: Legacy batch UUID header line followed by pipe-delimited item lines
+      responses:
+        '202':
+          description: Batch accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchStatus'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/payouts/batches/{batchId}:
+    get:
+      summary: Retrieve payout batch status
+      operationId: getBatchStatus
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Batch status and per-item statuses
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchStatus'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/fx/quotes:
+    post:
+      summary: Request a cross-currency FX quote
+      operationId: requestFxQuote
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FxQuoteRequest'
+            example:
+              quoteId: "33333333-3333-4333-8333-333333333333"
+              claimId: "11111111-1111-4111-8111-111111111111"
+              reference: "22222222-2222-4222-8222-222222222222"
+              sourceCurrency: "USD"
+              sourceAmount: "100.00"
+          text/plain; charset=us-ascii:
+            schema:
+              type: string
+      responses:
+        '202':
+          description: FX quote request accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxQuoteStatus'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/fx/quotes/{quoteId}:
+    get:
+      summary: Retrieve FX quote status
+      operationId: getFxQuoteStatus
+      parameters:
+        - name: quoteId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: FX quote status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxQuoteStatus'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/webhooks/{eventId}:
+    get:
+      summary: Retrieve outbound webhook delivery status
+      operationId: getWebhookStatus
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Webhook delivery status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookStatus'
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    mutualTLS:
+      type: mutualTLS
+      description: TLS 1.3 mutual TLS with pinned client certificate SHA-256 fingerprint
+  schemas:
+    PayoutRequest:
+      type: object
+      additionalProperties: false
+      required: [claimId, reference, recipientIdentity, amount, purpose, expiresAt]
+      properties:
+        claimId:
+          type: string
+          format: uuid
+        reference:
+          type: string
+          format: uuid
+        recipientIdentity:
+          type: string
+          description: Recipient national identity / Ghana Card identifier
+        amount:
+          type: string
+          pattern: '^[0-9]{1,16}(\.[0-9]{1,4})?$'
+          description: Decimal string amount in settlement currency
+        purpose:
+          type: string
+          enum: [REMITTANCE, SALARY, GOVERNMENT_DISBURSEMENT, MERCHANT_PAYOUT, REFUND, LOAN_DISBURSEMENT, BILL_SETTLEMENT, OTHER]
+        expiresAt:
+          type: string
+          format: date-time
+          description: Canonical UTC ISO-8601 timestamp with microsecond precision or coarser
+        fxQuoteId:
+          type: [string, "null"]
+          format: uuid
+    BatchPayoutRequest:
+      type: object
+      additionalProperties: false
+      required: [batchId, items]
+      properties:
+        batchId:
+          type: string
+          format: uuid
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PayoutRequest'
+    FxQuoteRequest:
+      type: object
+      additionalProperties: false
+      required: [quoteId, claimId, reference, sourceCurrency, sourceAmount]
+      properties:
+        quoteId:
+          type: string
+          format: uuid
+        claimId:
+          type: string
+          format: uuid
+        reference:
+          type: string
+          format: uuid
+        sourceCurrency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        sourceAmount:
+          type: string
+          pattern: '^[0-9]{1,16}(\.[0-9]{1,4})?$'
+    PayoutStatus:
+      type: object
+      required: [claimId, amount, currency, expiresAt, status]
+      properties:
+        claimId: { type: string, format: uuid }
+        amount: { type: string }
+        currency: { type: string }
+        expiresAt: { type: string, format: date-time }
+        status: { type: string }
+    BatchStatus:
+      type: object
+      required: [batchId, items]
+      properties:
+        batchId: { type: string, format: uuid }
+        items:
+          type: array
+          items:
+            type: object
+            required: [ordinal, reference, payout]
+            properties:
+              ordinal: { type: integer }
+              reference: { type: string, format: uuid }
+              payout: { $ref: '#/components/schemas/PayoutStatus' }
+    FxQuoteStatus:
+      type: object
+      required: [quoteId, claimId, reference, sourceCurrency, sourceAmount, targetCurrency, markupBps, status]
+      properties:
+        quoteId: { type: string, format: uuid }
+        claimId: { type: string, format: uuid }
+        reference: { type: string, format: uuid }
+        sourceCurrency: { type: string }
+        sourceAmount: { type: string }
+        targetCurrency: { type: string }
+        rate: { type: [string, "null"] }
+        grossGhs: { type: [string, "null"] }
+        markupBps: { type: integer }
+        markupGhs: { type: [string, "null"] }
+        netGhs: { type: [string, "null"] }
+        expiresAt: { type: [string, "null"], format: date-time }
+        status: { type: string }
+    WebhookStatus:
+      type: object
+      required: [eventId, claimId, reference, kind, occurredAt, attempts, status]
+      properties:
+        eventId: { type: string, format: uuid }
+        claimId: { type: string, format: uuid }
+        reference: { type: string, format: uuid }
+        kind: { type: string }
+        occurredAt: { type: string, format: date-time }
+        attempts: { type: string }
+        status: { type: string }
+        acknowledgedAt: { type: [string, "null"], format: date-time }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+  responses:
+    InvalidRequest:
+      description: Malformed request body, schema violation, or invalid UUID
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+    Forbidden:
+      description: Missing/invalid TLS 1.3 mTLS client certificate or pin mismatch
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+    NotFound:
+      description: Unknown path or resource ID
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+    Conflict:
+      description: Idempotency conflict or duplicate identifier
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+    UnsupportedMediaType:
+      description: Unsupported Content-Type header
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+    RateLimited:
+      description: Per-platform rate limit exceeded
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }

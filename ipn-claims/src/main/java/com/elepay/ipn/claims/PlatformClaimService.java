@@ -93,42 +93,76 @@ public final class PlatformClaimService{
                     respond(e,403,"{\"error\":\"forbidden\"}");return;
                 }
                 if(!limiter.allow()){respond(e,429,"{\"error\":\"rate_limited\"}");return;}
-                if(!"POST".equals(e.getRequestMethod())||e.getRequestURI().getRawQuery()!=null){
+                String method=e.getRequestMethod();
+                if(e.getRequestURI().getRawQuery()!=null||(!"POST".equals(method)&&!"GET".equals(method))){
                     respond(e,405,"{\"error\":\"method_not_allowed\"}");return;
                 }
                 String path=e.getRequestURI().getRawPath();
+                if("GET".equals(method)){
+                    if(e.getRequestBody().readNBytes(1).length>0){respond(e,400,"{\"error\":\"invalid_request\"}");return;}
+                    var route=resolveGet(path);
+                    if(route==null){respond(e,404,"{\"error\":\"not_found\"}");return;}
+                    switch(route.kind()){
+                        case "payout" -> {var r=service.status(fingerprint,route.id());if(r.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(r.orElseThrow()));}
+                        case "batch" -> {var r=service.batchStatus(fingerprint,route.id());if(r.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(r.orElseThrow()));}
+                        case "fx" -> {var r=service.fxStatus(fingerprint,route.id());if(r.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(r.orElseThrow()));}
+                        case "webhook" -> {var r=service.webhookStatus(fingerprint,route.id());if(r.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(r.orElseThrow()));}
+                        default -> respond(e,404,"{\"error\":\"not_found\"}");
+                    }
+                    return;
+                }
                 if(!allowedPath(path,readOnly)){
                     respond(e,404,"{\"error\":\"not_found\"}");return;
                 }
                 var types=e.getRequestHeaders().get("Content-Type");
-                if(types==null||types.size()!=1||!types.getFirst().equalsIgnoreCase("text/plain; charset=us-ascii")){
+                if(types==null||types.size()!=1){
+                    respond(e,415,"{\"error\":\"unsupported_media_type\"}");return;
+                }
+                String contentType=types.getFirst().trim();
+                boolean isPlain=contentType.equalsIgnoreCase("text/plain; charset=us-ascii");
+                boolean isJson=contentType.equalsIgnoreCase("application/json")||contentType.equalsIgnoreCase("application/json; charset=utf-8");
+                if(!isPlain&&!isJson){
                     respond(e,415,"{\"error\":\"unsupported_media_type\"}");return;
                 }
                 int bound=path.equals("/v1/payouts/batches")?maxBatchBodyBytes():2048;
                 byte[] bytes=e.getRequestBody().readNBytes(bound+1);
                 try{
                     if(bytes.length>bound)throw new IllegalArgumentException("body size");
-                    for(byte b:bytes)if(b!=10&&(b<32||b>126))throw new IllegalArgumentException("body encoding");
+                    for(byte b:bytes){
+                        boolean allowedWs=b==10||(isJson&&(b==9||b==13));
+                        if(!allowedWs&&(b<32||b>126))throw new IllegalArgumentException("body encoding");
+                    }
                     String body=new String(bytes,StandardCharsets.US_ASCII);
                     if(path.equals("/v1/payouts")){
-                        var result=service.submit(fingerprint,parse(body));respond(e,202,json(result));
+                        var instruction=isJson?parseJson(body):parse(body);
+                        var result=service.submit(fingerprint,instruction);respond(e,202,json(result));
                     }else if(path.equals("/v1/payouts/batches")){
-                        var batch=parseBatch(body);respond(e,202,json(service.submitBatch(fingerprint,batch.id(),batch.items())));
+                        var batch=isJson?parseBatchJson(body):parseBatch(body);
+                        respond(e,202,json(service.submitBatch(fingerprint,batch.id(),batch.items())));
                     }else if(path.equals("/v1/payouts/batches/status")){
-                        var result=service.batchStatus(fingerprint,uuid(body));
+                        UUID batchId=isJson?PlatformJson.parseStatusId(body,"batchId"):uuid(body);
+                        var result=service.batchStatus(fingerprint,batchId);
                         if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
                     }else if(path.equals("/v1/fx/quotes")){
-                        String[] fields=body.split("\n",-1);
-                        if(fields.length!=5||!fields[4].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?"))throw new IllegalArgumentException("FX format");
-                        respond(e,202,json(service.requestFx(fingerprint,uuid(fields[0]),uuid(fields[1]),uuid(fields[2]),fields[3],new BigDecimal(fields[4]))));
+                        if(isJson){
+                            var fx=PlatformJson.parseFx(body);
+                            respond(e,202,json(service.requestFx(fingerprint,fx.quoteId(),fx.claimId(),fx.reference(),fx.sourceCurrency(),fx.sourceAmount())));
+                        }else{
+                            String[] fields=body.split("\n",-1);
+                            if(fields.length!=5||!fields[4].matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?"))throw new IllegalArgumentException("FX format");
+                            respond(e,202,json(service.requestFx(fingerprint,uuid(fields[0]),uuid(fields[1]),uuid(fields[2]),fields[3],new BigDecimal(fields[4]))));
+                        }
                     }else if(path.equals("/v1/webhooks/status")){
-                        var result=service.webhookStatus(fingerprint,uuid(body));
+                        UUID eventId=isJson?PlatformJson.parseStatusId(body,"eventId"):uuid(body);
+                        var result=service.webhookStatus(fingerprint,eventId);
                         if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
                     }else if(path.equals("/v1/fx/quotes/status")){
-                        var result=service.fxStatus(fingerprint,uuid(body));
+                        UUID quoteId=isJson?PlatformJson.parseStatusId(body,"quoteId"):uuid(body);
+                        var result=service.fxStatus(fingerprint,quoteId);
                         if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
                     }else{
-                        var result=service.status(fingerprint,uuid(body));
+                        UUID claimId=isJson?PlatformJson.parseStatusId(body,"claimId"):uuid(body);
+                        var result=service.status(fingerprint,claimId);
                         if(result.isEmpty())respond(e,404,"{\"error\":\"not_found\"}");else respond(e,200,json(result.orElseThrow()));
                     }
                 }finally{Arrays.fill(bytes,(byte)0);}
@@ -140,6 +174,19 @@ public final class PlatformClaimService{
                 respond(e,code,"{\"error\":\""+(code==409?"conflict":code==403?"forbidden":code==400?"invalid_request":"unavailable")+"\"}");
             }catch(Exception unavailable){respond(e,503,"{\"error\":\"unavailable\"}");}
         }
+    }
+    public record GetRoute(String kind,UUID id){}
+    public static GetRoute resolveGet(String path){
+        if(path==null)return null;
+        if(path.startsWith("/v1/payouts/batches/"))return getRoute("batch",path.substring("/v1/payouts/batches/".length()));
+        if(path.startsWith("/v1/payouts/"))return getRoute("payout",path.substring("/v1/payouts/".length()));
+        if(path.startsWith("/v1/fx/quotes/"))return getRoute("fx",path.substring("/v1/fx/quotes/".length()));
+        if(path.startsWith("/v1/webhooks/"))return getRoute("webhook",path.substring("/v1/webhooks/".length()));
+        return null;
+    }
+    private static GetRoute getRoute(String kind,String tail){
+        if(tail.isEmpty()||tail.contains("/"))return null;
+        return new GetRoute(kind,uuid(tail));
     }
     public static boolean allowedPath(String path,boolean readOnly){
         if(Set.of("/v1/payouts/status","/v1/payouts/batches/status","/v1/fx/quotes/status","/v1/webhooks/status").contains(path))return true;
@@ -153,10 +200,13 @@ public final class PlatformClaimService{
         return new PlatformClaims.Instruction(uuid(v[0]),uuid(v[1]),v[2],new BigDecimal(v[3]),ClaimIntent.Purpose.valueOf(v[4]),expiry,
             v[6].equals("-")?null:uuid(v[6]));
     }
+    public static PlatformClaims.Instruction parseJson(String body){
+        return PlatformJson.parsePayout(body);
+    }
     public record BatchRequest(UUID id,List<PlatformClaims.Instruction> items){
         public BatchRequest{items=List.copyOf(items);}
     }
-    private static int maxBatchBodyBytes(){return Math.max(65536,PlatformClaims.MAX_BATCH_ITEMS*656);}
+    private static int maxBatchBodyBytes(){return Math.max(65536,PlatformClaims.MAX_BATCH_ITEMS*1024);}
     public static BatchRequest parseBatch(String body){
         if(body==null||body.length()>maxBatchBodyBytes())throw new IllegalArgumentException("batch format");
         String[] lines=body.split("\n",-1);
@@ -168,6 +218,10 @@ public final class PlatformClaimService{
             items.add(parse(String.join("\n",fields)));
         }
         return new BatchRequest(uuid(lines[0]),items);
+    }
+    public static BatchRequest parseBatchJson(String body){
+        if(body==null||body.length()>maxBatchBodyBytes())throw new IllegalArgumentException("batch format");
+        return PlatformJson.parseBatch(body);
     }
     private static String json(PlatformClaims.Batch b){
         var items=new StringJoiner(",","[","]");
