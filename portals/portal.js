@@ -268,6 +268,7 @@ function buildGovernance(token,signal){
   const op=select.value,spec=GOVERNANCE[op],values=inputs.map((input,i)=>spec[i+1]?input.value.trim():"");
   if(values.some((value,i)=>spec[i+1]&&!value)||values.some(value=>!/^[A-Za-z0-9.*_:@-]{0,128}$/.test(value))){status.textContent="Complete the required fields with valid identifiers.";output.replaceChildren();return;}
   if(op==="pause"&&values[1]!=="*"&&!/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(values[1])){status.textContent="Enter a valid participant ID or explicit global scope (*).";output.replaceChildren();return;}
+  if(op==="propose-fee"&&!/^(scheme_fee_fixed_ghs|scheme_fee_basis_points|scheme_fee_cap_ghs):[0-9]{1,8}(\.[0-9]{1,4})?$/.test(values[1])){status.textContent="Enter a valid fee setting as KEY:VALUE (for example scheme_fee_fixed_ghs:0.50).";output.replaceChildren();return;}
   if(spec[4]&&confirmation.value!==confirmationPhrase()){status.textContent="Type the exact confirmation phrase.";output.replaceChildren();return;}
   const id=crypto.randomUUID();
   button.disabled=true;select.disabled=true;inputs.forEach(i=>i.disabled=true);confirmation.disabled=true;

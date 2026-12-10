@@ -66,6 +66,73 @@ class SchemeFeeAdversarialTest extends AdversarialFixture {
         assertTrue(store.reconcile(), "ledger reconciles with fees accrued");
     }
 
+    @Test @DisplayName("governed fee tariff changes require maker proposal, dynamic bounds, and independent checker approval")
+    void governedFeeTariffDualControl() throws Exception {
+        String govA = "FEE-GOV-A", govB = "FEE-GOV-B";
+        participant(govA, "100000"); participant(govB, "100000");
+        exec(owner, """
+            DO $$ BEGIN
+             IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='test_fee_maker') THEN CREATE ROLE test_fee_maker LOGIN NOSUPERUSER IN ROLE ipn_maker; END IF;
+             IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='test_fee_checker') THEN CREATE ROLE test_fee_checker LOGIN NOSUPERUSER IN ROLE ipn_checker; END IF;
+            END $$""");
+        refused(runtime, "42501", "SELECT * FROM scheme_fee_schedule()");
+        try {
+            try (var maker = session("test_fee_maker"); var checker = session("test_fee_checker")) {
+                var schedule = Governance.feeSchedule(maker);
+                assertEquals(3, schedule.size());
+                assertEquals("scheme_fee_basis_points", schedule.get(0).get("key"));
+                assertEquals("scheme_fee_cap_ghs", schedule.get(1).get("key"));
+                assertEquals("scheme_fee_fixed_ghs", schedule.get(2).get("key"));
+
+                // Non-fee setting key must be refused even by maker.
+                expectSqlState("22023", () -> Governance.proposeFee(maker, UUID.randomUUID(), "governance_approval_seconds", new BigDecimal("60"), "TARIFF-BAD-KEY"));
+                // Out-of-bounds value (above ipn_settings.max_value) must be refused.
+                expectSqlState("22023", () -> Governance.proposeFee(maker, UUID.randomUUID(), "scheme_fee_fixed_ghs", new BigDecimal("999"), "TARIFF-OOB"));
+                // Negative value must be refused.
+                expectSqlState("22023", () -> Governance.proposeFee(maker, UUID.randomUUID(), "scheme_fee_fixed_ghs", new BigDecimal("-1"), "TARIFF-NEG"));
+                // Checker cannot propose.
+                expectSqlState("42501", () -> Governance.proposeFee(checker, UUID.randomUUID(), "scheme_fee_fixed_ghs", new BigDecimal("0.75"), "TARIFF-WRONG-ROLE"));
+
+                UUID pid = UUID.randomUUID();
+                var proposal = Governance.proposeFee(maker, pid, "scheme_fee_fixed_ghs", new BigDecimal("0.75"), "TARIFF-2026-01");
+                assertEquals(64, proposal.digest().length());
+
+                // Maker cannot self-approve.
+                expectSqlState("42501", () -> Governance.approve(maker, pid, proposal.digest()));
+
+                // Checker reviews exact proposal fields and rejects mismatched digest.
+                var reviewed = Governance.review(checker, pid);
+                assertEquals("SET_FEE", reviewed.action());
+                assertEquals("scheme_fee_fixed_ghs", reviewed.target());
+                assertEquals("0.75", reviewed.keyId());
+                assertEquals(proposal.digest(), reviewed.digest());
+                expectSqlState("P1403", () -> Governance.approve(checker, pid, "0".repeat(64)));
+
+                // Independent checker approves with exact reviewed digest.
+                Governance.approve(checker, pid, reviewed.digest());
+
+                // Replay of consumed proposal is refused.
+                expectSqlState("P1403", () -> Governance.approve(checker, pid, reviewed.digest()));
+
+                // Fee schedule reflects the new governed tariff.
+                var updated = Governance.feeSchedule(checker).stream()
+                    .filter(r -> "scheme_fee_fixed_ghs".equals(r.get("key"))).findFirst().orElseThrow();
+                assertEquals(0, new BigDecimal("0.75").compareTo((BigDecimal) updated.get("value")));
+            }
+            // Subsequent settled payment accrues the governed 0.7500 GHS tariff.
+            UUID paid = settle(govA, govB, "200.00");
+            assertEquals(0, new BigDecimal("0.7500").compareTo(fee(paid)));
+        } finally {
+            exec(owner, "UPDATE ipn_settings SET value=0 WHERE key IN ('scheme_fee_fixed_ghs','scheme_fee_basis_points','scheme_fee_cap_ghs')");
+        }
+    }
+
+    @FunctionalInterface private interface SqlCall { void run() throws SQLException; }
+    private static void expectSqlState(String expected, SqlCall call) {
+        try { call.run(); throw new AssertionError("expected SQLState " + expected); }
+        catch (SQLException e) { assertEquals(expected, e.getSQLState()); }
+    }
+
     private UUID settle(String from, String to, String amount) throws Exception {
         UUID id = UUID.randomUUID();
         mandates.reserve(store, from, to, id, amount);

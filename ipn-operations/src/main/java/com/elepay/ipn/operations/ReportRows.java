@@ -9,6 +9,7 @@ final class ReportRows {
     private ReportRows(){}
     private static final Map<String,List<String>> COLUMNS=Map.of(
         "daily-statistics",List.of("day","submitted","settled","rejected","in_flight","settled_value","median_settle_ms","p95_settle_ms","participants_active"),
+        "fee-schedule",List.of("key","value","unit","min_value","max_value"),
         "fee-statement",List.of("participant","day","payments","fees"),
         "tiered-participation",List.of("sponsor","active_indirect","ended_indirect"));
     static boolean supports(String operation){return COLUMNS.containsKey(operation);}
