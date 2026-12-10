@@ -648,9 +648,9 @@ public final class PortalService {
         }catch(Exception invalid){throw new GeneralSecurityException("response trust unavailable",invalid);}
     }
     private static final Map<String,Set<String>> OPERATOR=Map.of(
-        "operator.emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status"),
-        "operator.maker",Set.of("propose-resume","propose-default","propose-exit","recovery-propose","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"),
-        "operator.checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"));
+        "operator.emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status","fee-schedule"),
+        "operator.maker",Set.of("propose-resume","propose-default","propose-exit","propose-fee","recovery-propose","recovery-status","lifecycle-status","fee-schedule","fee-statement","daily-statistics","tiered-participation"),
+        "operator.checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-schedule","fee-statement","daily-statistics","tiered-participation"));
     private static boolean allowedOperator(Staff a,String action){
         return a.sections.stream().anyMatch(p->OPERATOR.getOrDefault(p,Set.of()).contains(action));
     }

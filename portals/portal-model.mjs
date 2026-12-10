@@ -404,6 +404,7 @@ export const GOVERNANCE=Object.freeze({
  "propose-resume":["Propose resume","Proposal UUID","Participant ID or *","Incident ticket",true],
  "propose-default":["Propose participant default","Proposal UUID","Participant ID","Incident ticket",true],
  "propose-exit":["Propose participant exit","Proposal UUID","Participant ID","Incident ticket",true],
+ "propose-fee":["Propose fee tariff change","Proposal UUID","Fee setting (KEY:VALUE, e.g. scheme_fee_fixed_ghs:0.50)","Change ticket",true],
  review:["Review immutable proposal","Proposal UUID",null,null,false],
  approve:["Approve reviewed proposal","Proposal UUID",null,"Exact reviewed digest",true],
  "recovery-begin":["Begin recovery",null,null,"Incident ticket",true],
@@ -411,6 +412,7 @@ export const GOVERNANCE=Object.freeze({
  "recovery-approve":["Approve recovery evidence","Recovery epoch",null,"Independent evidence digest",true],
  "recovery-status":["Recovery status",null,null,null,false],
  "lifecycle-status":["Participant lifecycle status",null,null,null,false],
+ "fee-schedule":["Current fee tariff",null,null,null,false],
  "fee-statement":["Fee statement","From date (YYYY-MM-DD)","To date (YYYY-MM-DD)",null,false],
  "daily-statistics":["Daily statistics","From date (YYYY-MM-DD)","To date (YYYY-MM-DD)",null,false],
  "tiered-participation":["Indirect participant report",null,null,null,false]
@@ -426,6 +428,7 @@ export function parseGovernanceResult(payload,scope,operation,id,config=DEFAULT_
 
 export const REPORT_COLUMNS=Object.freeze({
  "daily-statistics":["day","submitted","settled","rejected","in_flight","settled_value","median_settle_ms","p95_settle_ms","participants_active"],
+ "fee-schedule":["key","value","unit","min_value","max_value"],
  "fee-statement":["participant","day","payments","fees"],
  "tiered-participation":["sponsor","active_indirect","ended_indirect"]
 });

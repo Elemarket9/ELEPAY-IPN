@@ -44,11 +44,12 @@ public final class GovernanceConnector {
             Thread.currentThread().interrupt();
         }
     }
-    private static final Set<String> READS=Set.of("review","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation");
+    private static final Set<String> READS=Set.of("review","recovery-status","lifecycle-status","fee-schedule","fee-statement","daily-statistics","tiered-participation");
+    private static final Set<String> FEE_KEYS=Set.of("scheme_fee_fixed_ghs","scheme_fee_basis_points","scheme_fee_cap_ghs");
     private static final Map<String,Set<String>> ALLOWED=Map.of(
-        "ipn_emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status"),
-        "ipn_maker",Set.of("propose-resume","propose-default","propose-exit","recovery-propose","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"),
-        "ipn_checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation"));
+        "ipn_emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status","fee-schedule"),
+        "ipn_maker",Set.of("propose-resume","propose-default","propose-exit","propose-fee","recovery-propose","recovery-status","lifecycle-status","fee-schedule","fee-statement","daily-statistics","tiered-participation"),
+        "ipn_checker",Set.of("review","approve","recovery-approve","recovery-status","lifecycle-status","fee-schedule","fee-statement","daily-statistics","tiered-participation"));
     public static void main(String[] args)throws Exception{
         Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());Settings.validate();
         if(args.length!=1)throw new IllegalArgumentException("private configuration file required");
@@ -142,6 +143,9 @@ public final class GovernanceConnector {
             case "propose-resume","propose-default","propose-exit" -> {
                 uuid(ref);scope(target,op.equals("propose-resume"));ticket(detail);
             }
+            case "propose-fee" -> {
+                uuid(ref);feeTarget(target);ticket(detail);
+            }
             case "review" -> {uuid(ref);empty(target);empty(detail);}
             case "approve" -> {uuid(ref);empty(target);digest(detail);}
             case "recovery-begin" -> {empty(ref);empty(target);ticket(detail);}
@@ -149,7 +153,7 @@ public final class GovernanceConnector {
                 if(!ref.matches("[1-9][0-9]{0,18}")||Long.parseLong(ref)<1)throw new IllegalArgumentException("epoch");
                 empty(target);digest(detail);
             }
-            case "recovery-status","lifecycle-status","tiered-participation" -> {empty(ref);empty(target);empty(detail);}
+            case "recovery-status","lifecycle-status","tiered-participation","fee-schedule" -> {empty(ref);empty(target);empty(detail);}
             case "fee-statement","daily-statistics" -> {
                 var from=LocalDate.parse(ref);var to=LocalDate.parse(target);
                 if(to.isBefore(from)||java.time.temporal.ChronoUnit.DAYS.between(from,to)>Settings.get(Settings.Key.STATISTICS_MAX_PERIOD_DAYS))throw new IllegalArgumentException("report period");
@@ -167,6 +171,7 @@ public final class GovernanceConnector {
             case "propose-resume" -> Governance.resume(c,uuid(ref),target,detail);
             case "propose-default" -> Governance.declareDefault(c,uuid(ref),target,detail);
             case "propose-exit" -> Governance.exit(c,uuid(ref),target,detail);
+            case "propose-fee" -> {String[] parts=feeTarget(target);yield Governance.proposeFee(c,uuid(ref),parts[0],new java.math.BigDecimal(parts[1]),detail);}
             case "review" -> Governance.review(c,uuid(ref));
             case "approve" -> {Governance.approve(c,uuid(ref),detail);yield "approved";}
             case "recovery-begin" -> Governance.beginRecovery(c,detail);
@@ -175,10 +180,18 @@ public final class GovernanceConnector {
             case "recovery-status" -> Governance.recoveryStatus(c);
             case "lifecycle-status" -> Governance.lifecycle(c);
             case "tiered-participation" -> ReportRows.tiered(c);
+            case "fee-schedule" -> Governance.feeSchedule(c);
             case "fee-statement" -> Governance.feeStatement(c,LocalDate.parse(ref),LocalDate.parse(target));
             case "daily-statistics" -> Governance.dailyStatistics(c,LocalDate.parse(ref),LocalDate.parse(target));
             default -> throw new IllegalArgumentException("unknown action");
         };
+    }
+    private static String[] feeTarget(String s){
+        int sep=s.indexOf(':');
+        if(sep<=0||sep!=s.lastIndexOf(':'))throw new IllegalArgumentException("fee target must be KEY:VALUE");
+        String key=s.substring(0,sep),val=s.substring(sep+1);
+        if(!FEE_KEYS.contains(key)||!val.matches("[0-9]{1,8}(?:\\.[0-9]{1,4})?"))throw new IllegalArgumentException("invalid fee target");
+        return new String[]{key,val};
     }
     static void identity(Connection c,String login,String role)throws java.sql.SQLException{
         // Refuse shared, elevated, inherited multi-role or impersonated sessions.

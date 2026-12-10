@@ -65,6 +65,23 @@ public final class Governance {
             return out;
         }
     }
+    /**
+     * Maker proposal to update a governed scheme fee tariff setting (V102). Bounds are enforced dynamically
+     * against public.ipn_settings at proposal and approval time.
+     */
+    public static Proposal proposeFee(Connection c,UUID id,String settingKey,java.math.BigDecimal value,String reason)throws SQLException{
+        if(settingKey==null||value==null)throw new IllegalArgumentException("setting key and value required");
+        return propose(c,id,"SET_FEE",settingKey,value.stripTrailingZeros().toPlainString(),null,null,null,reason);
+    }
+    /** Active scheme fee tariff and database-enforced bounds (V102). Operator roles only. */
+    public static java.util.List<java.util.Map<String,Object>> feeSchedule(Connection c)throws SQLException{
+        try(var p=c.prepareStatement("SELECT * FROM scheme_fee_schedule()");var r=p.executeQuery()){
+            var out=new java.util.ArrayList<java.util.Map<String,Object>>();var meta=r.getMetaData();
+            while(r.next()){var row=new java.util.LinkedHashMap<String,Object>();
+                for(int i=1;i<=meta.getColumnCount();i++)row.put(meta.getColumnLabel(i),r.getObject(i));out.add(row);}
+            return out;
+        }
+    }
     /** Fees accrued per bank per day (V068), for invoicing outside the switch. Operator roles only. */
     public static java.util.List<java.util.Map<String,Object>> feeStatement(Connection c,java.time.LocalDate from,java.time.LocalDate to)throws SQLException{
         return rows(c,"SELECT * FROM scheme_fee_statement(?,?)",from,to);

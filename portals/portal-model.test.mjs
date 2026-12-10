@@ -120,11 +120,20 @@ test("operator grants are scoped and responses cannot misrepresent reads as comm
 });
 
 test("structured reports preserve exact large monetary values and reject unexpected columns",async()=>{
- const {parseReport}=await import("./portal-model.mjs");
+ const {parseReport,parseGovernanceResult}=await import("./portal-model.mjs");
  const report={schema:"ipn-structured-report-v1",operation:"fee-statement",asOf:"2026-01-01T00:00:00Z",columns:["participant","day","payments","fees"],rows:[["BANK-A","2026-01-01","9007199254740993","9999999999999999.0001"]]};
  assert.equal(parseReport(JSON.stringify(report),"fee-statement").rows[0][3],"9999999999999999.0001");
  assert.throws(()=>parseReport(JSON.stringify({...report,columns:["participant","day","payments","secret"]}),"fee-statement"));
  assert.throws(()=>parseReport(JSON.stringify({...report,rows:[["BANK-A","2026-01-01",123,"1.0000"]]}),"fee-statement"));
+ const schedule={schema:"ipn-structured-report-v1",operation:"fee-schedule",asOf:"2026-01-01T00:00:00Z",columns:["key","value","unit","min_value","max_value"],rows:[["scheme_fee_basis_points","10","basis_points","0","100"],["scheme_fee_cap_ghs","20","GHS","0","10000"],["scheme_fee_fixed_ghs","0.50","GHS","0","100"]]};
+ assert.equal(parseReport(JSON.stringify(schedule),"fee-schedule").rows[2][1],"0.50");
+ const p=fixture();p.views=["operator"];p.endpoints={operator:{}};p.actions={governance:"/action/governance"};p.governanceOperations=["fee-schedule","propose-fee"];
+ assert.equal(parseSession(p,base).governanceOperations.length,2);
+ const id="12345678-1234-1234-1234-123456789abc";
+ assert.equal(parseGovernanceResult({schema:"ipn-portal-governance-v1",scope:"TEST-A",operation:"fee-schedule",requestId:id,state:"READ",outputBase64:btoa(JSON.stringify(schedule))},"TEST-A","fee-schedule",id).state,"READ");
+ assert.equal(parseGovernanceResult({schema:"ipn-portal-governance-v1",scope:"TEST-A",operation:"propose-fee",requestId:id,state:"COMMITTED",outputBase64:btoa("Proposal[id="+id+"]")},"TEST-A","propose-fee",id).state,"COMMITTED");
+ assert.throws(()=>parseGovernanceResult({schema:"ipn-portal-governance-v1",scope:"TEST-A",operation:"propose-fee",requestId:id,state:"READ",outputBase64:btoa("ok")},"TEST-A","propose-fee",id));
+ assert.throws(()=>parseGovernanceResult({schema:"ipn-portal-governance-v1",scope:"TEST-A",operation:"fee-schedule",requestId:id,state:"COMMITTED",outputBase64:btoa("ok")},"TEST-A","fee-schedule",id));
 });
 
 test("regulatory publication is restricted to its signed date range and session",async()=>{
