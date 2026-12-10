@@ -120,4 +120,30 @@ class PlatformClaimJsonApiTest {
         assertThrows(IllegalArgumentException.class, () -> PlatformClaimService.resolveGet("/v1/payouts/not-a-uuid"));
         assertThrows(IllegalArgumentException.class, () -> PlatformClaimService.resolveGet("/v1/payouts/" + id.toString().toUpperCase()));
     }
+
+    @Test @DisplayName("JSON FX quote validates ISO-4217 currency and string decimal amount")
+    void jsonFxQuote() {
+        UUID quote = UUID.randomUUID(), claim = UUID.randomUUID(), ref = UUID.randomUUID();
+        String valid = """
+            {"quoteId":"%s","claimId":"%s","reference":"%s","sourceCurrency":"USD","sourceAmount":"250.50"}
+            """.formatted(quote, claim, ref);
+        var parsed = PlatformClaimService.parseFxJson(valid);
+        assertEquals(quote, parsed.quoteId());
+        assertEquals(claim, parsed.claimId());
+        assertEquals(ref, parsed.reference());
+        assertEquals("USD", parsed.sourceCurrency());
+        assertEquals(0, new BigDecimal("250.50").compareTo(parsed.sourceAmount()));
+
+        assertThrows(IllegalArgumentException.class, () -> PlatformClaimService.parseFxJson(valid.replace("USD", "usd")));
+        assertThrows(IllegalArgumentException.class, () -> PlatformClaimService.parseFxJson(valid.replace("USD", "USDD")));
+        assertThrows(IllegalArgumentException.class, () -> PlatformClaimService.parseFxJson(valid.replace("\"250.50\"", "250.50")));
+    }
+
+    @Test @DisplayName("OpenAPI purpose enum matches ClaimIntent.Purpose exactly")
+    void openApiPurposeEnumMatchesCode() throws Exception {
+        String yaml = java.nio.file.Files.readString(java.nio.file.Path.of("docs/openapi/platform-claims-v1.yaml"));
+        String expected = "enum: [" + java.util.Arrays.stream(ClaimIntent.Purpose.values())
+            .map(Enum::name).collect(java.util.stream.Collectors.joining(", ")) + "]";
+        assertTrue(yaml.contains(expected), "OpenAPI spec must match ClaimIntent.Purpose: " + expected);
+    }
 }
