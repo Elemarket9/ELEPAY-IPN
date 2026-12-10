@@ -42,6 +42,12 @@ public final class HealthServer implements AutoCloseable {
         this.role = role;
         this.checks = new LinkedHashMap<>(checks);
         int queue=Settings.getInt(Settings.Key.HEALTH_QUEUE);
+        if (System.getProperty("sun.net.httpserver.maxReqTime") == null)
+            System.setProperty("sun.net.httpserver.maxReqTime", Long.toString(Settings.get(Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS)));
+        if (System.getProperty("sun.net.httpserver.maxRspTime") == null)
+            System.setProperty("sun.net.httpserver.maxRspTime", Long.toString(Settings.get(Settings.Key.GATEWAY_RESPONSE_DEADLINE_SECONDS)));
+        if (System.getProperty("sun.net.httpserver.idleInterval") == null)
+            System.setProperty("sun.net.httpserver.idleInterval", Long.toString(Settings.get(Settings.Key.GATEWAY_IDLE_SECONDS)));
         server = HttpServer.create(bind, queue);
         executor=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(queue),
             Thread.ofPlatform().daemon().name("ipn-health-" + role).factory(),new ThreadPoolExecutor.AbortPolicy());

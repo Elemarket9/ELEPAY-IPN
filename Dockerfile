@@ -57,4 +57,4 @@ ENV TMPDIR=/tmp
 WORKDIR /opt/elepay
 USER 10001:10001
 
-ENTRYPOINT ["java", "-cp", "/opt/elepay/ipn-app.jar:/opt/elepay/lib/*", "com.elepay.ipn.app.Ipn"]
+ENTRYPOINT ["java", "-XX:+ExitOnOutOfMemoryError", "-cp", "/opt/elepay/ipn-app.jar:/opt/elepay/lib/*", "com.elepay.ipn.app.Ipn"]
