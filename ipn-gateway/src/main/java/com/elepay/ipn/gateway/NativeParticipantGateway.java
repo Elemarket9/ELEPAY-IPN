@@ -65,7 +65,10 @@ public final class NativeParticipantGateway implements AutoCloseable {
         applyDeadlines();
         server=HttpsServer.create(bind,queue);
         workers=new ThreadPoolExecutor(concurrency,concurrency,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),
-            Thread.ofPlatform().name("ipn-https-"+actor+"-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
+            Thread.ofPlatform().name("ipn-https-"+actor+"-",0).factory(),(task,exec)->{
+                com.elepay.ipn.kernel.AuditLog.event("gateway.request",actor,null,null,"503",System.nanoTime(),"queue_full");
+                throw new java.util.concurrent.RejectedExecutionException("gateway queue full");
+            });
         server.setHttpsConfigurator(new HttpsConfigurator(context){
             @Override public void configure(HttpsParameters p){
                 var settings=context.getDefaultSSLParameters();

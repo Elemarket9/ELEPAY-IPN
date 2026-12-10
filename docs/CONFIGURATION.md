@@ -27,6 +27,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_DB_POOL_VALIDATION_TIMEOUT_MS` | 2000 | 250–30000 | Milliseconds the pool allows for checking a connection is alive. Must be below DB_POOL_CONNECTION_TIMEOUT_MS. |
 | `IPN_DB_POOL_IDLE_TIMEOUT_MS` | 120000 | 10000–3600000 | Milliseconds an unused pooled connection is kept before it is closed. Must be below DB_POOL_MAX_LIFETIME_MS. |
 | `IPN_DB_POOL_MAX_LIFETIME_MS` | 600000 | 30000–7200000 | Milliseconds after which a pooled connection is replaced, so credential rotation and failover take effect. |
+| `IPN_DB_POOL_KEEPALIVE_MS` | 60000 | 0–1800000 | Milliseconds between HikariCP keepalive probes on idle connections (0 disables; when non-zero must be >= 30000 and below DB_POOL_MAX_LIFETIME_MS). |
 | `IPN_DB_POOL_MIN_IDLE` | 2 | 0–64 | Idle connections each pool keeps ready (capped at the pool size). |
 | `IPN_POOL_CLEARING` | 16 | 1–64 | Connection pool size of the clearing runtime. |
 | `IPN_POOL_AUTHORITY` | 4 | 1–8 | Connection pool size of the independent authority. Must not exceed its login connection limit (1 to 8). |

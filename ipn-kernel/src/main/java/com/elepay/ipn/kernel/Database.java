@@ -20,13 +20,17 @@ public final class Database {
         config.setMaximumPoolSize(maxSize);
         long connect = Settings.get(Settings.Key.DB_POOL_CONNECTION_TIMEOUT_MS), validate = Settings.get(Settings.Key.DB_POOL_VALIDATION_TIMEOUT_MS);
         long idle = Settings.get(Settings.Key.DB_POOL_IDLE_TIMEOUT_MS), lifetime = Settings.get(Settings.Key.DB_POOL_MAX_LIFETIME_MS);
+        long keepalive = Settings.get(Settings.Key.DB_POOL_KEEPALIVE_MS);
         if (validate >= connect) throw new IllegalStateException("IPN_DB_POOL_VALIDATION_TIMEOUT_MS must be below IPN_DB_POOL_CONNECTION_TIMEOUT_MS");
         if (idle >= lifetime) throw new IllegalStateException("IPN_DB_POOL_IDLE_TIMEOUT_MS must be below IPN_DB_POOL_MAX_LIFETIME_MS");
+        if (keepalive != 0 && (keepalive < 30_000L || keepalive >= lifetime))
+            throw new IllegalStateException("IPN_DB_POOL_KEEPALIVE_MS must be 0 or between 30000 and below IPN_DB_POOL_MAX_LIFETIME_MS");
         config.setMinimumIdle(Math.min(Settings.getInt(Settings.Key.DB_POOL_MIN_IDLE), maxSize));
         config.setConnectionTimeout(connect);
         config.setValidationTimeout(validate);
         config.setIdleTimeout(idle);
         config.setMaxLifetime(lifetime);
+        if (keepalive > 0) config.setKeepaliveTime(keepalive);
         config.setRegisterMbeans(false);
         // A reconnect must not quietly select a database with the wrong trust domain.
         String network=SigningDomain.current().networkId();

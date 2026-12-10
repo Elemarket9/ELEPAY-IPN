@@ -23,7 +23,7 @@ WorkingDirectory=/opt/elepay
 Environment=TMPDIR=/tmp
 EnvironmentFile=/etc/elepay-ipn/network-profile.env
 EnvironmentFile=/etc/elepay-ipn/%i.env
-ExecStart=/usr/bin/java -Djava.io.tmpdir=/tmp -cp /opt/elepay/ipn-app.jar:/opt/elepay/lib/* com.elepay.ipn.app.Ipn $IPN_ROLE_ARGS
+ExecStart=/usr/bin/java -XX:+ExitOnOutOfMemoryError -Djava.io.tmpdir=/tmp -cp /opt/elepay/ipn-app.jar:/opt/elepay/lib/* com.elepay.ipn.app.Ipn $IPN_ROLE_ARGS
 
 Restart=on-failure
 RestartSec=5s
