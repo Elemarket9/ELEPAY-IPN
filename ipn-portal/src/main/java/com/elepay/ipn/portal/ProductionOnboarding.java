@@ -16,7 +16,8 @@ public final class ProductionOnboarding {
     private ProductionOnboarding(){}
     public static void main(String[] args)throws Exception{
         Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());
-        for(String k:System.getenv().keySet())if(k.endsWith("_DB_URL")||k.equals("IPN_OWNER_URL"))
+        for(String k:System.getenv().keySet())if(k.endsWith("_DB_URL")||k.endsWith("_DB_USER")||k.endsWith("_DB_PASSWORD")||
+            k.endsWith("_DB_PASSWORD_FILE")||k.startsWith("IPN_OWNER_"))
             throw new IllegalStateException("onboarding tools must not receive database credentials");
         if(args.length==0)throw new IllegalArgumentException("challenge | request | verify | attest | review-handoff");
         var domain=SigningDomain.current();Instant now=Instant.now();
@@ -24,7 +25,7 @@ public final class ProductionOnboarding {
             case "challenge" -> {
                 if(args.length!=6)throw new IllegalArgumentException("challenge PARTICIPANT KEY_ID APPROVED_TICKET EXPIRES OUTPUT");
                 Instant expires=Instant.parse(args[4]);
-                if(!now.isBefore(expires)||expires.isAfter(now.plus(Duration.ofDays(7))))throw new IllegalArgumentException("challenge expiry");
+                if(!now.isBefore(expires)||expires.isAfter(now.plus(Duration.ofDays(Settings.get(Settings.Key.ONBOARDING_CHALLENGE_TTL_DAYS)))))throw new IllegalArgumentException("challenge expiry");
                 var challenge=new OnboardingRequest.Challenge(UUID.randomUUID(),args[1],args[2],args[3],expires);
                 writeNew(Path.of(args[5]),challenge.encode(domain));
             }

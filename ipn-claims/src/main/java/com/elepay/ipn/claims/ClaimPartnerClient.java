@@ -2,6 +2,7 @@ package com.elepay.ipn.claims;
 
 import com.elepay.ipn.kernel.Money;
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.proof.ParticipantClient;
 import com.elepay.ipn.proof.ParticipantClient.Operation;
 import java.io.IOException;
@@ -115,13 +116,13 @@ public final class ClaimPartnerClient {
     private static final String UUID_FIELD="[0-9a-f-]{36}", INSTANT="[0-9TZ:.-]{1,40}";
     private static final Pattern STATUS=Pattern.compile(
         "\\{\"claimId\":\"("+UUID_FIELD+")\",\"attemptId\":\"("+UUID_FIELD+")\",\"receiver\":\"([A-Za-z0-9][A-Za-z0-9_-]{0,31})\","+
-        "\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\"GHS\",\"route\":\"(LOCAL|INTERBANK)\",\"state\":\"([A-Z_]{1,40})\","+
+        "\"amount\":\"([0-9]{1,16}\\.[0-9]{4})\",\"currency\":\""+Pattern.quote(Settings.settlementCurrency())+"\",\"route\":\"(LOCAL|INTERBANK)\",\"state\":\"([A-Z_]{1,40})\","+
         "\"usableUntil\":(null|\""+INSTANT+"\"),\"paidAt\":(null|\""+INSTANT+"\")\\}");
     /** Only use with a response authenticated by ParticipantClient.send; this parser is not a signature verifier. */
     public static Optional<AttemptStatus> parseVerifiedStatus(ParticipantClient.VerifiedResponse reply,AttemptReference expected)throws IOException{
         byte[] body=reply.body();
         if(reply.status()==404&&Arrays.equals(body,"{\"error\":\"not_found\"}".getBytes(StandardCharsets.US_ASCII)))return Optional.empty();
-        if(reply.status()!=200||body.length>4096)throw new IOException("claim status unavailable");
+        if(reply.status()!=200||body.length>Settings.getInt(Settings.Key.CLIENT_MAX_REPLY_BYTES))throw new IOException("claim status unavailable");
         var m=STATUS.matcher(new String(body,StandardCharsets.US_ASCII));
         if(!m.matches())throw new IOException("invalid claim status contract");
         try{

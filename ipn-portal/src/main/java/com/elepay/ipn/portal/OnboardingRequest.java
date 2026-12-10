@@ -4,6 +4,7 @@ import com.elepay.ipn.proof.*;
 
 import com.elepay.ipn.kernel.HybridVerifier;
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.SigningDomain;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
@@ -43,7 +44,7 @@ public final class OnboardingRequest {
     }
     public static byte[] statement(Challenge c,SigningDomain domain,PublicKey pq,PublicKey ec,String cert,Instant from,Instant until,Instant issued){
         if(cert==null||!cert.matches("[0-9a-f]{64}")||!from.isBefore(until)||
-            until.isAfter(from.plus(Duration.ofDays(90)))||issued.isBefore(from)||!issued.isBefore(until)||!issued.isBefore(c.expires()))
+            until.isAfter(from.plus(Duration.ofDays(Settings.get(Settings.Key.ONBOARDING_KEY_MAX_VALIDITY_DAYS))))||issued.isBefore(from)||!issued.isBefore(until)||!issued.isBefore(c.expires()))
             throw new IllegalArgumentException("requested validity or certificate fingerprint");
         return String.join("\n",domain.statement("ONBOARDING-PROOF"),b64(c.encode(domain).getBytes(StandardCharsets.US_ASCII)),
             b64(pq.getEncoded()),b64(ec.getEncoded()),cert,from.toString(),until.toString(),issued.toString()).getBytes(StandardCharsets.US_ASCII);

@@ -162,7 +162,7 @@ public final class NativeParticipantApi {
                 var paid=r.getObject("paid_at",java.time.OffsetDateTime.class);
                 return new Reply(200,"{\"claimId\":"+quote(r.getString("claim_id"))+",\"attemptId\":"+quote(attempt.toString())
                     +",\"receiver\":"+quote(r.getString("receiver"))+",\"amount\":"+quote(r.getBigDecimal("amount").toPlainString())
-                    +",\"currency\":\"GHS\",\"route\":"+quote(r.getString("route"))+",\"state\":"+quote(r.getString("state"))
+                    +",\"currency\":"+quote(Settings.settlementCurrency())+",\"route\":"+quote(r.getString("route"))+",\"state\":"+quote(r.getString("state"))
                     +",\"usableUntil\":"+quote(until==null?null:until.toInstant().toString())
                     +",\"paidAt\":"+quote(paid==null?null:paid.toInstant().toString())+"}");
             }
@@ -179,7 +179,7 @@ public final class NativeParticipantApi {
                 String state=r.getString("state");
                 return new Reply(200,"{\"claimId\":"+quote(r.getString("claim_id"))+",\"attemptId\":"+quote(attempt.toString())+
                     ",\"receiver\":"+quote(r.getString("receiver"))+",\"amount\":"+quote(r.getBigDecimal("amount").toPlainString())+
-                    ",\"currency\":\"GHS\",\"intentDigest\":"+quote(r.getString("intent_digest"))+",\"accountDigest\":"+quote(r.getString("account_digest"))+
+                    ",\"currency\":"+quote(Settings.settlementCurrency())+",\"intentDigest\":"+quote(r.getString("intent_digest"))+",\"accountDigest\":"+quote(r.getString("account_digest"))+
                     ",\"identityReference\":"+quote(r.getString("identity_reference"))+",\"ownershipReference\":"+quote(r.getString("ownership_reference"))+
                     ",\"dispatchedAt\":"+quote(r.getObject("dispatched_at",java.time.OffsetDateTime.class).toInstant().toString())+
                     ",\"postUntil\":"+quote(deadline==null?null:deadline.toInstant().toString())+
@@ -219,7 +219,7 @@ public final class NativeParticipantApi {
                     out.append("{\"sequence\":").append(next).append(",\"transferId\":").append(quote(r.getString("transfer")))
                         .append(",\"kind\":").append(quote(r.getString("kind"))).append(",\"sender\":").append(quote(r.getString("sender")))
                         .append(",\"receiver\":").append(quote(r.getString("receiver"))).append(",\"amount\":").append(quote(r.getBigDecimal("amount").toPlainString()))
-                        .append(",\"currency\":\"GHS\"}");
+                        .append(",\"currency\":").append(quote(Settings.settlementCurrency())).append('}');
                 }
             }
         }
@@ -308,7 +308,7 @@ public final class NativeParticipantApi {
                     out.append("{\"sequence\":").append(next).append(",\"kind\":").append(quote(r.getString("kind")))
                         .append(",\"available\":").append(quote(r.getBigDecimal("available").toPlainString()))
                         .append(",\"floor\":").append(quote(r.getBigDecimal("floor").toPlainString()))
-                        .append(",\"currency\":\"GHS\",\"raisedAt\":").append(quote(r.getObject("raised_at",java.time.OffsetDateTime.class).toInstant().toString())).append("}");
+                        .append(",\"currency\":").append(quote(Settings.settlementCurrency())).append(",\"raisedAt\":").append(quote(r.getObject("raised_at",java.time.OffsetDateTime.class).toInstant().toString())).append("}");
                 }
             }
         }
@@ -324,7 +324,7 @@ public final class NativeParticipantApi {
                     out.append("{\"sequence\":").append(next).append(",\"transferId\":").append(quote(r.getString("transfer")))
                         .append(",\"reason\":").append(quote(r.getString("reason")))
                         .append(",\"amount\":").append(quote(r.getBigDecimal("amount").toPlainString()))
-                        .append(",\"currency\":\"GHS\",\"action\":\"BANK_REVIEW\",\"reviewState\":").append(quote(r.getString("review_state"))).append(",\"paymentDigest\":").append(quote(r.getString("payment_digest"))).append("}");
+                        .append(",\"currency\":").append(quote(Settings.settlementCurrency())).append(",\"action\":\"BANK_REVIEW\",\"reviewState\":").append(quote(r.getString("review_state"))).append(",\"paymentDigest\":").append(quote(r.getString("payment_digest"))).append("}");
                 }
             }
         }
@@ -348,7 +348,7 @@ public final class NativeParticipantApi {
             p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
             try(var r=p.executeQuery()){
                 if(!r.next())return missing();
-                return new Reply(200,"{\"currency\":\"GHS\",\"available\":"+quote(r.getBigDecimal("available").toPlainString())
+                return new Reply(200,"{\"currency\":"+quote(Settings.settlementCurrency())+",\"available\":"+quote(r.getBigDecimal("available").toPlainString())
                     +",\"reserved\":"+quote(r.getBigDecimal("reserved").toPlainString())+",\"lowLiquidity\":"+r.getBoolean("low")
                     +",\"openTransfers\":"+r.getLong("open_transfers")+",\"oldestPending\":"+quote(r.getString("oldest_pending"))+"}");
             }

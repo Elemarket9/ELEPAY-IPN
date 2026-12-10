@@ -1,0 +1,163 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: finality-production
+  namespace: elepay-ipn
+  labels:
+    app.kubernetes.io/name: finality-production
+    app.kubernetes.io/part-of: elepay-ipn
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: finality-production
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: finality-production
+        app.kubernetes.io/part-of: elepay-ipn
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: prepare-secrets
+          image: ghcr.io/elemarket9/elepay-ipn:latest
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              umask 077
+              for f in /var/run/k8s-secrets/*; do
+                [ -f "$f" ] || continue
+                cp -L "$f" "/run/ipn/secrets/$(basename "$f")"
+                chmod 0400 "/run/ipn/secrets/$(basename "$f")"
+              done
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: k8s-secrets
+              mountPath: /var/run/k8s-secrets
+              readOnly: true
+            - name: runtime-secrets
+              mountPath: /run/ipn/secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      containers:
+        - name: finality-production
+          image: ghcr.io/elemarket9/elepay-ipn:latest
+          args: ["finality-production"]
+          envFrom:
+            - configMapRef:
+                name: elepay-ipn-network-profile
+            - configMapRef:
+                name: elepay-ipn-db-tunables
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: IPN_HEALTH_BIND
+              value: "$(POD_IP)"
+            - name: IPN_FINALITY_DB_URL
+              value: "jdbc:postgresql://pg-primary.ipn.internal:5432/elepay_ipn?sslmode=verify-full&sslrootcert=/etc/elepay-ipn/certs/db-ca.crt&targetServerType=primary&ApplicationName=ipn-finality"
+            - name: IPN_FINALITY_DB_USER
+              value: "svc_finality"
+            - name: IPN_FINALITY_DB_PASSWORD_FILE
+              value: "/run/ipn/secrets/finality-db.pw"
+            - name: IPN_FINALITY_BACKEND
+              value: "pkcs11"
+            - name: IPN_FINALITY_KEY_ID
+              value: "finality-key-01"
+            - name: IPN_FINALITY_PKCS11_CONFIG
+              value: "/etc/elepay-ipn/hsm/pkcs11.cfg"
+            - name: IPN_FINALITY_PKCS11_PIN_FILE
+              value: "/run/ipn/secrets/finality-hsm.pin"
+            - name: IPN_FINALITY_PQ_ALIAS
+              value: "ipn-finality-mldsa65"
+            - name: IPN_FINALITY_EC_ALIAS
+              value: "ipn-finality-ecp256"
+          ports:
+            - name: health
+              containerPort: 9090
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: runtime-secrets
+              mountPath: /run/ipn/secrets
+              readOnly: true
+            - name: certs
+              mountPath: /etc/elepay-ipn/certs
+              readOnly: true
+            - name: hsm-config
+              mountPath: /etc/elepay-ipn/hsm
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        - name: k8s-secrets
+          secret:
+            secretName: finality-production-secrets
+            defaultMode: 0440
+        - name: runtime-secrets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: certs
+          configMap:
+            name: elepay-ipn-ca-bundle
+        - name: hsm-config
+          configMap:
+            name: elepay-ipn-hsm-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

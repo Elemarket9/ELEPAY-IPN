@@ -3,6 +3,7 @@ package com.elepay.ipn.portal;
 import com.elepay.ipn.proof.*;
 
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.Settings;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
@@ -62,7 +63,7 @@ public final class DeveloperIntegration {
         ParticipantProtocol.validateBody("ipn.directory.list",body);
         // Single fixed native operation. The production caller verifies both response signatures, freshness and correlation.
         var result=transport.read(ParticipantClient.Operation.DIRECTORY,body);
-        if(result==null||result.status()!=200||result.body().length==0||result.body().length>1_048_576)
+        if(result==null||result.status()!=200||result.body().length==0||result.body().length>Settings.getInt(Settings.Key.CLIENT_MAX_REPLY_BYTES))
             throw new java.io.IOException("verified directory response unavailable");
         return prefix(scope,reference,participant,ingressKey,clock.instant(),"connection")+
             ",\"outcome\":\"VERIFIED_DIRECTORY_RESPONSE\"}";

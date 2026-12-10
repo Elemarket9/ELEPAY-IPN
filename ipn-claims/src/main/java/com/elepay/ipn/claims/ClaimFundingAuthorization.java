@@ -34,7 +34,7 @@ public final class ClaimFundingAuthorization {
             TrustAnchor anchor,SigningDomain domain,Instant now)throws GeneralSecurityException{
         if(!intent.id().equals(r.claim())||!intent.sponsor().equals(r.sponsor())||!intent.digest(domain).equals(r.intentDigest())||
             !keys.participant().equals(r.sponsor())||!keys.keyId().equals(r.keyId())||!now.isBefore(intent.expiresAt())||
-            r.issued().isAfter(now)||!attestation.signedBy(anchor)||
+            r.issued().isAfter(now)||!attestation.signedBy(anchor,domain)||
             !attestation.covers(r.sponsor(),r.keyId(),keys.mlDsa(),keys.ecdsa(),r.issued())||
             !attestation.covers(r.sponsor(),r.keyId(),keys.mlDsa(),keys.ecdsa(),now))return false;
         return new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC),domain).verify(r.sponsor(),keys,

@@ -18,6 +18,32 @@ import java.util.concurrent.*;
 /** Private, one named human / one governance database role. No browser TLS or staff password accepted here. */
 public final class GovernanceConnector {
     private GovernanceConnector(){}
+    static final class RateLimiter {
+        private final int limit;
+        private long windowStart;
+        private int used;
+        RateLimiter(int limit){
+            if(limit<1)throw new IllegalArgumentException("requestsPerSecond");
+            this.limit=limit;this.windowStart=System.nanoTime();
+        }
+        synchronized boolean allow(){return allow(System.nanoTime());}
+        synchronized boolean allow(long nowNanos){
+            if(nowNanos-windowStart>=TimeUnit.SECONDS.toNanos(1)){windowStart=nowNanos;used=0;}
+            if(used>=limit)return false;
+            used++;return true;
+        }
+    }
+    static void shutdown(HttpsServer server,ExecutorService exec,int drainSeconds){
+        int seconds=Math.max(1,drainSeconds);
+        server.stop(seconds);
+        exec.shutdown();
+        try{
+            if(!exec.awaitTermination(seconds,TimeUnit.SECONDS))exec.shutdownNow();
+        }catch(InterruptedException interrupted){
+            exec.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
     private static final Set<String> READS=Set.of("review","recovery-status","lifecycle-status","fee-statement","daily-statistics","tiered-participation");
     private static final Map<String,Set<String>> ALLOWED=Map.of(
         "ipn_emergency",Set.of("pause","disable-gateway","revoke-ingress","revoke-response","recovery-begin","recovery-status","lifecycle-status"),
@@ -42,7 +68,15 @@ public final class GovernanceConnector {
         try(var c=source.getConnection()){SigningDomain.current().requireDatabase(c);identity(c,login,role);}
         String authority=get(cfg,"host.authority");
         var address=InetAddress.getByName(get(cfg,"bind.address"));if(address.isAnyLocalAddress())throw new IllegalArgumentException("explicit bind required");
-        int port=number(cfg,"bind.port",1,65535),workers=number(cfg,"workers",1,32),queue=number(cfg,"queue",1,128);
+        int port=number(cfg,"bind.port",1,65535);
+        int workers=number(cfg,"workers",1,Math.toIntExact(Settings.Key.PLATFORM_WORKERS.max()));
+        int queue=number(cfg,"queue",1,Math.toIntExact(Settings.Key.GATEWAY_QUEUE.max()));
+        int requestsPerSecond=optionalNumber(cfg,"requestsPerSecond",Settings.getInt(Settings.Key.GATEWAY_REQUESTS_PER_SECOND),
+            Math.toIntExact(Settings.Key.GATEWAY_REQUESTS_PER_SECOND.min()),Math.toIntExact(Settings.Key.GATEWAY_REQUESTS_PER_SECOND.max()));
+        int maxCommandBytes=optionalNumber(cfg,"maxCommandBytes",2048,512,ProtocolLimits.MAX_MESSAGE_BYTES);
+        int maxReplyBytes=optionalNumber(cfg,"maxReplyBytes",Settings.getInt(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES),
+            Math.toIntExact(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES.min()),Math.toIntExact(Settings.Key.EVIDENCE_MAX_PAYLOAD_BYTES.max()));
+        var limiter=new RateLimiter(requestsPerSecond);
         for(String name:List.of("maxReqTime","maxRspTime","maxReqHeaders","maxConnections"))
             System.setProperty("sun.net.httpserver."+name,Integer.toString(number(cfg,name,1,4096)));
         var server=HttpsServer.create(new InetSocketAddress(address,port),queue);
@@ -63,7 +97,8 @@ public final class GovernanceConnector {
                     x.getRequestURI().getRawQuery()!=null||!"text/plain".equals(x.getRequestHeaders().getFirst("Content-Type"))){
                     send(x,403,"{}");return;
                 }
-                byte[] raw=x.getRequestBody().readNBytes(2049);if(raw.length>2048){send(x,400,"{}");return;}
+                if(!limiter.allow()){send(x,429,"{}");return;}
+                byte[] raw=x.getRequestBody().readNBytes(maxCommandBytes+1);if(raw.length>maxCommandBytes){send(x,400,"{}");return;}
                 String[] a=new String(raw,StandardCharsets.US_ASCII).split("\\|",-1);
                 if(a.length!=8||!staff.equals(a[1])
                     ||!MessageDigest.isEqual(staffPin.getBytes(StandardCharsets.US_ASCII),a[2].getBytes(StandardCharsets.US_ASCII))
@@ -78,7 +113,7 @@ public final class GovernanceConnector {
                         Settings.applyTransactionTimeouts(c);SigningDomain.current().requireDatabase(c);identity(c,login,role);
                         Object value=execute(c,op,reference,target,detail);
                         String output=ReportRows.supports(op)?ReportRows.encode(op,(List<?>)value):String.valueOf(value);
-                        if(output.getBytes(StandardCharsets.UTF_8).length>262144)throw new IOException("result too large; narrow report period");
+                        if(output.getBytes(StandardCharsets.UTF_8).length>maxReplyBytes)throw new IOException("result too large; narrow report period");
                         c.commit();
                         System.out.println("GOVERNANCE_PORTAL "+Instant.now()+" login="+login+" operation="+op+" request="+request);
                         send(x,200,result(scope,op,request,write?"COMMITTED":"READ",output));
@@ -95,7 +130,8 @@ public final class GovernanceConnector {
             }
             finally{exchange.close();}
         });
-        Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);exec.shutdownNow();}));server.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(()->shutdown(server,exec,Settings.getInt(Settings.Key.HTTP_SHUTDOWN_DRAIN_SECONDS)),"governance-connector-shutdown"));
+        server.start();
         System.out.println("Private named governance connector listening");
     }
     static void validate(String op,String ref,String target,String detail){
@@ -116,7 +152,7 @@ public final class GovernanceConnector {
             case "recovery-status","lifecycle-status","tiered-participation" -> {empty(ref);empty(target);empty(detail);}
             case "fee-statement","daily-statistics" -> {
                 var from=LocalDate.parse(ref);var to=LocalDate.parse(target);
-                if(to.isBefore(from)||java.time.temporal.ChronoUnit.DAYS.between(from,to)>365)throw new IllegalArgumentException("report period");
+                if(to.isBefore(from)||java.time.temporal.ChronoUnit.DAYS.between(from,to)>Settings.get(Settings.Key.STATISTICS_MAX_PERIOD_DAYS))throw new IllegalArgumentException("report period");
                 empty(detail);
             }
             default -> throw new IllegalArgumentException("unknown action");
@@ -181,10 +217,16 @@ public final class GovernanceConnector {
     }
     private static void send(HttpExchange x,int code,String body)throws IOException{
         byte[] bytes=body.getBytes(StandardCharsets.UTF_8);x.getResponseHeaders().set("Content-Type","application/json");
-        x.getResponseHeaders().set("Cache-Control","no-store");x.sendResponseHeaders(code,bytes.length);x.getResponseBody().write(bytes);
+        x.getResponseHeaders().set("Cache-Control","no-store");x.getResponseHeaders().set("X-Content-Type-Options","nosniff");
+        x.sendResponseHeaders(code,bytes.length);x.getResponseBody().write(bytes);
     }
     private static String get(Properties p,String key){String v=p.getProperty(key);if(v==null||v.isBlank())throw new IllegalArgumentException("missing "+key);return v;}
     private static int number(Properties p,String key,int min,int max){int n=Integer.parseInt(get(p,key));if(n<min||n>max)throw new IllegalArgumentException(key);return n;}
+    private static int optionalNumber(Properties p,String key,int defaultValue,int min,int max){
+        String v=p.getProperty(key);
+        if(v==null||v.isBlank())return defaultValue;
+        int n=Integer.parseInt(v.strip());if(n<min||n>max)throw new IllegalArgumentException(key);return n;
+    }
     private static SSLContext tls(Properties p)throws Exception{
         char[] kp=SecretFiles.readChars(Path.of(get(p,"tls.key.password.file"))),tp=SecretFiles.readChars(Path.of(get(p,"tls.trust.password.file")));
         try{

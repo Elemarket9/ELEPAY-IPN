@@ -6,19 +6,19 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 
-/** Partner quotes are GHS per unit of source currency. No customer identifier is sent to an FX provider. */
+/** Partner quotes are domestic settlement currency per unit of source currency. No customer identifier is sent to an FX provider. */
 public final class ClaimFxQuote{
     private ClaimFxQuote(){}
     public record Request(UUID quote,UUID claim,String platform,UUID platformReference,String sponsor,String currency,BigDecimal sourceAmount){
         public Request{
             Objects.requireNonNull(quote);Objects.requireNonNull(claim);Objects.requireNonNull(platformReference);
             ParticipantProtocol.validateActor(platform);ParticipantProtocol.validateActor(sponsor);
-            if(currency==null||!currency.matches("[A-Z]{3}")||currency.equals("GHS"))throw new IllegalArgumentException("source currency");
+            if(currency==null||!currency.matches("[A-Z]{3}")||currency.equals(Settings.settlementCurrency()))throw new IllegalArgumentException("source currency");
             sourceAmount=decimal(sourceAmount,4);
         }
         public byte[] statement(SigningDomain d){
             return String.join("\n",d.statement("CLAIM-FX-REQUEST"),quote.toString(),claim.toString(),platform,platformReference.toString(),
-                sponsor,currency,"GHS",sourceAmount.toPlainString()).getBytes(StandardCharsets.US_ASCII);
+                sponsor,currency,Settings.settlementCurrency(),sourceAmount.toPlainString()).getBytes(StandardCharsets.US_ASCII);
         }
     }
     public record Offer(String partner,String keyId,UUID partnerReference,BigDecimal rate,Instant issued,Instant expires,byte[] pq,byte[] ec){

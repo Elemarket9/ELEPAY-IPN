@@ -50,7 +50,12 @@ public final class WitnessLog {
         String line="{\"at\":\""+Instant.now()+"\",\"sequence\":"+c.sequence()+",\"head\":\""+c.head()+"\",\"fundings\":"+c.fundings()
             +",\"fundingsDigest\":\""+c.fundingsDigest()+"\",\"alarms\":"+alarms
             +(c.shards().isEmpty()?"":",\"shards\":\""+c.shards()+"\"")+",\"previous\":\""+last+"\"}";
+        boolean created=!Files.exists(file);
         Files.writeString(file,line+"\n",StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.APPEND,StandardOpenOption.SYNC);
+        if(created){
+            try{Files.setPosixFilePermissions(file,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));}
+            catch(UnsupportedOperationException ignored){}
+        }
         last=sha256(line);lastCheckpoint=c;lastAlarms=alarms;
     }
 

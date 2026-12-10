@@ -184,7 +184,7 @@ public final class JdbcClearingStore {
 
     public List<Event> events(String actor, long after, int limit) throws SQLException {
         participant(actor);
-        if (after < 0 || limit < 1 || limit > 100) throw new ClearingException("invalid_event_cursor");
+        if (after < 0 || limit < 1 || limit > Settings.getInt(Settings.Key.EVENT_PAGE_LIMIT)) throw new ClearingException("invalid_event_cursor");
         return transact(true,c -> List.copyOf(query(c, """
                 SELECT sequence,transfer,kind,sender,receiver,amount,emitted_at
                 FROM participant_event WHERE recipient=? AND sequence>?
@@ -196,14 +196,16 @@ public final class JdbcClearingStore {
 
     /** Moves expired transfers to inquiry. It does not credit or release any funds. */
     public int markOverdue(int limit) throws SQLException {
-        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("expiry batch limit must be 1–1000");
+        long maxBatch = Settings.Key.OVERDUE_SWEEP_BATCH.max();
+        if (limit < 1 || limit > maxBatch) throw new IllegalArgumentException("expiry batch limit must be 1–" + maxBatch);
         return transact(false, c -> one(c,"SELECT ipn_mark_overdue(?)",rs -> rs.getInt(1),limit));
     }
 
     /** Participant-scoped pass for an existing clearing worker. No monetary mutation. */
     public int markOverdue(String sender, int limit) throws SQLException {
         participant(sender);
-        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("expiry batch limit must be 1–1000");
+        long maxBatch = Settings.Key.OVERDUE_SWEEP_BATCH.max();
+        if (limit < 1 || limit > maxBatch) throw new IllegalArgumentException("expiry batch limit must be 1–" + maxBatch);
         return transact(false, c -> one(c,"SELECT ipn_mark_overdue(?,?)",rs -> rs.getInt(1),sender,limit));
     }
 
@@ -216,8 +218,10 @@ public final class JdbcClearingStore {
      * and a failure in one bank's pass (a lock timeout, say) does not stop the rest. No balance changes.
      */
     public SweepResult sweepOverdueBySender(int batch, int passes) throws SQLException {
-        if (batch < 1 || batch > 1000) throw new IllegalArgumentException("expiry batch limit must be 1–1000");
-        if (passes < 1 || passes > 1000) throw new IllegalArgumentException("sweep passes must be 1–1000");
+        long maxBatch = Settings.Key.OVERDUE_SWEEP_BATCH.max();
+        long maxPasses = Settings.Key.OVERDUE_SWEEP_PASSES.max();
+        if (batch < 1 || batch > maxBatch) throw new IllegalArgumentException("expiry batch limit must be 1–" + maxBatch);
+        if (passes < 1 || passes > maxPasses) throw new IllegalArgumentException("sweep passes must be 1–" + maxPasses);
         int moved = 0; var failed = new java.util.TreeSet<String>();
         for (int pass = 0; pass < passes; pass++) {
             var senders = transact(true, c -> {
@@ -243,7 +247,7 @@ public final class JdbcClearingStore {
 
     /** Read-side independent validation against a consistent database snapshot. See {@link Reconciliation}. */
     public boolean reconcile() throws SQLException {
-        return transact(true, Reconciliation::check);
+        return transact(true, Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS, Reconciliation::check);
     }
 
     private static void participant(String actor) {
@@ -301,24 +305,51 @@ public final class JdbcClearingStore {
     }
 
     private <T> T transact(boolean readOnly, Work<T> work) throws SQLException {
+        return transact(readOnly, Settings.Key.DB_STATEMENT_TIMEOUT_MS, work);
+    }
+
+    private <T> T transact(boolean readOnly, Settings.Key statementTimeout, Work<T> work) throws SQLException {
         if(!readOnly)Settings.requireOperationalMode();
         if(boundConnection!=null){
             if(!readOnly)com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(boundConnection);
             return work.run(boundConnection);
         }
         try (Connection c = source.getConnection()) {
-            c.setReadOnly(readOnly);
-            c.setTransactionIsolation(readOnly ? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_READ_COMMITTED);
-            c.setAutoCommit(false);
+            int prevNetworkTimeout = -1;
+            boolean adjustedNetworkTimeout = false;
+            if (statementTimeout != Settings.Key.DB_STATEMENT_TIMEOUT_MS) {
+                try {
+                    prevNetworkTimeout = c.getNetworkTimeout();
+                    long target = Settings.get(statementTimeout) + Settings.get(Settings.Key.DB_SOCKET_TIMEOUT_SECONDS) * 1000L;
+                    int targetNetworkTimeout = (int) Math.min(Integer.MAX_VALUE, target);
+                    if (prevNetworkTimeout > 0 && targetNetworkTimeout > prevNetworkTimeout) {
+                        c.setNetworkTimeout(Runnable::run, targetNetworkTimeout);
+                        adjustedNetworkTimeout = true;
+                    }
+                } catch (java.sql.SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+                }
+            }
             try {
-                Settings.applyTransactionTimeouts(c);
-                if(!readOnly)com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
-                T answer = work.run(c);
-                c.commit();
-                return answer;
-            } catch (SQLException | RuntimeException | Error e) {
-                try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
-                throw e;
+                c.setReadOnly(readOnly);
+                c.setTransactionIsolation(readOnly ? Connection.TRANSACTION_REPEATABLE_READ : Connection.TRANSACTION_READ_COMMITTED);
+                c.setAutoCommit(false);
+                try {
+                    Settings.applyTransactionTimeouts(c, Settings.Key.DB_LOCK_TIMEOUT_MS, statementTimeout);
+                    if(!readOnly)com.elepay.ipn.kernel.SigningDomain.current().requireDatabase(c);
+                    T answer = work.run(c);
+                    c.commit();
+                    return answer;
+                } catch (SQLException | RuntimeException | Error e) {
+                    try { c.rollback(); } catch (SQLException rollback) { e.addSuppressed(rollback); }
+                    throw e;
+                }
+            } finally {
+                if (adjustedNetworkTimeout) {
+                    try {
+                        c.setNetworkTimeout(Runnable::run, prevNetworkTimeout);
+                    } catch (SQLException | UnsupportedOperationException ignored) {
+                    }
+                }
             }
         }
     }

@@ -100,40 +100,63 @@ public final class SponsorFundingService {
         var domain=SigningDomain.current();
         var anchor=TrustAnchor.load(PlatformClaimService.req(p,"anchor.key.id"),Path.of(PlatformClaimService.req(p,"anchor.pq.file")),
             Path.of(PlatformClaimService.req(p,"anchor.ec.file")));
-        var db=Database.dataSource(prefix);
+        String bind=PlatformClaimService.req(p,"bind.host");
+        if(!bind.matches("[0-9a-fA-F:.]+"))throw new IllegalArgumentException("literal private bind required");
+        InetAddress address=InetAddress.getByName(bind);
+        if(!HealthServer.isNonLoopbackPrivateBind(address))
+            throw new IllegalArgumentException("explicit private interface required");
+        int port=PlatformClaimService.integer(p,"bind.port",1,65535);
+        int workers=PlatformClaimService.integerOrDefault(p,"workers",Settings.getInt(Settings.Key.SPONSOR_WORKERS),
+            (int)Settings.Key.SPONSOR_WORKERS.min(),(int)Settings.Key.SPONSOR_WORKERS.max());
+        int queue=PlatformClaimService.integerOrDefault(p,"queue",Settings.getInt(Settings.Key.GATEWAY_QUEUE),
+            (int)Settings.Key.GATEWAY_QUEUE.min(),(int)Settings.Key.GATEWAY_QUEUE.max());
+        int rate=PlatformClaimService.integerOrDefault(p,"requests.per.second",Settings.getInt(Settings.Key.GATEWAY_REQUESTS_PER_SECOND),
+            (int)Settings.Key.GATEWAY_REQUESTS_PER_SECOND.min(),(int)Settings.Key.GATEWAY_REQUESTS_PER_SECOND.max());
+        System.setProperty("sun.net.httpserver.maxReqTime",Long.toString(Settings.get(Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS)));
+        System.setProperty("sun.net.httpserver.maxRspTime",Long.toString(Settings.get(Settings.Key.GATEWAY_RESPONSE_DEADLINE_SECONDS)));
+        System.setProperty("sun.net.httpserver.idleInterval",Long.toString(Settings.get(Settings.Key.GATEWAY_IDLE_SECONDS)));
+        System.setProperty("sun.net.httpserver.maxReqHeaders",Long.toString(Settings.get(Settings.Key.GATEWAY_MAX_HEADERS)));
+        var tls=PlatformClaimService.tls(p);
+        var stop=new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
+        try(var db=Database.pooled(prefix,"sponsor-funding",workers)){
+            checkAuthorityRole(db,domain);
+            var authority=new ClaimFundingAuthority(db,domain,anchor);
+            var fxExecution=new FxExecutionAuthority(db,domain,anchor);
+            var reads=new SponsorFundingReads(db,domain);
+            var server=HttpsServer.create(new InetSocketAddress(address,port),queue);
+            server.setHttpsConfigurator(new HttpsConfigurator(tls){
+                @Override public void configure(HttpsParameters params){
+                    var v=tls.getDefaultSSLParameters();v.setProtocols(new String[]{"TLSv1.3"});v.setNeedClientAuth(true);params.setSSLParameters(v);
+                }
+            });
+            var executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),new ThreadPoolExecutor.AbortPolicy());
+            server.setExecutor(executor);
+            var limiter=new Rate(rate);
+            server.createContext("/",e->handle(e,sponsor,pin,limiter,authority,fxExecution,reads));
+            server.start();
+            try(var health=HealthServer.startIfConfigured("sponsor-funding",Map.of(
+                "database",HealthServer.database(db),"privileges",()->checkAuthorityRole(db,domain)),()->Database.poolMetrics(db))){
+                if(health!=null)System.out.println("Sponsor funding health endpoint active on port "+health.port());
+                try{stop.await();}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
+                finally{
+                    int drain=Settings.getInt(Settings.Key.HTTP_SHUTDOWN_DRAIN_SECONDS);
+                    server.stop(drain);
+                    executor.shutdown();
+                    try{if(!executor.awaitTermination(drain,TimeUnit.SECONDS))executor.shutdownNow();}
+                    catch(InterruptedException interrupted){executor.shutdownNow();Thread.currentThread().interrupt();}
+                }
+            }
+        }
+    }
+    private static void checkAuthorityRole(javax.sql.DataSource db,SigningDomain domain)throws java.sql.SQLException{
         try(var c=db.getConnection();var s=c.createStatement()){
             domain.requireDatabase(c);s.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var r=s.executeQuery("SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')")){
                 if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("independent authority role required");
             }
         }
-        var authority=new ClaimFundingAuthority(db,domain,anchor);
-        var fxExecution=new FxExecutionAuthority(db,domain,anchor);
-        var reads=new SponsorFundingReads(db,domain);
-        String bind=PlatformClaimService.req(p,"bind.host");
-        if(!bind.matches("[0-9a-fA-F:.]+"))throw new IllegalArgumentException("literal private bind required");
-        InetAddress address=InetAddress.getByName(bind);
-        if(address.isAnyLocalAddress()||address.isLoopbackAddress()||!address.isSiteLocalAddress())
-            throw new IllegalArgumentException("explicit private interface required");
-        int port=PlatformClaimService.integer(p,"bind.port",1,65535),workers=PlatformClaimService.integer(p,"workers",1,8),
-            queue=PlatformClaimService.integer(p,"queue",1,256),rate=PlatformClaimService.integer(p,"requests.per.second",1,10000);
-        System.setProperty("sun.net.httpserver.maxReqTime",Long.toString(Settings.get(Settings.Key.GATEWAY_REQUEST_DEADLINE_SECONDS)));
-        System.setProperty("sun.net.httpserver.maxRspTime",Long.toString(Settings.get(Settings.Key.GATEWAY_RESPONSE_DEADLINE_SECONDS)));
-        System.setProperty("sun.net.httpserver.idleInterval",Long.toString(Settings.get(Settings.Key.GATEWAY_IDLE_SECONDS)));
-        System.setProperty("sun.net.httpserver.maxReqHeaders",Long.toString(Settings.get(Settings.Key.GATEWAY_MAX_HEADERS)));
-        var tls=PlatformClaimService.tls(p);
-        var server=HttpsServer.create(new InetSocketAddress(address,port),queue);
-        server.setHttpsConfigurator(new HttpsConfigurator(tls){
-            @Override public void configure(HttpsParameters params){
-                var v=tls.getDefaultSSLParameters();v.setProtocols(new String[]{"TLSv1.3"});v.setNeedClientAuth(true);params.setSSLParameters(v);
-            }
-        });
-        var executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(queue),new ThreadPoolExecutor.AbortPolicy());
-        server.setExecutor(executor);
-        var limiter=new Rate(rate);
-        server.createContext("/",e->handle(e,sponsor,pin,limiter,authority,fxExecution,reads));
-        Runtime.getRuntime().addShutdownHook(new Thread(()->{server.stop(0);executor.shutdownNow();}));
-        server.start();
     }
     private static void handle(HttpExchange e,String sponsor,String pin,Rate limiter,ClaimFundingAuthority authority,
             FxExecutionAuthority fxExecution,SponsorFundingReads reads)throws IOException{

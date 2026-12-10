@@ -41,7 +41,7 @@ public final class ClaimCreditAuthority {
                             KeyFactory.getInstance("ML-DSA-65").generatePublic(new X509EncodedKeySpec(row.getBytes("ml_dsa"))),
                             KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(row.getBytes("ecdsa"))),
                             instant(row,"valid_from"),instant(row,"valid_until"),false);
-                        if(!receipt.verify(context,keys,KeyAttestation.decode(row.getString("attestation")),anchor,domain,instant(row,"checked_at"),pqs,ecs))
+                        if(!receipt.verify(context,keys,KeyAttestation.decode(row.getString("attestation"),domain),anchor,domain,instant(row,"checked_at"),pqs,ecs))
                             throw new GeneralSecurityException("customer credit evidence rejected");
                     }
                 }

@@ -2,6 +2,7 @@ package com.elepay.ipn.clearing;
 
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
+import com.elepay.ipn.kernel.Settings;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -42,7 +43,7 @@ public final class IsoRecallCases {
     /** Snapshot page, not a reliable event cursor. Re-scan for concurrent inserts. */
     public List<Recall> received(String actor,UUID after,int limit)throws SQLException{
         requireActor(actor);
-        if(limit<1||limit>100)throw new ClearingException("invalid_recall_limit");
+        if(limit<1||limit>Settings.getInt(Settings.Key.EVENT_PAGE_LIMIT))throw new ClearingException("invalid_recall_limit");
         String filter=after==null?"":" AND c.original_uetr>?";
         try(var c=source.getConnection();var p=c.prepareStatement(FIELDS+
                 " WHERE c.recipient=?"+filter+" ORDER BY c.original_uetr LIMIT ?")){

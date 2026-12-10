@@ -46,8 +46,8 @@ public final class ClaimDiscovery{
                     try(var row=p.executeQuery()){
                         if(!row.next())throw new GeneralSecurityException("discovery credentials unavailable");
                         var iv=keys(row,"provider",r.provider(),r.providerKey());var bank=keys(row,"bank",r.institution(),r.institutionKey());
-                        if(!r.verify(authenticatedInstitution,iv,KeyAttestation.decode(row.getString("provider_attestation")),bank,
-                            KeyAttestation.decode(row.getString("bank_attestation")),anchor,domain,instant(row,"checked_at"),
+                        if(!r.verify(authenticatedInstitution,iv,KeyAttestation.decode(row.getString("provider_attestation"),domain),bank,
+                            KeyAttestation.decode(row.getString("bank_attestation"),domain),anchor,domain,instant(row,"checked_at"),
                             Duration.ofSeconds(row.getInt("max_age_seconds")),ips,ies,bps,bes))
                             throw new GeneralSecurityException("discovery proof rejected");
                         limit=row.getInt("page_limit");
@@ -62,8 +62,9 @@ public final class ClaimDiscovery{
                     p.setString(10,r.biometricAt().toString());p.setString(11,r.issued().toString());p.setObject(12,r.identityReference());p.setObject(13,r.bankReference());
                     p.setBytes(14,ips);p.setBytes(15,ies);p.setBytes(16,bps);p.setBytes(17,bes);p.setQueryTimeout(Settings.queryTimeoutSeconds());
                     try(var row=p.executeQuery()){
+                        int hardLimit=Math.max(limit+1,Settings.getInt(Settings.Key.EVENT_PAGE_LIMIT)+1);
                         while(row.next()){
-                            if(summaries.size()>=101)throw new SQLException("discovery page exceeds hard limit");
+                            if(summaries.size()>=hardLimit)throw new SQLException("discovery page exceeds hard limit");
                             summaries.add(new Summary(row.getObject("claim_id",UUID.class),row.getString("platform"),row.getBigDecimal("amount"),
                                 ClaimIntent.Purpose.valueOf(row.getString("purpose")),instant(row,"expires_at"),row.getString("intent_digest")));
                         }

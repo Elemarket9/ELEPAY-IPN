@@ -16,7 +16,7 @@ public final class RegulatoryPublication {
         Settings.requireMode(RuntimeMode.PRODUCTION);RuntimeMode.requireProductionReady(System.getenv());Settings.validate();
         if(args.length!=4)throw new IllegalArgumentException("FROM TO PRIVATE_SIGNER_CONFIG OUTPUT");
         LocalDate from=LocalDate.parse(args[0]),to=LocalDate.parse(args[1]);
-        if(to.isBefore(from)||java.time.temporal.ChronoUnit.DAYS.between(from,to)>365)throw new IllegalArgumentException("period");
+        if(to.isBefore(from)||java.time.temporal.ChronoUnit.DAYS.between(from,to)>Settings.get(Settings.Key.STATISTICS_MAX_PERIOD_DAYS))throw new IllegalArgumentException("period");
         Path cfg=Path.of(args[2]),output=Path.of(args[3]).toAbsolutePath();SecretFiles.requirePrivate(cfg);
         var p=new Properties();try(var in=Files.newInputStream(cfg,LinkOption.NOFOLLOW_LINKS)){p.load(in);}
         String login=Objects.requireNonNull(System.getenv("IPN_GOVERNANCE_DB_USER"));

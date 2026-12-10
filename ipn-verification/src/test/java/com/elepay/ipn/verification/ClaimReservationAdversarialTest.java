@@ -55,6 +55,18 @@ final class ClaimReservationAdversarialTest extends AdversarialFixture {
         assertEquals(0,reserved(BANK).compareTo(new BigDecimal("100")));
         assertEquals(0,total(BANK).compareTo(new BigDecimal("1000")));
         assertEquals(0,scalar(owner,"SELECT sum(admitted) FROM participant_daily_usage WHERE participant='"+BANK+"'").compareTo(new BigDecimal("100")));
+        // camt.052 and camt.053 must account for open prefunded claim holds in reserved balance.
+        var isoProfile=new com.elepay.ipn.iso.IsoProfile();
+        var reports=new com.elepay.ipn.iso.IsoAccountReports(runtime,isoProfile,50);
+        var intraday=reports.report(BANK,0);
+        assertEquals(0,intraday.closing().compareTo(new BigDecimal("1000.00")));
+        assertEquals(0,intraday.available().compareTo(new BigDecimal("900.00")));
+        isoProfile.validate(com.elepay.ipn.iso.IsoAccountReports.REPORT,intraday.xml());
+        assertTrue(new String(intraday.xml(),java.nio.charset.StandardCharsets.UTF_8).contains("reserved "+Settings.settlementCurrency()+" 100.00"));
+        var statement=reports.statement(BANK,0,intraday.through());
+        assertEquals(0,statement.closing().compareTo(new BigDecimal("1000.00")));
+        assertNull(statement.available());
+        isoProfile.validate(com.elepay.ipn.iso.IsoAccountReports.STATEMENT,statement.xml());
         assertEquals("P3407",assertThrows(SQLException.class,()->money.expire(claim.id())).getSQLState());
         var tooMuch=intent("51",Instant.now().plusSeconds(600));
         intake.submit(tooMuch);authority.authorize(request(tooMuch,signer));

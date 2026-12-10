@@ -3,8 +3,10 @@ package com.elepay.ipn.witness;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.AuditLog;
 import com.elepay.ipn.kernel.Database;
+import com.elepay.ipn.kernel.HealthServer;
 import com.elepay.ipn.kernel.ProtocolLimits;
 import com.elepay.ipn.kernel.ResponseSigningBackend;
+import com.elepay.ipn.kernel.RuntimeMode;
 import com.elepay.ipn.kernel.SecretFiles;
 import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.kernel.SigningDomain;
@@ -14,15 +16,24 @@ import com.elepay.ipn.proof.SettlementVerifier;
 import com.elepay.ipn.proof.TrustAnchor;
 import java.io.IOException;
 import java.io.StringReader;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.PublicKey;
 import java.time.Clock;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Witness process. Run it on infrastructure the IPN operator does not control (the settlement agent, scheme
@@ -39,35 +50,67 @@ public final class WitnessService {
     private WitnessService(){}
     public static void main(String[] args)throws Exception{
         Settings.requireOperationalMode();
-        if(com.elepay.ipn.kernel.RuntimeMode.isProduction())com.elepay.ipn.kernel.RuntimeMode.requireProductionReady(System.getenv());
+        if(RuntimeMode.isProduction()){
+            RuntimeMode.requireProductionReady(System.getenv());
+            for(String k:System.getenv().keySet()){
+                if((k.endsWith("_DB_URL")&&!k.equals("IPN_WITNESS_DB_URL"))||k.equals("IPN_OWNER_URL"))
+                    throw new IllegalStateException("isolated witness host required");
+            }
+        }
         var domain=SigningDomain.current();
         var anchor=TrustAnchor.load(required("IPN_WITNESS_ANCHOR_KEY_ID"),Path.of(required("IPN_WITNESS_ANCHOR_PQ")),Path.of(required("IPN_WITNESS_ANCHOR_EC")));
         var revocations=loadRevocations(anchor,domain);
         var headSigner=loadHeadSigner();
         var log=new WitnessLog(Path.of(required("IPN_WITNESS_LOG")));
-        var db=Database.dataSource("IPN_WITNESS_DB");
-        try(var c=db.getConnection()){domain.requireDatabase(c);}
-        var witness=new Witness(db,anchor,new SettlementVerifier(anchor,new IsoProfile(),domain,Clock.systemUTC(),revocations),log.lastCheckpoint());
+        var profile=new IsoProfile();
+        String revocationFile=System.getenv("IPN_WITNESS_REVOCATION_LIST");
+        boolean hasRevocationFile=revocationFile!=null&&!revocationFile.isBlank();
+        int poolSize=Settings.getInt(Settings.Key.POOL_WITNESS);
         String publication=System.getenv("IPN_WITNESS_PUBLICATION_CONFIG");
         var publisher=publication==null?null:com.elepay.ipn.kernel.EvidencePublication.writer("reconciliation",Path.of(publication));
-        System.out.println("Witness running; trusts only scheme authority "+anchor.keyId());
-        while(!Thread.currentThread().isInterrupted()){
-            try{
-                var observed=java.time.Instant.now();
-                var alarms=witness.pass();
-                log.record(witness.checkpoint(),alarms.size());
-                if(headSigner!=null&&alarms.isEmpty()){
-                    try{publishHeads(witness,headSigner,domain);}
-                    catch(Exception failure){System.err.println("Witness head signing unavailable: "+AuditLog.failureCode(failure));}
+        var stop=new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(new Thread(stop::countDown));
+        try(var db=Database.pooled("IPN_WITNESS_DB","witness",poolSize);
+            var witness=new Witness(db,anchor,new SettlementVerifier(anchor,profile,domain,Clock.systemUTC(),revocations),log.lastCheckpoint(),domain,revocations);
+            var health=HealthServer.startIfConfigured("witness",Map.of("database",HealthServer.database(db)),()->Database.poolMetrics(db));
+            var worker=Executors.newSingleThreadExecutor(Thread.ofPlatform().name("ipn-witness-loop").factory())){
+            if(health!=null)System.out.println("Witness health endpoint active on port "+health.port());
+            System.out.println("Witness running; trusts only scheme authority "+anchor.keyId());
+            long reloadIntervalNanos=TimeUnit.SECONDS.toNanos(Settings.get(Settings.Key.WITNESS_CRL_RELOAD_SECONDS));
+            worker.submit(()->{
+                long lastCrlReloadNanos=System.nanoTime();
+                while(!Thread.currentThread().isInterrupted()){
+                    try{
+                        if(hasRevocationFile&&System.nanoTime()-lastCrlReloadNanos>=reloadIntervalNanos){
+                            lastCrlReloadNanos=System.nanoTime();
+                            try{
+                                var refreshed=loadRevocations(anchor,domain);
+                                witness.updateRevocations(refreshed,new SettlementVerifier(anchor,profile,domain,Clock.systemUTC(),refreshed));
+                            }catch(IOException|RuntimeException failure){
+                                System.err.println("Witness revocation list reload failed ("+AuditLog.failureCode(failure)+"); keeping previous list");
+                            }
+                        }
+                        var observed=java.time.Instant.now();
+                        var alarms=witness.pass();
+                        log.record(witness.checkpoint(),alarms.size());
+                        if(headSigner!=null&&alarms.isEmpty()){
+                            try{publishHeads(witness,headSigner,domain);}
+                            catch(Exception failure){System.err.println("Witness head signing unavailable: "+AuditLog.failureCode(failure));}
+                        }
+                        if(publisher!=null){
+                            try{publisher.publish(observation(witness,alarms),observed);}
+                            catch(Exception failure){System.err.println("Witness observation unavailable ("+AuditLog.failureCode(failure)+"); previous evidence expires");}
+                        }
+                    }catch(java.sql.SQLException e){
+                        System.err.println("WITNESS cannot read IPN ("+e.getSQLState()+"); an unreadable ledger is itself a reason to stop crediting");
+                    }catch(IOException|RuntimeException e){
+                        System.err.println("WITNESS pass failed ("+AuditLog.failureCode(e)+")");
+                    }
+                    try{Thread.sleep(Settings.get(Settings.Key.WITNESS_POLL_MS));}
+                    catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
                 }
-                if(publisher!=null){
-                    try{publisher.publish(observation(witness,alarms),observed);}
-                    catch(Exception failure){System.err.println("Witness observation unavailable ("+AuditLog.failureCode(failure)+"); previous evidence expires");}
-                }
-            }catch(java.sql.SQLException e){
-                System.err.println("WITNESS cannot read IPN ("+e.getSQLState()+"); an unreadable ledger is itself a reason to stop crediting");
-            }
-            Thread.sleep(Settings.get(Settings.Key.WITNESS_POLL_MS));
+            });
+            try{stop.await();}finally{worker.shutdownNow();}
         }
     }
     private static KeyRevocationList loadRevocations(TrustAnchor anchor,SigningDomain domain)throws IOException{
@@ -95,9 +138,20 @@ public final class WitnessService {
         for(int shard:witness.activeShards()){
             var att=witness.signShardHead(shard,hs.keyId(),hs.pq(),hs.ec(),hs.attestation(),hs.signer(),domain);
             Path target=hs.outputDir().resolve("shard-"+shard+".head");
-            Path tmp=hs.outputDir().resolve(".shard-"+shard+".head.tmp");
-            Files.writeString(tmp,att.encode(domain)+"\n",StandardCharsets.US_ASCII);
-            Files.move(tmp,target,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+            Path tmp=Files.createTempFile(hs.outputDir(),".shard-"+shard+"-",".head.tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            try{
+                byte[] bytes=(att.encode(domain)+"\n").getBytes(StandardCharsets.US_ASCII);
+                try(var ch=FileChannel.open(tmp,Set.of(StandardOpenOption.WRITE,StandardOpenOption.TRUNCATE_EXISTING,LinkOption.NOFOLLOW_LINKS))){
+                    var buf=ByteBuffer.wrap(bytes);
+                    while(buf.hasRemaining())ch.write(buf);
+                    ch.force(true);
+                }
+                Files.move(tmp,target,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+            }catch(IOException|RuntimeException failure){
+                try{Files.deleteIfExists(tmp);}catch(IOException ignored){}
+                throw failure;
+            }
         }
     }
     private static String prop(Properties p,String key){

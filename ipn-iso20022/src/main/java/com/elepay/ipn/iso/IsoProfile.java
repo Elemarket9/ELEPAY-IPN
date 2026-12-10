@@ -4,6 +4,7 @@ import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.HardenedXml;
 import com.elepay.ipn.kernel.Money;
+import com.elepay.ipn.kernel.Settings;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -12,7 +13,6 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -28,12 +28,16 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.xml.sax.SAXException;
 
-/** Strict, version-pinned development participant profile, not a Ghana-certified wire contract. */
+/** Strict, version-pinned ISO 20022 participant profile. */
 public final class IsoProfile {
     public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09", CANCELLATION="camt.056.001.08", RESOLUTION="camt.029.001.09", RTP="pain.013.001.07", RTP_STATUS="pain.014.001.07";
     public static final String SWITCH="IPN";
+    public static final Set<String> RTP_RJCT_REASONS=Set.of("MS03","AG01","AC04");
+    public static final Set<String> RESOLUTION_RJCR_REASONS=Set.of("AGNT");
+    public static final Set<String> CANCELLATION_REASONS=Set.of("DUPL","FRAD","TECH","CUST");
+    public static final Set<String> RETURN_REASONS=Set.of("AC01","AC04","FOCR","MS03");
+    public static final Set<String> STATUS_RJCT_REASONS=Set.of("AC01","AC04","AC06","AG01","AM04","MS03");
     private static final String PREFIX="urn:iso:std:iso:20022:tech:xsd:";
-    private static final ZoneId GHANA=ZoneId.of("Africa/Accra");
     private static final Pattern ID=Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,34}");
     private static final Pattern MEMBER=ParticipantProtocol.ID;
     private static final Map<String,String> HASHES=Map.ofEntries(
@@ -125,7 +129,7 @@ public final class IsoProfile {
             Element group=one(payload,"GrpHdr");
             String msg=id(text(group,"MsgId"));
             Instant created=OffsetDateTime.parse(text(group,"CreDtTm")).toInstant();
-            if(Duration.between(created,signedAt).abs().compareTo(Duration.ofMinutes(5))>0)
+            if(Duration.between(created,signedAt).abs().compareTo(Duration.ofSeconds(Settings.get(Settings.Key.ISO_MAX_SKEW_SECONDS)))>0)
                 throw new ClearingException("iso_timestamp");
             if(RTP.equals(version))return requestToPay(payload,group,msg,actor,created);
             if(RTP_STATUS.equals(version))return requestDecision(payload,group,msg,actor);
@@ -148,7 +152,7 @@ public final class IsoProfile {
         allowed(p,"PmtInfId","PmtMtd","ReqdExctnDt","XpryDt","Dbtr","DbtrAcct","DbtrAgt","CdtTrfTx");
         if(!"TRF".equals(text(p,"PmtMtd")))throw invalid();
         Instant execution=instantChoice(p,"ReqdExctnDt"),expiry=instantChoice(p,"XpryDt");
-        if(execution.isBefore(created)||!expiry.isAfter(execution)||Duration.between(created,expiry).compareTo(Duration.ofHours(24))>0)
+        if(execution.isBefore(created)||!expiry.isAfter(execution)||Duration.between(created,expiry).compareTo(Duration.ofHours(Settings.get(Settings.Key.RTP_MAX_EXPIRY_HOURS)))>0)
             throw invalid();
         Element tx=one(p,"CdtTrfTx");
         allowed(tx,"PmtId","Amt","ChrgBr","CdtrAgt","Cdtr","CdtrAcct");
@@ -177,7 +181,7 @@ public final class IsoProfile {
         if(!Set.of("ACCP","RJCT","PDNG").contains(code))throw new ClearingException("rtp_status_not_allowed");
         if("RJCT".equals(code)){
             Element info=one(tx,"StsRsnInf");allowed(info,"Rsn");Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
-            reason=text(rsn,"Cd");if(!Set.of("MS03","AG01","AC04").contains(reason))throw invalid();
+            reason=text(rsn,"Cd");if(!RTP_RJCT_REASONS.contains(reason))throw invalid();
         }else if(has(tx,"StsRsnInf"))throw invalid();
         return new RequestDecision(msg,uuid(text(tx,"OrgnlUETR")),creditor,id(text(original,"OrgnlMsgId")),
                 id(text(p,"OrgnlPmtInfId")),id(text(tx,"OrgnlEndToEndId")),code,reason);
@@ -215,7 +219,7 @@ public final class IsoProfile {
         String requester=agent(assignee,"Agt");
         if(actor.equals(requester)||SWITCH.equals(requester))throw invalid();
         Instant created=OffsetDateTime.parse(text(assignment,"CreDtTm")).toInstant();
-        if(Duration.between(created,signedAt).abs().compareTo(Duration.ofMinutes(5))>0)throw new ClearingException("iso_timestamp");
+        if(Duration.between(created,signedAt).abs().compareTo(Duration.ofSeconds(Settings.get(Settings.Key.ISO_MAX_SKEW_SECONDS)))>0)throw new ClearingException("iso_timestamp");
         Element resolved=one(payload,"RslvdCase");allowed(resolved,"Id","Cretr");
         Element creator=one(resolved,"Cretr");allowed(creator,"Agt");
         if(!requester.equals(agent(creator,"Agt")))throw invalid();
@@ -235,7 +239,7 @@ public final class IsoProfile {
             Element info=one(tx,"CxlStsRsnInf");allowed(info,"Rsn");
             Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
             reason=text(rsn,"Cd");
-            if(!Set.of("AGNT").contains(reason))throw invalid();
+            if(!RESOLUTION_RJCR_REASONS.contains(reason))throw invalid();
         }else if(has(tx,"CxlStsRsnInf"))throw invalid();
         return new Resolution(msg,original.uetr(),original,cancellationId,requester,
                 money(one(tx,"OrgnlIntrBkSttlmAmt")),outcome,reason);
@@ -252,7 +256,7 @@ public final class IsoProfile {
         String target=agent(assignee,"Agt");
         if(actor.equals(target)||SWITCH.equals(target))throw invalid();
         Instant created=OffsetDateTime.parse(text(assignment,"CreDtTm")).toInstant();
-        if(Duration.between(created,signedAt).abs().compareTo(Duration.ofMinutes(5))>0)
+        if(Duration.between(created,signedAt).abs().compareTo(Duration.ofSeconds(Settings.get(Settings.Key.ISO_MAX_SKEW_SECONDS)))>0)
             throw new ClearingException("iso_timestamp");
         Element underlying=one(payload,"Undrlyg");allowed(underlying,"TxInf");
         Element tx=one(underlying,"TxInf");
@@ -268,7 +272,7 @@ public final class IsoProfile {
         Element info=one(tx,"CxlRsnInf");allowed(info,"Rsn");
         Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
         String reason=text(rsn,"Cd");
-        if(!Set.of("DUPL","FRAD","TECH","CUST").contains(reason))throw invalid();
+        if(!CANCELLATION_REASONS.contains(reason))throw invalid();
         return new Cancellation(msg,original.uetr(),original,id(text(tx,"CxlId")),target,amount,reason);
     }
 
@@ -291,7 +295,7 @@ public final class IsoProfile {
         if(has(group,"TtlIntrBkSttlmAmt")&&(!has(group,"IntrBkSttlmDt")||money(one(group,"TtlIntrBkSttlmAmt")).compareTo(amount)!=0))throw invalid();
         // Repository requires exactly one settlement-date level.
         if(has(group,"IntrBkSttlmDt")==has(tx,"IntrBkSttlmDt"))throw invalid();
-        String day=created.atZone(GHANA).toLocalDate().toString();
+        String day=created.atZone(Settings.settlementZone()).toLocalDate().toString();
         if(has(group,"IntrBkSttlmDt")&&!day.equals(text(group,"IntrBkSttlmDt")))throw invalid();
         if(has(tx,"IntrBkSttlmDt")&&!day.equals(text(tx,"IntrBkSttlmDt")))throw invalid();
         for(String party:List.of("Dbtr","Cdtr"))nonblank(text(one(tx,party),"Nm"));
@@ -330,13 +334,12 @@ public final class IsoProfile {
         if(has(group,"CtrlSum")&&Money.parse(text(group,"CtrlSum")).compareTo(amount)!=0)throw invalid();
         if(has(group,"TtlRtrdIntrBkSttlmAmt")&&money(one(group,"TtlRtrdIntrBkSttlmAmt")).compareTo(amount)!=0)throw invalid();
         if(has(group,"IntrBkSttlmDt")==has(tx,"IntrBkSttlmDt"))throw invalid();
-        String day=created.atZone(GHANA).toLocalDate().toString();
+        String day=created.atZone(Settings.settlementZone()).toLocalDate().toString();
         if(!day.equals(has(group,"IntrBkSttlmDt")?text(group,"IntrBkSttlmDt"):text(tx,"IntrBkSttlmDt")))throw invalid();
         Element info=one(tx,"RtrRsnInf");allowed(info,"Rsn");
         Element rsn=one(info,"Rsn");allowed(rsn,"Cd");
         String reason=text(rsn,"Cd");
-        // Restricted development scheme allowlist; not the entire external ISO code set.
-        if(!Set.of("AC01","AC04","FOCR","MS03").contains(reason))throw invalid();
+        if(!RETURN_REASONS.contains(reason))throw invalid();
         return new PaymentReturn(msg,original.uetr(),original,id(text(tx,"RtrId")),target,originalAmount,amount,reason);
     }
 
@@ -353,7 +356,7 @@ public final class IsoProfile {
         if("RJCT".equals(code)){
             Element info=one(tx,"StsRsnInf");allowed(info,"Rsn");
             reason=text(one(info,"Rsn"),"Cd");
-            if(!Set.of("AC01","AC04","AC06","AG01","AM04","MS03").contains(reason))throw invalid();
+            if(!STATUS_RJCT_REASONS.contains(reason))throw invalid();
         }else if(has(tx,"StsRsnInf"))throw invalid();
         return new Status(msg,original.uetr(),original,code,reason);
     }
@@ -387,10 +390,10 @@ public final class IsoProfile {
         return value;
     }
     private static BigDecimal money(Element e){
-        if(!"GHS".equals(e.getAttribute("Ccy")))throw new ClearingException("iso_currency");
+        if(!Settings.settlementCurrency().equals(e.getAttribute("Ccy")))throw new ClearingException("iso_currency");
         BigDecimal amount=Money.parse(e.getTextContent());
-        // GHS ISO 4217 minor unit is two; internal ledger retains four decimal places.
-        try{amount.movePointRight(2).toBigIntegerExact();}
+        // Validate against configured ISO 4217 minor units; internal ledger retains four decimal places.
+        try{amount.movePointRight(Settings.currencyMinorUnits()).toBigIntegerExact();}
         catch(ArithmeticException precision){throw new ClearingException("iso_currency_precision");}
         return amount;
     }

@@ -18,27 +18,38 @@ import javax.sql.DataSource;
 
 /** Isolated verifier. No private bank keys, financial procedures or money table access. */
 public final class IndependentAuthority {
+    @FunctionalInterface
+    interface EnvelopeVerifier{
+        IsoProfile.Message verify(String operation,String actor,java.time.Instant signedAt,byte[] exactSignedBody)
+            throws java.io.IOException,javax.xml.parsers.ParserConfigurationException;
+    }
     private final DataSource db;
-    private final IsoEnvelope envelope;
+    private final EnvelopeVerifier verifier;
     private final boolean fixtureOperations;
-    /** Scheme authority keys used to check identity providers' signed Ghana Card results; null = cannot check. */
+    /** Scheme authority keys used to check identity providers' signed national ID results; null = cannot check. */
     private final com.elepay.ipn.proof.TrustAnchor identityAnchor;
     public IndependentAuthority(DataSource db,IsoProfile profile){this(db,profile,false);}
     public IndependentAuthority(DataSource db,IsoProfile profile,boolean fixtureOperations){this(db,profile,fixtureOperations,null);}
     public IndependentAuthority(DataSource db,IsoProfile profile,boolean fixtureOperations,com.elepay.ipn.proof.TrustAnchor identityAnchor){
-        this.db=db;this.envelope=new IsoEnvelope(profile);this.fixtureOperations=fixtureOperations;this.identityAnchor=identityAnchor;
+        this(db,new IsoEnvelope(profile)::verify,fixtureOperations,identityAnchor);
+    }
+    IndependentAuthority(DataSource db,EnvelopeVerifier verifier,boolean fixtureOperations,com.elepay.ipn.proof.TrustAnchor identityAnchor){
+        this.db=db;this.verifier=java.util.Objects.requireNonNull(verifier);this.fixtureOperations=fixtureOperations;this.identityAnchor=identityAnchor;
     }
     public void checkReady()throws SQLException{
         com.elepay.ipn.kernel.WorkerRecovery.check(db);
-        try(var c=db.getConnection();var s=c.createStatement();var r=s.executeQuery("""
-            SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
-            AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
-            AND NOT has_function_privilege(session_user,'public.ipn_decide(text,uuid,boolean)','EXECUTE')
-            AND NOT EXISTS(SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
-            WHERE n.nspname='public' AND t.relkind IN ('r','p','v','m','f') AND
-             (has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-             OR has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
-            """)){if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("independent authority role required");}
+        try(var c=db.getConnection();var s=c.createStatement()){
+            s.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=s.executeQuery("""
+                SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
+                AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+                AND NOT has_function_privilege(session_user,'public.ipn_decide(text,uuid,boolean)','EXECUTE')
+                AND NOT EXISTS(SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+                WHERE n.nspname='public' AND t.relkind IN ('r','p','v','m','f') AND
+                 (has_table_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                 OR has_any_column_privilege(session_user,t.oid,'SELECT,INSERT,UPDATE,REFERENCES')))
+                """)){if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("independent authority role required");}
+        }
     }
     /**
      * Verifies one admitted message and records the verdict, then wakes that bank's clearing worker after the
@@ -70,42 +81,8 @@ public final class IndependentAuthority {
                     try(var p=c.prepareStatement("SELECT authority_ignore(?,?)")){p.setString(1,actor);p.setObject(2,request);p.execute();}
                     commitAndWake(c,actor);com.elepay.ipn.kernel.AuditLog.event("authority.request",actor,request,null,"IGNORED",started,null);return;
                 }
-                var m=e.message();Map<String,String> f=new LinkedHashMap<>();f.put("operation",m.operation());
-                String kind="IGNORED";
-                try{
-                    if("ipn.customer.review".equals(m.operation())){
-                        ParticipantProtocol.validateBody(m.operation(),m.body());kind="REVIEW";
-                    }else if(fixtureOperations&&"ipn.transfer".equals(m.operation())){
-                        var t=TransferInstruction.parse(m.body());
-                        if(t!=null&&actor.equals(t.sender())){kind="DEBIT";f.put("receiver",t.receiver());f.put("transfer",t.id().toString());f.put("amount",t.amount().toPlainString());}
-                    }else if(fixtureOperations&&"ipn.decision".equals(m.operation())){
-                        String[] p=new String(m.body(),StandardCharsets.US_ASCII).split("\\|",-1);
-                        if(p.length==2&&UUID.fromString(p[0]).toString().equals(p[0])&&java.util.Set.of("ACCEPT","REJECT").contains(p[1])){
-                            kind=p[1];f.put("transfer",p[0]);
-                        }
-                    }else{
-                        var parsed=envelope.verify(m.operation(),actor,m.timestamp(),m.body());
-                        if(parsed instanceof IsoProfile.Credit x){
-                            kind="DEBIT";f.put("receiver",x.receiver());f.put("transfer",x.uetr().toString());f.put("amount",x.amount().toPlainString());
-                            f.put("digest",IsoProfile.digest(m.body()));f.put("message",x.messageId());f.put("end",x.endToEnd());f.put("transaction",x.transactionId());
-                            var ctx=x.customerContext();f.put("payer",x.debtorAccount());f.put("payee",x.creditorAccount());f.put("channel",ctx.channel());
-                            f.put("added",str(ctx.payeeAdded()));f.put("verification",str(ctx.verificationRef()));f.put("verified",str(ctx.verifiedAt()));
-                            if("BRANCH".equals(ctx.channel()))identity(f,actor,x,ctx);
-                        }else if(parsed instanceof IsoProfile.PaymentReturn x){
-                            kind="DEBIT";f.put("receiver",x.receiver());f.put("amount",x.amount().toPlainString());f.put("digest",IsoProfile.digest(m.body()));
-                            f.put("message",x.messageId());f.put("returnId",x.returnId());f.put("original",x.uetr().toString());
-                            f.put("originalAmount",x.originalAmount().toPlainString());f.put("originalMessage",x.original().messageId());
-                            f.put("originalEnd",x.original().endToEnd());f.put("originalTransaction",x.original().transactionId());
-                        }else if(parsed instanceof IsoProfile.Status x&&java.util.Set.of("ACSP","RJCT").contains(x.code())){
-                            kind="ACSP".equals(x.code())?"ACCEPT":"REJECT";var o=x.original();
-                            f.put("originalVersion",o.version());f.put("transfer",str(o.uetr()));f.put("message",o.messageId());f.put("end",o.endToEnd());f.put("transaction",o.transactionId());
-                        }
-                    }
-                }catch(RuntimeException|java.io.IOException|javax.xml.parsers.ParserConfigurationException bad){
-                    // Anything the verifier cannot fully parse is evidence of nothing: record IGNORED (fail closed)
-                    // instead of leaving it pending, where it would be retried forever at the head of the queue.
-                    kind="IGNORED";f.clear();f.put("operation",m.operation());
-                }
+                var m=e.message();Map<String,String> f=new LinkedHashMap<>();
+                String kind=classify(actor,m,f);
                 try(var p=c.prepareStatement("SELECT authority_record(?,?,?,?::jsonb)")){
                     p.setString(1,actor);p.setObject(2,request);p.setString(3,kind);p.setString(4,json(f));p.execute();
                 }
@@ -114,6 +91,48 @@ public final class IndependentAuthority {
         }catch(SQLException|RuntimeException|Error failure){
             com.elepay.ipn.kernel.AuditLog.event("authority.attempt",actor,request,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);throw failure;
         }
+    }
+    String classify(String actor,com.elepay.ipn.kernel.HybridVerifier.Message m,Map<String,String> f){
+        f.put("operation",m.operation());
+        String kind="IGNORED";
+        try{
+            if("ipn.customer.review".equals(m.operation())){
+                ParticipantProtocol.validateBody(m.operation(),m.body());kind="REVIEW";
+            }else if(fixtureOperations&&"ipn.transfer".equals(m.operation())){
+                var t=TransferInstruction.parse(m.body());
+                if(t!=null&&actor.equals(t.sender())){kind="DEBIT";f.put("receiver",t.receiver());f.put("transfer",t.id().toString());f.put("amount",t.amount().toPlainString());}
+            }else if(fixtureOperations&&"ipn.decision".equals(m.operation())){
+                String[] p=new String(m.body(),StandardCharsets.US_ASCII).split("\\|",-1);
+                if(p.length==2&&UUID.fromString(p[0]).toString().equals(p[0])&&java.util.Set.of("ACCEPT","REJECT").contains(p[1])){
+                    kind=p[1];f.put("transfer",p[0]);
+                }
+            }else{
+                var parsed=verifier.verify(m.operation(),actor,m.timestamp(),m.body());
+                if(parsed instanceof IsoProfile.Credit x){
+                    kind="DEBIT";f.put("receiver",x.receiver());f.put("transfer",x.uetr().toString());f.put("amount",x.amount().toPlainString());
+                    f.put("digest",IsoProfile.digest(m.body()));f.put("message",x.messageId());f.put("end",x.endToEnd());f.put("transaction",x.transactionId());
+                    var ctx=x.customerContext();f.put("payer",x.debtorAccount());f.put("payee",x.creditorAccount());f.put("channel",ctx.channel());
+                    f.put("added",str(ctx.payeeAdded()));f.put("verification",str(ctx.verificationRef()));f.put("verified",str(ctx.verifiedAt()));
+                    if("BRANCH".equals(ctx.channel()))identity(f,actor,x,ctx);
+                }else if(parsed instanceof IsoProfile.PaymentReturn x){
+                    kind="DEBIT";f.put("receiver",x.receiver());f.put("amount",x.amount().toPlainString());f.put("digest",IsoProfile.digest(m.body()));
+                    f.put("message",x.messageId());f.put("returnId",x.returnId());f.put("original",x.uetr().toString());
+                    f.put("originalAmount",x.originalAmount().toPlainString());f.put("originalMessage",x.original().messageId());
+                    f.put("originalEnd",x.original().endToEnd());f.put("originalTransaction",x.original().transactionId());
+                }else if(parsed instanceof IsoProfile.Status x&&java.util.Set.of("ACSP","RJCT").contains(x.code())){
+                    kind="ACSP".equals(x.code())?"ACCEPT":"REJECT";var o=x.original();
+                    f.put("originalVersion",o.version());f.put("transfer",str(o.uetr()));f.put("message",o.messageId());f.put("end",o.endToEnd());f.put("transaction",o.transactionId());
+                }
+            }
+        }catch(IllegalStateException misconfigured){
+            // Process misconfiguration (e.g. missing IPN_ISO_BIZ_SVC) must propagate and never be committed as IGNORED.
+            throw misconfigured;
+        }catch(RuntimeException|java.io.IOException|javax.xml.parsers.ParserConfigurationException bad){
+            // Anything the verifier cannot fully parse is evidence of nothing: record IGNORED (fail closed)
+            // instead of leaving it pending, where it would be retried forever at the head of the queue.
+            kind="IGNORED";f.clear();f.put("operation",m.operation());
+        }
+        return kind;
     }
     private static void commitAndWake(java.sql.Connection c,String actor)throws SQLException{
         c.commit();
@@ -195,7 +214,13 @@ public final class IndependentAuthority {
             long seen=wakeups.generation();
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){
-                p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());try(var r=p.executeQuery()){while(r.next())pending.add(Map.entry(r.getString(1),r.getObject(2,UUID.class)));}
+                p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                try(var r=p.executeQuery()){while(r.next())pending.add(Map.entry(r.getString(1),r.getObject(2,UUID.class)));}
+            }catch(SQLException|RuntimeException failure){
+                System.err.println("Authority poll deferred: "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));
+                try{wakeups.awaitAfter(seen,Settings.get(Settings.Key.AUTHORITY_POLL_MS));}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
+                continue;
             }
             var progressed=new java.util.concurrent.atomic.AtomicBoolean();var failed=new java.util.concurrent.atomic.AtomicBoolean();
             var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
@@ -208,10 +233,17 @@ public final class IndependentAuthority {
                 catch(SQLException e){failed.set(true);System.err.println("Authority deferred: "+e.getSQLState());}
                 catch(RuntimeException e){failed.set(true);System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
             }));}
-            for(var job:jobs)try{job.get();}catch(java.util.concurrent.ExecutionException e){failed.set(true);}
+            boolean interrupted=false;
+            for(var job:jobs){
+                try{job.get();}
+                catch(java.util.concurrent.ExecutionException e){failed.set(true);}
+                catch(InterruptedException e){Thread.currentThread().interrupt();interrupted=true;break;}
+            }
+            if(interrupted)break;
             // A full batch may have more behind it: go again at once. Otherwise wait for a wake-up or the fallback poll.
             if(progressed.get()&&!failed.get())continue;
-            wakeups.awaitAfter(seen,Settings.get(Settings.Key.AUTHORITY_POLL_MS));
+            try{wakeups.awaitAfter(seen,Settings.get(Settings.Key.AUTHORITY_POLL_MS));}
+            catch(InterruptedException e){Thread.currentThread().interrupt();break;}
         }
         }
         }

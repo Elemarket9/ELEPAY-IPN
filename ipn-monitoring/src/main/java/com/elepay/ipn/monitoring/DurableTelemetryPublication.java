@@ -12,7 +12,7 @@ public final class DurableTelemetryPublication {
     public record Sample(Instant at,long postings,long authority,Long authorityAge,long dispatch,Long dispatchAge,
                          long outstanding,Long outstandingAge,long locks,Long lockAge){}
     public static Sample sample(DataSource db,int cap)throws SQLException{
-        if(cap<1||cap>100000)throw new IllegalArgumentException("sample cap");
+        if(cap<1||cap>Settings.getInt(Settings.Key.DURABLE_TELEMETRY_MAX_ROWS))throw new IllegalArgumentException("sample cap");
         try(var c=db.getConnection()){
             c.setReadOnly(true);c.setAutoCommit(false);
             Settings.applyTransactionTimeouts(c);SigningDomain.current().requireDatabase(c);
@@ -33,11 +33,13 @@ public final class DurableTelemetryPublication {
         return "{\"count\":\""+count+"\",\"truncated\":"+(count>cap)+",\"sampleAgeMs\":"+(age==null?"null":"\""+age+"\"")+"}";
     }
     public static String describe(Sample first,Sample last,int cap){
-        if(cap<1||cap>100000||first.postings<0||last.postings<first.postings||last.locks<0||
+        int maxRows=Settings.getInt(Settings.Key.DURABLE_TELEMETRY_MAX_ROWS);
+        if(cap<1||cap>maxRows||first.postings<0||last.postings<first.postings||last.locks<0||
             ((last.locks==0)!=(last.lockAge==null))||(last.lockAge!=null&&last.lockAge<0))
             throw new IllegalArgumentException("invalid durable sample");
         long millis=Duration.between(first.at,last.at).toMillis();
-        if(millis<1000||millis>120000)throw new IllegalArgumentException("invalid observation interval");
+        long maxIntervalMs=Settings.get(Settings.Key.DURABLE_TELEMETRY_INTERVAL_MS);
+        if(millis<Settings.Key.DURABLE_TELEMETRY_INTERVAL_MS.min()||millis>maxIntervalMs*2L)throw new IllegalArgumentException("invalid observation interval");
         return "{\"schema\":\"ipn-durable-telemetry-v1\",\"from\":\""+first.at+"\",\"until\":\""+last.at+
             "\",\"intervalMs\":\""+millis+"\",\"postingsBefore\":\""+first.postings+"\",\"postingsAfter\":\""+last.postings+
             "\",\"rowCap\":\""+cap+"\",\"authority\":"+queue(last.authority,last.authorityAge,cap)+
@@ -53,7 +55,9 @@ public final class DurableTelemetryPublication {
                 throw new IllegalStateException("foreign database credentials forbidden");
         }
         int cap=Integer.parseInt(args[0]),seconds=Integer.parseInt(args[1]);
-        if(cap<1||cap>100000||seconds<1||seconds>60)throw new IllegalArgumentException("sampling bounds");
+        int maxRows=Settings.getInt(Settings.Key.DURABLE_TELEMETRY_MAX_ROWS);
+        long maxSeconds=Math.max(1L,Settings.get(Settings.Key.DURABLE_TELEMETRY_INTERVAL_MS)/1000L);
+        if(cap<1||cap>maxRows||seconds<1||seconds>maxSeconds)throw new IllegalArgumentException("sampling bounds");
         var source=Database.dataSource("IPN_TELEMETRY_DB");
         var first=sample(source,cap);
         Thread.sleep(Duration.ofSeconds(seconds)); // no open connection or database transaction during the interval

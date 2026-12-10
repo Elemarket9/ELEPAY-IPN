@@ -84,6 +84,7 @@ public record KeyRevocationList(List<Entry> entries,Instant issuedAt,String auth
     public boolean signedBy(TrustAnchor anchor,SigningDomain domain){
         if(isEmpty())return true;
         if(!anchor.keyId().equals(authorityKeyId))return false;
+        if(!ProofCrypto.validSignatureLengths(pqSignature,ecSignature)||!ProofCrypto.isP256(anchor.ecdsa()))return false;
         try{
             byte[] statement=statement(domain);
             return verify("ML-DSA-65",anchor.mlDsa(),statement,pqSignature)

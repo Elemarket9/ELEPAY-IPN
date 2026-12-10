@@ -3,6 +3,7 @@ package com.elepay.ipn.iso;
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.HardenedXml;
+import com.elepay.ipn.kernel.Settings;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -19,10 +20,11 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.xml.sax.SAXException;
 
-/** Private development framing for two exact XML byte arrays under one hybrid signature.
- * This is not a standardized ISO transport envelope or XMLDSIG implementation. */
+/** Framed transport envelope pairing an ISO 20022 Business Application Header (head.001.001.02)
+ * and document under one hybrid signature. */
 public final class IsoEnvelope {
-    public static final String HEADER="head.001.001.02", SERVICE="elepay.ipn.dev.v1";
+    public static final String HEADER="head.001.001.02";
+    public static String service(){return Settings.isoBizSvc();}
     private static final String NS="urn:iso:std:iso:20022:tech:xsd:"+HEADER;
     private static final byte[] MAGIC="IPNISO01".getBytes(StandardCharsets.US_ASCII);
     private static final int PREFIX=16, MAX_HEADER=8192;
@@ -37,7 +39,7 @@ public final class IsoEnvelope {
         @Override public byte[] document(){return document.clone();}
     }
     public record Header(String from,String to,String businessId,String version,Instant created) {}
-    public IsoEnvelope(IsoProfile profile){this.profile=Objects.requireNonNull(profile);}
+    public IsoEnvelope(IsoProfile profile){this.profile=Objects.requireNonNull(profile);Settings.isoBizSvc();}
 
     public static byte[] pack(byte[] header,byte[] document){
         if(header==null||document==null||header.length==0||header.length>MAX_HEADER||document.length==0||
@@ -61,7 +63,7 @@ public final class IsoEnvelope {
         String version=IsoProfile.versionFor(operation);
         if(!actor.equals(h.from()))throw new ClearingException("bah_sender_mismatch");
         if(!version.equals(h.version()))throw new ClearingException("bah_version_mismatch");
-        if(Duration.between(h.created(),signedAt).abs().compareTo(Duration.ofMinutes(5))>0)
+        if(Duration.between(h.created(),signedAt).abs().compareTo(Duration.ofSeconds(Settings.get(Settings.Key.ISO_MAX_SKEW_SECONDS)))>0)
             throw new ClearingException("bah_timestamp");
         IsoProfile.Message message=profile.parse(operation,actor,signedAt,parts.document());
         if(!message.messageId().equals(h.businessId()))throw new ClearingException("bah_message_id_mismatch");
@@ -86,7 +88,7 @@ public final class IsoEnvelope {
             // Unsupported copy/related, priority, and embedded XML signatures fail closed.
             allowed(root,"Fr","To","BizMsgIdr","MsgDefIdr","BizSvc","CreDt");
             String from=member(root,"Fr"),to=member(root,"To"),id=text(root,"BizMsgIdr"),version=text(root,"MsgDefIdr");
-            if(from.equals(to)||!ID.matcher(id).matches()||!SERVICE.equals(text(root,"BizSvc")))throw invalid();
+            if(from.equals(to)||!ID.matcher(id).matches()||!Settings.isoBizSvc().equals(text(root,"BizSvc")))throw invalid();
             return new Header(from,to,id,version,OffsetDateTime.parse(text(root,"CreDt")).toInstant());
         }catch(SAXException|DateTimeParseException e){throw invalid();}
     }
@@ -95,7 +97,7 @@ public final class IsoEnvelope {
                 id==null||!ID.matcher(id).matches()||version==null||!version.matches("[a-z]{4}[.][0-9]{3}[.][0-9]{3}[.][0-9]{2}")||
                 created==null)throw invalid();
         return ("<AppHdr xmlns=\""+NS+"\">"+party("Fr",from)+party("To",to)+"<BizMsgIdr>"+id+"</BizMsgIdr>"+
-            "<MsgDefIdr>"+version+"</MsgDefIdr><BizSvc>"+SERVICE+"</BizSvc><CreDt>"+created+"</CreDt></AppHdr>")
+            "<MsgDefIdr>"+version+"</MsgDefIdr><BizSvc>"+Settings.isoBizSvc()+"</BizSvc><CreDt>"+created+"</CreDt></AppHdr>")
             .getBytes(StandardCharsets.UTF_8);
     }
     /** Only generated outbound documents enter here; no external signature is fabricated. */

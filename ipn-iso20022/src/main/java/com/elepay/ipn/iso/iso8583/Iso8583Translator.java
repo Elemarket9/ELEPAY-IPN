@@ -5,19 +5,21 @@ import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.Money;
 import com.elepay.ipn.kernel.ParticipantProtocol;
+import com.elepay.ipn.kernel.Settings;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import javax.xml.parsers.ParserConfigurationException;
 
@@ -32,16 +34,13 @@ import javax.xml.parsers.ParserConfigurationException;
  * Stateless and pure: never touches a database, signing key, or ledger.
  */
 public final class Iso8583Translator {
-    public static final String GHS_NUMERIC = "936";
-    public static final String GHS_ALPHA = "GHS";
     public static final String PROC_CREDIT = "400000";
     public static final String PROC_RETURN = "200000";
     public static final String PROC_INQUIRY = "310000";
 
-    private static final ZoneId GHANA = ZoneId.of("Africa/Accra");
     private static final DateTimeFormatter MMDDHHMMSS = DateTimeFormatter.ofPattern("MMddHHmmss").withZone(ZoneOffset.UTC);
-    private static final DateTimeFormatter HHMMSS = DateTimeFormatter.ofPattern("HHmmss").withZone(GHANA);
-    private static final DateTimeFormatter MMDD = DateTimeFormatter.ofPattern("MMdd").withZone(GHANA);
+    private static final DateTimeFormatter HHMMSS = DateTimeFormatter.ofPattern("HHmmss");
+    private static final DateTimeFormatter MMDD = DateTimeFormatter.ofPattern("MMdd");
 
     public record Iso20022Translation(String operation, String version, String sender, String receiver,
                                       String messageId, byte[] document, byte[] envelope) {
@@ -120,34 +119,37 @@ public final class Iso8583Translator {
 
     private Iso20022Translation creditToIso20022(Iso8583Message msg, String actor, Instant created)
             throws IOException, ParserConfigurationException {
-        requireGhs(msg.requiredField(49));
+        requireSettlementCurrency(msg.requiredField(49));
         String sender = msg.requiredField(32);
         String receiver = msg.requiredField(33);
         if (!actor.equals(sender)) throw new ClearingException("iso_actor_mismatch");
         ParticipantProtocol.validateActor(receiver);
-        String amount = formatMinorAmount(msg.requiredField(4));
+        String amountDe4 = msg.requiredField(4);
+        String amount = formatMinorAmount(amountDe4);
         Map<String, String> meta = parsePrivateData(msg.field(48));
         String stan = msg.requiredField(11);
         String rrn = msg.requiredField(37);
+        String de7 = msg.field(7) == null ? "" : msg.field(7);
         String msgId = meta.getOrDefault("MSGID", "ISO8583-" + rrn + "-" + stan);
         String endToEnd = meta.getOrDefault("E2E", "E2E-" + rrn + "-" + stan);
         String txId = meta.getOrDefault("TXID", "TX-" + rrn + "-" + stan);
-        String uetr = meta.getOrDefault("UETR", UUID.randomUUID().toString());
-        String debtorName = meta.getOrDefault("DBTR", "Debtor " + sender);
-        String creditorName = meta.getOrDefault("CDTR", "Creditor " + receiver);
         String debtorAcct = msg.requiredField(102);
         String creditorAcct = msg.requiredField(103);
-        String day = created.atZone(GHANA).toLocalDate().toString();
+        String uetr = meta.getOrDefault("UETR", deriveDeterministicUetr(sender, receiver, de7, stan, rrn, amountDe4, debtorAcct, creditorAcct));
+        String debtorName = meta.getOrDefault("DBTR", "Debtor " + sender);
+        String creditorName = meta.getOrDefault("CDTR", "Creditor " + receiver);
+        String day = created.atZone(Settings.settlementZone()).toLocalDate().toString();
+        String currency = Settings.settlementCurrency();
 
         String grpHdr = "<GrpHdr><MsgId>" + xmlEscape(msgId) + "</MsgId><CreDtTm>" + created + "</CreDtTm>"
                 + "<NbOfTxs>1</NbOfTxs><CtrlSum>" + amount + "</CtrlSum>"
-                + "<TtlIntrBkSttlmAmt Ccy=\"GHS\">" + amount + "</TtlIntrBkSttlmAmt>"
+                + "<TtlIntrBkSttlmAmt Ccy=\"" + currency + "\">" + amount + "</TtlIntrBkSttlmAmt>"
                 + "<IntrBkSttlmDt>" + day + "</IntrBkSttlmDt>"
                 + "<SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"
                 + agent("InstgAgt", sender) + agent("InstdAgt", receiver) + "</GrpHdr>";
         String txInf = "<CdtTrfTxInf><PmtId><EndToEndId>" + xmlEscape(endToEnd) + "</EndToEndId>"
                 + "<TxId>" + xmlEscape(txId) + "</TxId><UETR>" + xmlEscape(uetr) + "</UETR></PmtId>"
-                + "<IntrBkSttlmAmt Ccy=\"GHS\">" + amount + "</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr>"
+                + "<IntrBkSttlmAmt Ccy=\"" + currency + "\">" + amount + "</IntrBkSttlmAmt><ChrgBr>SLEV</ChrgBr>"
                 + "<Dbtr><Nm>" + xmlEscape(debtorName) + "</Nm></Dbtr>"
                 + account("DbtrAcct", debtorAcct)
                 + agent("DbtrAgt", sender) + agent("CdtrAgt", receiver)
@@ -195,7 +197,7 @@ public final class Iso8583Translator {
 
     private Iso20022Translation returnToIso20022(Iso8583Message msg, String actor, Instant created)
             throws IOException, ParserConfigurationException {
-        requireGhs(msg.requiredField(49));
+        requireSettlementCurrency(msg.requiredField(49));
         String sender = msg.requiredField(32);
         String receiver = msg.requiredField(33);
         if (!actor.equals(sender)) throw new ClearingException("iso_actor_mismatch");
@@ -212,11 +214,12 @@ public final class Iso8583Translator {
         String origTx = requireMeta(meta, "ORIG_TX");
         String uetr = requireMeta(meta, "UETR");
         String reason = meta.getOrDefault("RSN", "MS03");
-        String day = created.atZone(GHANA).toLocalDate().toString();
+        String day = created.atZone(Settings.settlementZone()).toLocalDate().toString();
+        String currency = Settings.settlementCurrency();
 
         String grpHdr = "<GrpHdr><MsgId>" + xmlEscape(msgId) + "</MsgId><CreDtTm>" + created + "</CreDtTm>"
                 + "<NbOfTxs>1</NbOfTxs><CtrlSum>" + amount + "</CtrlSum><GrpRtr>false</GrpRtr>"
-                + "<TtlRtrdIntrBkSttlmAmt Ccy=\"GHS\">" + amount + "</TtlRtrdIntrBkSttlmAmt>"
+                + "<TtlRtrdIntrBkSttlmAmt Ccy=\"" + currency + "\">" + amount + "</TtlRtrdIntrBkSttlmAmt>"
                 + "<IntrBkSttlmDt>" + day + "</IntrBkSttlmDt>"
                 + "<SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"
                 + agent("InstgAgt", sender) + agent("InstdAgt", receiver) + "</GrpHdr>";
@@ -226,8 +229,8 @@ public final class Iso8583Translator {
                 + "<OrgnlEndToEndId>" + xmlEscape(origE2e) + "</OrgnlEndToEndId>"
                 + "<OrgnlTxId>" + xmlEscape(origTx) + "</OrgnlTxId>"
                 + "<OrgnlUETR>" + xmlEscape(uetr) + "</OrgnlUETR>"
-                + "<OrgnlIntrBkSttlmAmt Ccy=\"GHS\">" + origAmount + "</OrgnlIntrBkSttlmAmt>"
-                + "<RtrdIntrBkSttlmAmt Ccy=\"GHS\">" + amount + "</RtrdIntrBkSttlmAmt>"
+                + "<OrgnlIntrBkSttlmAmt Ccy=\"" + currency + "\">" + origAmount + "</OrgnlIntrBkSttlmAmt>"
+                + "<RtrdIntrBkSttlmAmt Ccy=\"" + currency + "\">" + amount + "</RtrdIntrBkSttlmAmt>"
                 + "<ChrgBr>SLEV</ChrgBr><RtrRsnInf><Rsn><Cd>" + xmlEscape(reason) + "</Cd></Rsn></RtrRsnInf></TxInf>";
         return finalizeIso20022("pacs.004", IsoProfile.RETURN, "PmtRtr",
                 sender, receiver, msgId, created, grpHdr + txInf);
@@ -292,19 +295,20 @@ public final class Iso8583Translator {
             meta.put("VER_AT", ctx.verifiedAt().toString());
             idAttestation = ctx.identityAttestation();
         }
+        var zone = Settings.settlementZone();
         return Iso8583Message.builder("0200")
                 .field(3, PROC_CREDIT)
                 .field(4, toMinorAmount(c.amount()))
                 .field(7, MMDDHHMMSS.format(at))
                 .field(11, deriveStan(c.uetr().toString()))
-                .field(12, HHMMSS.format(at))
-                .field(13, MMDD.format(at))
-                .field(15, MMDD.format(at))
+                .field(12, HHMMSS.withZone(zone).format(at))
+                .field(13, MMDD.withZone(zone).format(at))
+                .field(15, MMDD.withZone(zone).format(at))
                 .field(32, c.sender())
                 .field(33, c.receiver())
                 .field(37, deriveRrn(c.transactionId()))
                 .field(48, encodePrivateData(meta))
-                .field(49, GHS_NUMERIC)
+                .field(49, Settings.currencyNumericCode())
                 .field(102, stripAccountPrefix(c.debtorAccount()))
                 .field(103, stripAccountPrefix(c.creditorAccount()))
                 .field(123, idAttestation)
@@ -339,21 +343,22 @@ public final class Iso8583Translator {
         meta.put("ORIG_E2E", r.original().endToEnd());
         meta.put("ORIG_TX", r.original().transactionId());
         meta.put("UETR", r.original().uetr().toString());
-        meta.put("ORIG_AMT", r.originalAmount().setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString());
+        meta.put("ORIG_AMT", r.originalAmount().setScale(Settings.currencyMinorUnits(), java.math.RoundingMode.UNNECESSARY).toPlainString());
         meta.put("RSN", r.reason());
+        var zone = Settings.settlementZone();
         return Iso8583Message.builder("0420")
                 .field(3, PROC_RETURN)
                 .field(4, toMinorAmount(r.amount()))
                 .field(7, MMDDHHMMSS.format(at))
                 .field(11, deriveStan(r.returnId()))
-                .field(12, HHMMSS.format(at))
-                .field(13, MMDD.format(at))
-                .field(15, MMDD.format(at))
+                .field(12, HHMMSS.withZone(zone).format(at))
+                .field(13, MMDD.withZone(zone).format(at))
+                .field(15, MMDD.withZone(zone).format(at))
                 .field(32, actor)
                 .field(33, r.receiver())
                 .field(37, deriveRrn(r.returnId()))
                 .field(48, encodePrivateData(meta))
-                .field(49, GHS_NUMERIC)
+                .field(49, Settings.currencyNumericCode())
                 .build();
     }
 
@@ -396,7 +401,7 @@ public final class Iso8583Translator {
     public static String[] mapResponseCodeToIso(String responseCode, String explicitReason) {
         if ("00".equals(responseCode)) return new String[]{"ACSP", null};
         if ("09".equals(responseCode)) return new String[]{"PDNG", null};
-        String reason = explicitReason != null && Set.of("AC01", "AC04", "AC06", "AG01", "AM04", "MS03").contains(explicitReason)
+        String reason = explicitReason != null && IsoProfile.STATUS_RJCT_REASONS.contains(explicitReason)
                 ? explicitReason
                 : switch (responseCode) {
                     case "14" -> "AC01";
@@ -409,8 +414,8 @@ public final class Iso8583Translator {
         return new String[]{"RJCT", reason};
     }
 
-    private static void requireGhs(String currency) {
-        if (!GHS_NUMERIC.equals(currency) && !GHS_ALPHA.equals(currency)) {
+    private static void requireSettlementCurrency(String currency) {
+        if (!Settings.currencyNumericCode().equals(currency) && !Settings.settlementCurrency().equals(currency)) {
             throw new ClearingException("iso_currency");
         }
     }
@@ -418,20 +423,20 @@ public final class Iso8583Translator {
     private static String formatMinorAmount(String de4) {
         BigInteger minor = new BigInteger(de4);
         if (minor.signum() <= 0) throw new ClearingException("iso_amount_invalid");
-        return new BigDecimal(minor, 2).toPlainString();
+        return new BigDecimal(minor, Settings.currencyMinorUnits()).toPlainString();
     }
 
     private static String formatDecimalAmount(String raw) {
         BigDecimal d = Money.parse(raw);
         try {
-            return d.setScale(2, java.math.RoundingMode.UNNECESSARY).toPlainString();
+            return d.setScale(Settings.currencyMinorUnits(), java.math.RoundingMode.UNNECESSARY).toPlainString();
         } catch (ArithmeticException precision) {
             throw new ClearingException("iso_currency_precision");
         }
     }
 
     private static String toMinorAmount(BigDecimal amount) {
-        BigInteger minor = amount.movePointRight(2).toBigIntegerExact();
+        BigInteger minor = amount.movePointRight(Settings.currencyMinorUnits()).toBigIntegerExact();
         if (minor.signum() <= 0 || minor.toString().length() > 12) {
             throw new ClearingException("iso8583_amount_range");
         }
@@ -445,7 +450,8 @@ public final class Iso8583Translator {
         sb.append("<Channel>").append(xmlEscape(channel)).append("</Channel>");
         sb.append("<PayeeAddedAt>").append(xmlEscape(payeeAdded)).append("</PayeeAddedAt>");
         if ("BRANCH".equals(channel)) {
-            sb.append("<VerificationMethod>NIA_IVSP_BIOMETRIC</VerificationMethod>");
+            String method = meta.getOrDefault("VER_METHOD", Settings.identityVerificationMethods().iterator().next());
+            sb.append("<VerificationMethod>").append(xmlEscape(method)).append("</VerificationMethod>");
             sb.append("<DocumentType>").append(xmlEscape(requireMeta(meta, "DOC_TYPE"))).append("</DocumentType>");
             sb.append("<VerificationRef>").append(xmlEscape(requireMeta(meta, "VER_REF"))).append("</VerificationRef>");
             sb.append("<VerifiedAt>").append(xmlEscape(requireMeta(meta, "VER_AT"))).append("</VerifiedAt>");
@@ -513,6 +519,25 @@ public final class Iso8583Translator {
         String v = meta.get(key);
         if (v == null || v.isBlank()) throw new ClearingException("iso8583_missing_" + key.toLowerCase());
         return v;
+    }
+
+    private static String deriveDeterministicUetr(String sender, String receiver, String de7, String stan,
+            String rrn, String amountDe4, String debtorAcct, String creditorAcct) {
+        try {
+            var md = MessageDigest.getInstance("SHA-256");
+            for (String part : new String[]{"IPN-ISO8583-UETR-V1", sender, receiver, de7, stan, rrn, amountDe4, debtorAcct, creditorAcct}) {
+                byte[] bytes = (part == null ? "" : part).getBytes(StandardCharsets.UTF_8);
+                md.update(ByteBuffer.allocate(4).putInt(bytes.length).array());
+                md.update(bytes);
+            }
+            byte[] b = md.digest();
+            b[6] = (byte) ((b[6] & 0x0F) | 0x40);
+            b[8] = (byte) ((b[8] & 0x3F) | 0x80);
+            var buf = ByteBuffer.wrap(b, 0, 16);
+            return new UUID(buf.getLong(), buf.getLong()).toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String deriveStan(String seed) {

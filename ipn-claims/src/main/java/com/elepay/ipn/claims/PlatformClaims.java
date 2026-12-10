@@ -19,7 +19,7 @@ public final class PlatformClaims{
         @Override public String toString(){return "Instruction[redacted]";}
     }
     public record Status(UUID claim,BigDecimal amount,Instant expires,String state){}
-    public static final int MAX_BATCH_ITEMS=100;
+    public static final int MAX_BATCH_ITEMS=Settings.getInt(Settings.Key.CLAIM_PLATFORM_MAX_BATCH_ITEMS);
     public record BatchItem(int ordinal,UUID reference,Status status){}
     public record Batch(UUID batch,List<BatchItem> items){
         public Batch{Objects.requireNonNull(batch);items=List.copyOf(items);}

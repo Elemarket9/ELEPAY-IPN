@@ -3,6 +3,7 @@ package com.elepay.ipn.portal;
 import com.elepay.ipn.proof.*;
 
 import com.elepay.ipn.kernel.Money;
+import com.elepay.ipn.kernel.Settings;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -40,11 +41,12 @@ public final class PlatformPayoutClient {
             if(Objects.requireNonNull(expiresAt).getNano()%1000!=0)throw new IllegalArgumentException("microsecond expiry required");
         }
     }
-    /** Deliberately redacted if logged accidentally. Never persist the Ghana Card number to retry. */
+    /** Deliberately redacted if logged accidentally. Never persist the national ID number to retry. */
     public record Instruction(Reference reference,String ghanaCard,Purpose purpose,UUID quoteId){
         public Instruction{
             Objects.requireNonNull(reference);Objects.requireNonNull(purpose);
-            if(ghanaCard==null||!CARD.matcher(ghanaCard).matches())throw new IllegalArgumentException("canonical Ghana Card format required");
+            if(ghanaCard==null||!Settings.identityIdPattern().matcher(ghanaCard).matches())
+                throw new IllegalArgumentException("canonical "+Settings.identitySchemeLabel()+" format required");
         }
         @Override public String toString(){return "Instruction[redacted]";}
         byte[] wire(){
@@ -54,11 +56,12 @@ public final class PlatformPayoutClient {
         }
     }
     public record Receipt(Reference reference,Status status){}
-    private static final Pattern CARD=Pattern.compile("GHA-[0-9]{9}-[0-9]");
     // The native response is a fixed object of unescaped, constrained strings; reject drift or duplicate fields.
-    private static final Pattern RESULT=Pattern.compile(
-        "\\{\"claimId\":\"([0-9a-f-]{36})\",\"amount\":\"([0-9]{1,16}(?:\\.[0-9]{1,4})?)\","+
-        "\"currency\":\"GHS\",\"expiresAt\":\"([0-9TZ:.-]{1,40})\",\"status\":\"([A-Z_]{1,40})\"}");
+    private static Pattern resultPattern(){
+        return Pattern.compile(
+            "\\{\"claimId\":\"([0-9a-f-]{36})\",\"amount\":\"([0-9]{1,16}(?:\\.[0-9]{1,4})?)\","+
+            "\"currency\":\""+Settings.settlementCurrency()+"\",\"expiresAt\":\"([0-9TZ:.-]{1,40})\",\"status\":\"([A-Z_]{1,40})\"}");
+    }
     private final URI origin;
     private final HttpClient client;
     private final Duration timeout;
@@ -69,7 +72,7 @@ public final class PlatformPayoutClient {
             ||origin.getRawQuery()!=null||origin.getRawFragment()!=null
             ||!(origin.getRawPath().isEmpty()||"/".equals(origin.getRawPath())))
             throw new IllegalArgumentException("HTTPS platform origin required");
-        if(timeout.isZero()||timeout.isNegative()||timeout.compareTo(Duration.ofMinutes(2))>0)
+        if(timeout.isZero()||timeout.isNegative()||timeout.compareTo(Duration.ofSeconds(Settings.Key.PORTAL_REQUEST_TIMEOUT_SECONDS.max()))>0)
             throw new IllegalArgumentException("invalid timeout");
         var parameters=new SSLParameters();parameters.setProtocols(new String[]{"TLSv1.3"});
         parameters.setEndpointIdentificationAlgorithm("HTTPS");
@@ -91,7 +94,8 @@ public final class PlatformPayoutClient {
         if(reply.statusCode()!=202)throw unavailable(reply.statusCode());
         return parse(reply.body(),instruction.reference());
     }
-    public static final int MAX_BATCH_ITEMS=100;
+    public static int maxBatchItems(){return Settings.getInt(Settings.Key.CLAIM_PLATFORM_MAX_BATCH_ITEMS);}
+    public static final int MAX_BATCH_ITEMS=maxBatchItems();
     public record BatchReceipt(UUID batchId,List<Receipt> items){
         public BatchReceipt{items=List.copyOf(items);}
     }
@@ -112,13 +116,14 @@ public final class PlatformPayoutClient {
         return parseBatchReceipt(reply.body(),batch,items.stream().map(Instruction::reference).toList());
     }
     static void validateBatch(List<Instruction> items){
-        if(items.isEmpty()||items.size()>MAX_BATCH_ITEMS)throw new IllegalArgumentException("batch size");
+        if(items.isEmpty()||items.size()>maxBatchItems())throw new IllegalArgumentException("batch size");
         var claims=new HashSet<UUID>();var refs=new HashSet<UUID>();var quotes=new HashSet<UUID>();
         for(var item:items)if(!claims.add(item.reference().claimId())||!refs.add(item.reference().platformReference())||
             (item.quoteId()!=null&&!quotes.add(item.quoteId())))throw new IllegalArgumentException("duplicate batch reference");
     }
     static BatchReceipt parseBatchReceipt(byte[] bytes,UUID batch,List<Reference> expected)throws IOException{
-        if(bytes.length>65536||expected.isEmpty()||expected.size()>MAX_BATCH_ITEMS)throw new IOException("invalid batch receipt");
+        int maxItems=maxBatchItems();
+        if(bytes.length>Math.max(65536,maxItems*656)||expected.isEmpty()||expected.size()>maxItems)throw new IOException("invalid batch receipt");
         String text=new String(bytes,StandardCharsets.US_ASCII);
         String prefix="{\"batchId\":\""+batch+"\",\"items\":[";
         if(!text.startsWith(prefix)||!text.endsWith("]}"))throw new IOException("batch correlation mismatch");
@@ -154,7 +159,7 @@ public final class PlatformPayoutClient {
     }
     private static Receipt parse(byte[] body,Reference expected)throws IOException{
         if(body.length>512)throw new IOException("invalid platform response; outcome unknown");
-        var match=RESULT.matcher(new String(body,StandardCharsets.US_ASCII));
+        var match=resultPattern().matcher(new String(body,StandardCharsets.US_ASCII));
         if(!match.matches())throw new IOException("invalid platform response; outcome unknown");
         try{
             if(!expected.claimId().toString().equals(match.group(1))||Money.parse(match.group(2)).compareTo(expected.amount())!=0

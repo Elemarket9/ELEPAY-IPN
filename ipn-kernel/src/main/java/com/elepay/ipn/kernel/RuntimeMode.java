@@ -87,9 +87,15 @@ public enum RuntimeMode {
             if (backend != null && !tokenBackend(backend))
                 problems.add(name + " must be pkcs11 or provider in production");
         }
+        if (env.containsKey("IPN_ISO_BIZ_SVC")) {
+            String bizSvc = env.get("IPN_ISO_BIZ_SVC");
+            if (bizSvc == null || bizSvc.isBlank() || !Settings.TextKey.ISO_BIZ_SVC.isValid(bizSvc.trim())
+                    || bizSvc.trim().toLowerCase(Locale.ROOT).contains(".dev."))
+                problems.add("IPN_ISO_BIZ_SVC must be a valid non-dev ISO 20022 business service identifier in production");
+        }
         try {
             if (!HealthServer.isPrivateBind(HealthServer.bindAddress(env.get("IPN_HEALTH_BIND"))))
-                problems.add("IPN_HEALTH_BIND must be loopback, RFC1918 IPv4 or unique-local IPv6 in production");
+                problems.add("IPN_HEALTH_BIND must be loopback, RFC1918/CGNAT IPv4 or unique-local IPv6 in production");
         } catch (java.io.IOException | RuntimeException invalid) {
             problems.add("IPN_HEALTH_BIND must be a literal private or loopback IP address");
         }

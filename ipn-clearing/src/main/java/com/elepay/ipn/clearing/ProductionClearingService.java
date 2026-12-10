@@ -13,6 +13,7 @@ public final class ProductionClearingService {
     public static void main(String[] args)throws Exception{
         Settings.requireMode(RuntimeMode.PRODUCTION);
         RuntimeMode.requireProductionReady(System.getenv());
+        Settings.validate();
         if(args.length!=1)throw new IllegalArgumentException("Usage: clearing-production PARTICIPANT");
         String actor=args[0];ParticipantProtocol.validateActor(actor);
         int workers=Settings.getInt(Settings.Key.CLEARING_PRODUCTION_WORKERS);

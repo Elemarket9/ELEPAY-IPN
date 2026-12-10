@@ -964,7 +964,7 @@ public final class IsoChecks {
         String d="BANK-D",e="BANK-E";
         execute("INSERT INTO participants(id) VALUES ('BANK-D'),('BANK-E'),('BANK-F')");
         execute("INSERT INTO positions(participant,opening,available) VALUES ('BANK-D',100,100),('BANK-E',100,100),('BANK-F',100,100)");
-        var reports=new IsoAccountReports(runtime,profile);
+        var reports=new IsoAccountReports(runtime,profile,50);
         var empty=reports.report(d,0);
         var h=new IsoEnvelope(profile).readHeader(IsoEnvelope.unpack(empty.envelope()).header());
         check(h.from().equals("IPN")&&h.to().equals(d)&&h.version().equals(IsoAccountReports.REPORT),"outbound report header");

@@ -68,22 +68,32 @@ fi
 grep -q 'IPN_AUTHORITY_ANCHOR_KEY_ID' <<<"$out" || { echo "$out" >&2; exit 1; }
 all_prod_roles=$(grep -oE '"[a-z0-9-]+-production"' ipn-app/src/main/java/com/elepay/ipn/app/Ipn.java | tr -d '"' | sort -u)
 test -n "$all_prod_roles" || { echo "failed to enumerate production roles from Ipn.java" >&2; exit 1; }
-for role in $all_prod_roles; do
-  if out=$(env IPN_ENV=development java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
-    echo "Production role accepted development mode: $role" >&2; exit 1
+for role in $all_prod_roles witness; do
+  mode_val=development
+  if [[ "$role" == witness ]]; then mode_val=invalid; fi
+  if out=$(env IPN_ENV="$mode_val" java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
+    echo "Role accepted bad IPN_ENV=$mode_val: $role" >&2; exit 1
   fi
-  grep -q 'IPN_ENV' <<<"$out" || { echo "$role: $out" >&2; exit 1; }
-  if out=$(env IPN_ENV=production IPN_RESPONSE_PQ_PKCS8=/nonexistent/software-key java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
-    echo "Production role accepted development key: $role" >&2; exit 1
+  grep -q 'IPN_ENV' <<<"$out" || { echo "$role (mode): $out" >&2; exit 1; }
+  if out=$(env -u IPN_NETWORK_ID \
+      IPN_ENV=production \
+      IPN_RESPONSE_PQ_PKCS8=/nonexistent/software-key \
+      IPN_DB_PASSWORD=disposable-raw-password \
+      IPN_DB_URL=jdbc:postgresql://127.0.0.1/elepay_ipn_startup_test \
+      java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
+    echo "Role accepted unsafe production env: $role" >&2; exit 1
   fi
-  grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "$role: $out" >&2; exit 1; }
+  for expected in IPN_NETWORK_ID IPN_RESPONSE_PQ_PKCS8 IPN_DB_PASSWORD IPN_DB_URL; do
+    grep -q "$expected" <<<"$out" || { echo "$role (missing $expected): $out" >&2; exit 1; }
+  done
+  if out=$(env IPN_ENV=production IPN_ISO_BIZ_SVC=elepay.ipn.dev.v1 \
+      java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn "$role" 2>&1); then
+    echo "Role accepted .dev. IPN_ISO_BIZ_SVC in production: $role" >&2; exit 1
+  fi
+  grep -q 'IPN_ISO_BIZ_SVC' <<<"$out" || { echo "$role (bizSvc): $out" >&2; exit 1; }
 done
-if out=$(env IPN_ENV=production IPN_RESPONSE_PQ_PKCS8=/nonexistent/software-key java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.app.Ipn witness 2>&1); then
-  echo "Witness accepted development key in production mode" >&2; exit 1
-fi
-grep -q 'IPN_RESPONSE_PQ_PKCS8' <<<"$out" || { echo "witness: $out" >&2; exit 1; }
 IPN_ENV=production java -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.ProductionSigningChecks
-echo "PASS: all production roles and witness refuse development components; clearing validates participant before database access"
+echo "PASS: all production roles and witness fail closed on mode, network ID, software keys, raw DB passwords, unverified DB TLS, and .dev. BizSvc"
 
 # Verify the actual production data-source factory, not only the environment preflight.
 secret=$(mktemp)

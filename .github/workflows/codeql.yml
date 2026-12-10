@@ -5,6 +5,9 @@ on:
   pull_request:
   schedule:
     - cron: '17 3 * * 1'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -14,12 +17,21 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: java-kotlin
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      # build-mode none: CodeQL extracts the Java sources directly, so it does not depend on Java 25 build support.
+      # build-mode none for java-kotlin extracts Java sources directly without depending on Java 25 build support;
+      # javascript-typescript is interpreted and leaves build-mode empty.
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
         with:
-          languages: java-kotlin
-          build-mode: none
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
           config-file: ./.github/codeql/codeql-config.yml
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934

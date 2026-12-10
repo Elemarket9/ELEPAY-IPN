@@ -20,6 +20,7 @@ import javax.sql.DataSource;
  */
 public final class ClaimGatewayWorker{
     private final DataSource db;
+    private final SigningDomain domain;
     private final ClaimDiscovery discovery;
     private final ClaimRedemptionAuthority redemption;
     private final ClaimCreditAuthority credit;
@@ -39,16 +40,21 @@ public final class ClaimGatewayWorker{
     }
     public ClaimGatewayWorker(DataSource db,SigningDomain domain,TrustAnchor anchor){
         this.db=Objects.requireNonNull(db);
+        this.domain=Objects.requireNonNull(domain);
         this.discovery=new ClaimDiscovery(db,domain,anchor);this.redemption=new ClaimRedemptionAuthority(db,domain,anchor);
         this.credit=new ClaimCreditAuthority(db,domain,anchor);this.local=new LocalClaimCreditAuthority(db,domain,anchor);
         this.noncredit=new LocalNoncreditAuthority(db,domain,anchor);
     }
     public void checkReady()throws SQLException{
-        try(var c=db.getConnection();var s=c.createStatement();var r=s.executeQuery("""
-            SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
-            AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
-            AND NOT has_function_privilege(session_user,'public.ipn_claim_reserve(uuid)','EXECUTE')
-            """)){if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("independent authority role required");}
+        try(var c=db.getConnection();var s=c.createStatement()){
+            domain.requireDatabase(c);
+            s.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=s.executeQuery("""
+                SELECT authority_role_ok() AND NOT has_schema_privilege(session_user,'public','CREATE')
+                AND NOT has_function_privilege(session_user,'public.ipn_reserve(text,text,uuid,numeric,text,uuid)','EXECUTE')
+                AND NOT has_function_privilege(session_user,'public.ipn_claim_reserve(uuid)','EXECUTE')
+                """)){if(!r.next()||!r.getBoolean(1))throw new IllegalStateException("independent authority role required");}
+        }
     }
     public long backlog()throws SQLException{
         try(var c=db.getConnection();var p=c.prepareStatement("SELECT claim_gateway_backlog()")){
@@ -61,7 +67,7 @@ public final class ClaimGatewayWorker{
         record Item(String actor,UUID request,String operation){}
         var items=new ArrayList<Item>();
         try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM public.claim_gateway_pending(?)")){
-            SigningDomain.current().requireDatabase(c);
+            domain.requireDatabase(c);
             p.setInt(1,limit);p.setQueryTimeout(Settings.queryTimeoutSeconds());
             try(var r=p.executeQuery()){while(r.next())items.add(new Item(r.getString(1),r.getObject(2,UUID.class),r.getString(3)));}
         }
@@ -144,7 +150,7 @@ public final class ClaimGatewayWorker{
         for(var s:page.claims()){
             if(!first)out.append(',');first=false;
             out.append("{\"claimId\":").append(q(s.claim().toString())).append(",\"platform\":").append(q(s.platform()))
-                .append(",\"amount\":").append(q(s.amount().toPlainString())).append(",\"currency\":\"GHS\",\"purpose\":").append(q(s.purpose().name()))
+                .append(",\"amount\":").append(q(s.amount().toPlainString())).append(",\"currency\":").append(q(Settings.settlementCurrency())).append(",\"purpose\":").append(q(s.purpose().name()))
                 .append(",\"expiresAt\":").append(q(s.expiresAt().toString())).append(",\"intentDigest\":").append(q(s.intentDigest())).append('}');
         }
         return out.append("],\"nextAfter\":").append(page.nextAfter()==null?"null":q(page.nextAfter().toString())).append('}').toString();
@@ -222,17 +228,28 @@ public final class ClaimGatewayWorker{
         try(var in=Files.newInputStream(config,LinkOption.NOFOLLOW_LINKS)){p.load(in);}
         var anchor=TrustAnchor.load(PlatformClaimService.req(p,"anchor.key.id"),Path.of(PlatformClaimService.req(p,"anchor.pq.file")),
             Path.of(PlatformClaimService.req(p,"anchor.ec.file")));
-        int limit=PlatformClaimService.integer(p,"page.size",1,100);
-        int poll=PlatformClaimService.integer(p,"poll.millis",100,60000);
-        var worker=new ClaimGatewayWorker(Database.dataSource("IPN_AUTHORITY_DB"),SigningDomain.current(),anchor);
-        worker.checkReady();
-        while(!Thread.currentThread().isInterrupted()){
-            try{
-                var result=worker.runOnce(limit);
-                if(result.examined()>0)System.out.println("Claim gateway pass: "+result);
-                if(result.examined()==limit&&result.deferred()==0)continue;
-            }catch(SQLException|RuntimeException e){System.err.println("Claim gateway pass unavailable: "+AuditLog.failureCode(e));}
-            Thread.sleep(poll);
+        int maxLimit=Math.min(100,(int)Settings.Key.CLAIM_GATEWAY_BATCH.max());
+        int limit=PlatformClaimService.integerOrDefault(p,"page.size",Math.min(100,Settings.getInt(Settings.Key.CLAIM_GATEWAY_BATCH)),1,maxLimit);
+        int poll=PlatformClaimService.integerOrDefault(p,"poll.millis",Settings.getInt(Settings.Key.CLAIM_GATEWAY_POLL_MS),
+            (int)Settings.Key.CLAIM_GATEWAY_POLL_MS.min(),(int)Settings.Key.CLAIM_GATEWAY_POLL_MS.max());
+        Thread main=Thread.currentThread();
+        Runtime.getRuntime().addShutdownHook(new Thread(main::interrupt));
+        try(var db=Database.pooled("IPN_AUTHORITY_DB","claim-gateway",Settings.getInt(Settings.Key.POOL_AUTHORITY))){
+            var worker=new ClaimGatewayWorker(db,SigningDomain.current(),anchor);
+            worker.checkReady();
+            try(var health=HealthServer.startIfConfigured("claim-gateway",Map.of(
+                "database",HealthServer.database(db),"privileges",worker::checkReady),()->Database.poolMetrics(db))){
+                if(health!=null)System.out.println("Claim gateway health endpoint active on port "+health.port());
+                while(!Thread.currentThread().isInterrupted()){
+                    try{
+                        var result=worker.runOnce(limit);
+                        if(result.examined()>0)System.out.println("Claim gateway pass: "+result);
+                        if(result.examined()==limit&&result.deferred()==0)continue;
+                    }catch(SQLException|RuntimeException e){System.err.println("Claim gateway pass unavailable: "+AuditLog.failureCode(e));}
+                    try{Thread.sleep(poll);}
+                    catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
+                }
+            }
         }
     }
 }

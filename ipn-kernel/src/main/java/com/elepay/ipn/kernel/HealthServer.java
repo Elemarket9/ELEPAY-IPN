@@ -36,7 +36,7 @@ public final class HealthServer implements AutoCloseable {
         this(role,bind,checks,()->"");
     }
     public HealthServer(String role,InetSocketAddress bind,Map<String,Check> checks,Metrics metrics)throws IOException {
-        if (!role.matches("[a-z][a-z0-9-]{0,31}")) throw new IllegalArgumentException("role");
+        if (role == null || !role.matches("[a-z][a-z0-9-]{0,31}")) throw new IllegalArgumentException("role");
         if (RuntimeMode.isProduction() && !isPrivateBind(bind.getAddress()))
             throw new IllegalStateException("production health and metrics require a private or loopback bind");
         this.role = role;
@@ -48,25 +48,35 @@ public final class HealthServer implements AutoCloseable {
         server.setExecutor(executor);
         server.createContext("/health", x -> {
             try (x) {
-                if (!"GET".equals(x.getRequestMethod()) || !"/health".equals(x.getRequestURI().getPath())) { x.sendResponseHeaders(405, -1); return; }
+                if (!"/health".equals(x.getRequestURI().getPath())) { x.sendResponseHeaders(404, -1); return; }
+                if (!"GET".equals(x.getRequestMethod())) { x.sendResponseHeaders(405, -1); return; }
                 boolean up; String body;
                 synchronized (this) { evaluate(); up = cachedUp; body = cachedBody; }
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
                 x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
                 x.getResponseHeaders().set("Cache-Control", "no-store");
+                x.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
                 x.sendResponseHeaders(up ? 200 : 503, bytes.length);
                 x.getResponseBody().write(bytes);
             }
         });
         server.createContext("/metrics", x -> {
             try (x) {
-                if (!"GET".equals(x.getRequestMethod()) || !"/metrics".equals(x.getRequestURI().getPath())) { x.sendResponseHeaders(405, -1); return; }
+                if (!"/metrics".equals(x.getRequestURI().getPath())) { x.sendResponseHeaders(404, -1); return; }
+                if (!"GET".equals(x.getRequestMethod())) { x.sendResponseHeaders(405, -1); return; }
                 byte[] bytes;
-                try{bytes=(OperationalMetrics.prometheus()+metrics.export()).getBytes(StandardCharsets.UTF_8);}
-                catch(Exception failure){x.sendResponseHeaders(503,-1);return;}
-                x.getResponseHeaders().set("Content-Type","text/plain; version=0.0.4; charset=utf-8");
-                x.getResponseHeaders().set("Cache-Control","no-store");
-                x.sendResponseHeaders(200,bytes.length);x.getResponseBody().write(bytes);
+                try { bytes = (OperationalMetrics.prometheus() + metrics.export()).getBytes(StandardCharsets.UTF_8); }
+                catch (Exception failure) {
+                    System.err.println("Metrics export " + role + " failed: "
+                        + (failure instanceof java.sql.SQLException s ? s.getSQLState() : failure.getClass().getSimpleName()));
+                    x.sendResponseHeaders(503, -1);
+                    return;
+                }
+                x.getResponseHeaders().set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+                x.getResponseHeaders().set("Cache-Control", "no-store");
+                x.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+                x.sendResponseHeaders(200, bytes.length);
+                x.getResponseBody().write(bytes);
             }
         });
         server.start();
@@ -114,12 +124,21 @@ public final class HealthServer implements AutoCloseable {
         return InetAddress.getByName(host);
     }
 
-    /** Only loopback, RFC1918 IPv4 and RFC4193 unique-local IPv6; never wildcard or public addresses. */
+    /** Only loopback, RFC1918/RFC6598 IPv4 and RFC4193 unique-local IPv6; never wildcard or public addresses. */
     public static boolean isPrivateBind(InetAddress address) {
         if (address == null || address.isAnyLocalAddress() || address.isMulticastAddress()) return false;
         if (address.isLoopbackAddress()) return true;
         byte[] bytes = address.getAddress();
-        return bytes.length == 4 ? address.isSiteLocalAddress() : bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc;
+        if (bytes.length == 4) {
+            if (address.isSiteLocalAddress()) return true;
+            return (bytes[0] & 0xff) == 100 && (bytes[1] & 0xc0) == 64;
+        }
+        return bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc;
+    }
+
+    /** Non-loopback private bind (RFC1918/RFC6598 IPv4 or RFC4193 unique-local IPv6). */
+    public static boolean isNonLoopbackPrivateBind(InetAddress address) {
+        return address != null && !address.isLoopbackAddress() && isPrivateBind(address);
     }
 
     /** Database reachable within the statement timeout. */

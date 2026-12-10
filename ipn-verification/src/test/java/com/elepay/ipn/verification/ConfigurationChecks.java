@@ -67,6 +67,10 @@ public final class ConfigurationChecks {
         cryptoAllowlist(root);
         runtimeMode();
         planCachedQueriesUnchanged(root);
+        portalStaticChecks(root);
+        scriptCryptoChecks(root);
+        mainSourceHardcodingChecks(root);
+        deployEnvVarChecks(root);
     }
     /** V064 moved hot functions into PL/pgSQL for plan reuse only: each query must match its previous definition exactly. */
     private static void planCachedQueriesUnchanged(Path root)throws java.io.IOException{
@@ -106,7 +110,7 @@ public final class ConfigurationChecks {
         var ready=Map.of("IPN_ENV","production","IPN_NETWORK_ID","test-network","IPN_RESPONSE_BACKEND","pkcs11",
             "IPN_GATEWAY_DB_URL","jdbc:postgresql://db.internal/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem");
         RuntimeMode.requireProductionReady(ready);
-        for(String address:new String[]{"127.0.0.1","10.0.0.1","172.16.0.1","192.168.1.1","[::1]","[fd00::1]"})
+        for(String address:new String[]{"127.0.0.1","10.0.0.1","172.16.0.1","192.168.1.1","100.64.0.1","[::1]","[fd00::1]"})
             check(RuntimeMode.productionProblems(Map.of("IPN_HEALTH_BIND",address)).isEmpty(),"private health bind: "+address);
         for(String address:new String[]{"0.0.0.0","[::]","8.8.8.8","[2001:4860::1]","169.254.1.1","localhost"})
             check(!RuntimeMode.productionProblems(Map.of("IPN_HEALTH_BIND",address)).isEmpty(),"unsafe health bind: "+address);
@@ -130,7 +134,16 @@ public final class ConfigurationChecks {
         catch(IllegalStateException expected){/* refused */}
         var bind=com.elepay.ipn.gateway.ProductionGatewayService.bindAddress(Map.of("IPN_GATEWAY_BIND","10.20.0.7:8443"));
         check(bind.getPort()==8443&&bind.getHostString().equals("10.20.0.7"),"production bind parsed");
-        System.out.println("PASS: runtime mode is strict; production refuses development keys, signers, unverified database TLS and loopback binds");
+        check(!RuntimeMode.productionProblems(Map.of("IPN_ISO_BIZ_SVC","")).isEmpty(),"blank IPN_ISO_BIZ_SVC refused");
+        check(!RuntimeMode.productionProblems(Map.of("IPN_ISO_BIZ_SVC","elepay.ipn.dev.v1")).isEmpty(),".dev. IPN_ISO_BIZ_SVC refused");
+        check(!RuntimeMode.productionProblems(Map.of("IPN_ISO_BIZ_SVC","bad biz svc")).isEmpty(),"invalid IPN_ISO_BIZ_SVC refused");
+        check(RuntimeMode.productionProblems(Map.of("IPN_ISO_BIZ_SVC","elepay.ipn.prod.v1")).isEmpty(),"valid IPN_ISO_BIZ_SVC accepted");
+        try{Settings.isoBizSvc(k->null,RuntimeMode.PRODUCTION);throw new AssertionError("missing IPN_ISO_BIZ_SVC accepted in production");}
+        catch(IllegalStateException expected){/* refused */}
+        try{Settings.isoBizSvc(Map.of("IPN_ISO_BIZ_SVC","elepay.ipn.dev.v1")::get,RuntimeMode.PRODUCTION);throw new AssertionError(".dev. IPN_ISO_BIZ_SVC accepted in production");}
+        catch(IllegalStateException expected){/* refused */}
+        check("elepay.ipn.prod.v1".equals(Settings.isoBizSvc(Map.of("IPN_ISO_BIZ_SVC","elepay.ipn.prod.v1")::get,RuntimeMode.PRODUCTION)),"valid production IPN_ISO_BIZ_SVC returned");
+        System.out.println("PASS: runtime mode is strict; production refuses development keys, signers, unverified database TLS, .dev. BizSvc and loopback binds");
     }
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     /** Database traffic off the host must use verified TLS; loopback is exempt. */
@@ -179,5 +192,155 @@ public final class ConfigurationChecks {
         if(!WEAK.matcher("\"SHA1withRSA\"").find()||!WEAK.matcher("\"AES/ECB/PKCS5Padding\"").find()||WEAK.matcher("\"ML-DSA-65\"").find())
             throw new AssertionError("weak-algorithm pattern self-test failed");
         System.out.println("PASS: only approved cryptography (ML-DSA-65, ECDSA P-256/SHA-256, SHA-256, HMAC-SHA256, TLS 1.3; PBKDF2-HMAC-SHA256 for portal staff password verification only); no weak algorithm names in main sources");
+    }
+    private static final java.util.Set<String> FORBIDDEN_NPM_NAMES=java.util.Set.of("package.json","package-lock.json","yarn.lock","pnpm-lock.yaml","node_modules");
+    private static final Pattern[] FORBIDDEN_PORTAL={
+        Pattern.compile("\\binnerHTML\\b"),Pattern.compile("\\bouterHTML\\b"),Pattern.compile("\\binsertAdjacentHTML\\b"),
+        Pattern.compile("\\bdocument\\.write\\s*\\("),Pattern.compile("\\blocalStorage\\b"),Pattern.compile("\\bsessionStorage\\b"),
+        Pattern.compile("\\beval\\s*\\("),Pattern.compile("\\bnew\\s+Function\\s*\\("),
+        Pattern.compile("AbortSignal\\.timeout\\(\\s*\\d"),Pattern.compile("['\"]Ghana Card['\"]")};
+    private static final Pattern PORTAL_GHS=Pattern.compile("['\"]GHS['\"]");
+    private static void portalStaticChecks(Path root)throws java.io.IOException{
+        StringBuilder problems=new StringBuilder();
+        for(String npmName:FORBIDDEN_NPM_NAMES){
+            if(Files.exists(root.resolve(npmName)))problems.append("\n  ").append(npmName).append(" (npm/node_modules forbidden at repo root)");
+        }
+        Path portals=root.resolve("portals");
+        if(Files.isDirectory(portals)){
+            try(Stream<Path> walk=Files.walk(portals)){
+                for(Path p:walk.toList()){
+                    Path rel=root.relativize(p);
+                    String fileName=p.getFileName().toString();
+                    if(FORBIDDEN_NPM_NAMES.contains(fileName)){
+                        problems.append("\n  ").append(rel).append(" (npm/node_modules forbidden under portals/)");
+                        continue;
+                    }
+                    if(!Files.isRegularFile(p))continue;
+                    String relStr=rel.toString().replace('\\','/');
+                    if(relStr.startsWith("portals/tests/")||fileName.endsWith(".test.mjs"))continue;
+                    if(!(fileName.endsWith(".js")||fileName.endsWith(".mjs")||fileName.endsWith(".html")))continue;
+                    var lines=Files.readAllLines(p);
+                    for(int i=0;i<lines.size();i++){
+                        String line=lines.get(i);
+                        for(var pat:FORBIDDEN_PORTAL){
+                            if(pat.matcher(line).find())
+                                problems.append("\n  ").append(relStr).append(':').append(i+1).append("  ").append(line.strip());
+                        }
+                        if(PORTAL_GHS.matcher(line).find()){
+                            boolean allowedDefault="portal-model.mjs".equals(fileName)&&"settlementCurrency:\"GHS\",".equals(line.strip());
+                            if(!allowedDefault)
+                                problems.append("\n  ").append(relStr).append(':').append(i+1).append("  hardcoded GHS: ").append(line.strip());
+                        }
+                    }
+                }
+            }
+        }
+        check(problems.isEmpty(),"portal static checks failed:"+problems);
+        System.out.println("PASS: portals/ has zero npm artifacts, zero unsafe DOM/storage/eval APIs, zero hardcoded timeouts or country/currency literals");
+    }
+    private static final Pattern SCRIPT_RSA=Pattern.compile("(?i)(-newkey\\s+rsa\\b|\\brsa:\\d+\\b)");
+    private static void scriptCryptoChecks(Path root)throws java.io.IOException{
+        StringBuilder problems=new StringBuilder();
+        Path scripts=root.resolve("scripts");
+        if(Files.isDirectory(scripts)){
+            try(Stream<Path> walk=Files.walk(scripts)){
+                for(Path p:walk.filter(x->Files.isRegularFile(x)&&x.toString().endsWith(".sh")).toList()){
+                    var lines=Files.readAllLines(p);
+                    for(int i=0;i<lines.size();i++){
+                        if(SCRIPT_RSA.matcher(lines.get(i)).find())
+                            problems.append("\n  ").append(root.relativize(p)).append(':').append(i+1).append("  ").append(lines.get(i).strip());
+                    }
+                }
+            }
+        }
+        check(problems.isEmpty(),"scripts must use EC P-256, not RSA:"+problems);
+        System.out.println("PASS: scripts/ contain no RSA key generation");
+    }
+    private static final Pattern SERVER_STOP_ZERO=Pattern.compile("server\\.stop\\(\\s*0\\s*\\)");
+    private static void mainSourceHardcodingChecks(Path root)throws java.io.IOException{
+        StringBuilder problems=new StringBuilder();
+        try(Stream<Path> walk=Files.walk(root)){
+            for(Path f:walk.filter(x->x.toString().endsWith(".java")&&x.toString().contains("/src/main/")&&!x.toString().contains("/target/")).toList()){
+                var lines=Files.readAllLines(f);
+                boolean isSettings=f.endsWith("Settings.java");
+                boolean isHealthServer=f.endsWith("HealthServer.java");
+                for(int i=0;i<lines.size();i++){
+                    String line=lines.get(i);
+                    if(!isSettings&&line.contains("\"elepay.ipn.dev.v1\""))
+                        problems.append("\n  ").append(root.relativize(f)).append(':').append(i+1).append("  hardcoded dev BizSvc: ").append(line.strip());
+                    if(!isHealthServer&&SERVER_STOP_ZERO.matcher(line).find())
+                        problems.append("\n  ").append(root.relativize(f)).append(':').append(i+1).append("  abrupt server.stop(0): ").append(line.strip());
+                }
+            }
+        }
+        check(problems.isEmpty(),"main source hardcoding checks failed:"+problems);
+        System.out.println("PASS: no hardcoded dev BizSvc outside Settings.java and no abrupt server.stop(0) outside HealthServer.java");
+    }
+    private static final Pattern JAVA_IPN_LITERAL=Pattern.compile("\"(IPN_[A-Z0-9_]+)\"");
+    private static final Pattern SYSTEMD_IPN_REF=Pattern.compile("\\$\\{?(IPN_[A-Z0-9_]+)\\}?");
+    private static final Pattern YAML_CONFIGMAP_KEY=Pattern.compile("^\\s*(IPN_[A-Z0-9_]+)\\s*:");
+    private static final Pattern YAML_ENV_NAME=Pattern.compile("^\\s*-\\s*name:\\s*(IPN_[A-Z0-9_]+)\\b");
+    private static final Pattern ENV_EXAMPLE_DEF=Pattern.compile("^\\s*(IPN_[A-Z0-9_]+)\\s*=");
+    private static void deployEnvVarChecks(Path root)throws java.io.IOException{
+        var known=new java.util.HashSet<String>();
+        for(var k:Settings.Key.values())known.add(k.env());
+        for(var k:Settings.TextKey.values())known.add(k.env());
+        try(Stream<Path> walk=Files.walk(root)){
+            for(Path f:walk.filter(x->x.toString().endsWith(".java")&&x.toString().contains("/src/main/")&&!x.toString().contains("/target/")).toList()){
+                String text=Files.readString(f);
+                var m=JAVA_IPN_LITERAL.matcher(text);
+                while(m.find()){
+                    String name=m.group(1);
+                    known.add(name);
+                    if(name.endsWith("_DB")){
+                        known.add(name+"_URL");known.add(name+"_USER");known.add(name+"_PASSWORD_FILE");
+                    }
+                }
+            }
+        }
+        Path systemdDir=root.resolve("deploy/systemd");
+        if(Files.isDirectory(systemdDir)){
+            try(Stream<Path> walk=Files.walk(systemdDir)){
+                for(Path f:walk.filter(Files::isRegularFile).toList()){
+                    var m=SYSTEMD_IPN_REF.matcher(Files.readString(f));
+                    while(m.find())known.add(m.group(1));
+                }
+            }
+        }
+        check(!known.contains("IPN_DB_IDLE_TX_TIMEOUT_MS"),"deploy env check self-test failed: dead env var should not be known");
+        StringBuilder problems=new StringBuilder();
+        Path k8sDir=root.resolve("deploy/k8s");
+        if(Files.isDirectory(k8sDir)){
+            try(Stream<Path> walk=Files.list(k8sDir)){
+                for(Path f:walk.filter(x->Files.isRegularFile(x)&&x.getFileName().toString().endsWith(".yaml")).toList()){
+                    var lines=Files.readAllLines(f);
+                    for(int i=0;i<lines.size();i++){
+                        String line=lines.get(i);
+                        var m1=YAML_CONFIGMAP_KEY.matcher(line);
+                        if(m1.find()&&!known.contains(m1.group(1)))
+                            problems.append("\n  ").append(root.relativize(f)).append(':').append(i+1).append("  unknown env var ").append(m1.group(1));
+                        var m2=YAML_ENV_NAME.matcher(line);
+                        if(m2.find()&&!known.contains(m2.group(1)))
+                            problems.append("\n  ").append(root.relativize(f)).append(':').append(i+1).append("  unknown env var ").append(m2.group(1));
+                    }
+                }
+            }
+        }
+        Path cfgDir=root.resolve("deploy/config");
+        if(Files.isDirectory(cfgDir)){
+            try(Stream<Path> walk=Files.list(cfgDir)){
+                for(Path f:walk.filter(x->Files.isRegularFile(x)&&x.getFileName().toString().endsWith(".env.example")).toList()){
+                    var lines=Files.readAllLines(f);
+                    for(int i=0;i<lines.size();i++){
+                        String line=lines.get(i);
+                        var m=ENV_EXAMPLE_DEF.matcher(line);
+                        if(m.find()&&!known.contains(m.group(1)))
+                            problems.append("\n  ").append(root.relativize(f)).append(':').append(i+1).append("  unknown env var ").append(m.group(1));
+                    }
+                }
+            }
+        }
+        check(problems.isEmpty(),"deploy/ contains unknown or dead IPN_* environment variables:"+problems);
+        System.out.println("PASS: every IPN_* env var in deploy/k8s/*.yaml and deploy/config/*.env.example maps to a real Settings key or runtime env var");
     }
 }

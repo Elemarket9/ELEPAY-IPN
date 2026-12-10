@@ -21,7 +21,12 @@ public final class JournalDigest {
      * V2 domain that binds the shard number, so an entry cannot be replayed into another shard's chain.
      */
     public static byte[] hash(int shard, byte[] previous, long sequence, UUID transfer, String debit, String credit, BigDecimal amount) {
+        return hash(shard, previous, sequence, transfer, debit, credit, amount, Settings.settlementCurrency());
+    }
+
+    public static byte[] hash(int shard, byte[] previous, long sequence, UUID transfer, String debit, String credit, BigDecimal amount, String currency) {
         if (shard < 0 || shard > ProtocolLimits.MAX_JOURNAL_SHARD) throw new IllegalArgumentException("journal shard");
+        if (currency == null || !Settings.TextKey.SETTLEMENT_CURRENCY.isValid(currency)) throw new IllegalArgumentException("currency");
         try {
             var encoded = new ByteArrayOutputStream();
             try (var data = new DataOutputStream(encoded)) {
@@ -34,7 +39,7 @@ public final class JournalDigest {
                 put(data, debit);
                 put(data, credit);
                 put(data, amount.setScale(4).toPlainString());
-                put(data, "GHS");
+                put(data, currency);
             }
             return MessageDigest.getInstance("SHA-256").digest(encoded.toByteArray());
         } catch (IOException | NoSuchAlgorithmException e) {

@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: elepay-ipn
+  labels:
+    app.kubernetes.io/part-of: elepay-ipn
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: elepay-ipn-network-profile
+  namespace: elepay-ipn
+data:
+  # Shared secret-free network profile (safe for all roles including portal-production: no *_DB_* or IPN_OWNER_* keys).
+  IPN_ENV: "production"
+  IPN_NETWORK_ID: "example-prod-01"
+  IPN_ISO_BIZ_SVC: "elepay.ipn.prod.v1"
+  IPN_SETTLEMENT_CURRENCY: "USD"
+  IPN_CURRENCY_NUMERIC_CODE: "840"
+  IPN_CURRENCY_MINOR_UNITS: "2"
+  IPN_SETTLEMENT_TIMEZONE: "UTC"
+  IPN_IDENTITY_ID_PATTERN: "^[A-Z]{2,3}-[0-9]{6,12}-[0-9]$"
+  IPN_IDENTITY_SCHEME_LABEL: "National ID"
+  IPN_IDENTITY_DOCUMENT_TYPES: "NATIONAL_ID,PASSPORT,RESIDENCE_PERMIT"
+  IPN_IDENTITY_VERIFICATION_METHODS: "IN_PERSON_BIOMETRIC,LICENSED_IVSP_ATTESTED"
+  IPN_PARTICIPANT_CERT_URN_PREFIX: "urn:elepay:ipn:participant:"
+  IPN_HTTP_SHUTDOWN_DRAIN_SECONDS: "15"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: elepay-ipn-db-tunables
+  namespace: elepay-ipn
+data:
+  # Shared DB timeout and health-port tunables (mounted ONLY on DB-backed roles; never on portal-production).
+  IPN_DB_LOCK_TIMEOUT_MS: "5000"
+  IPN_DB_STATEMENT_TIMEOUT_MS: "15000"
+  IPN_DB_POOL_IDLE_TIMEOUT_MS: "120000"
+  IPN_FINALITY_IDLE_IN_TRANSACTION_MS: "30000"
+  IPN_HEALTH_PORT: "9090"

@@ -39,13 +39,13 @@ public record FxExecutionEvidence(ClaimFxQuote.Request request,String partner,UU
             SigningDomain domain,Instant now,byte[] ppq,byte[] pec,byte[] spq,byte[] sec)throws GeneralSecurityException{
         if(!partner.equals(pk.participant())||!partnerKey.equals(pk.keyId())||!request.sponsor().equals(sk.participant())||
             !sponsorKey.equals(sk.keyId())||signedAt.isAfter(now)||MessageDigest.isEqual(pk.mlDsa().getEncoded(),sk.mlDsa().getEncoded())||
-            MessageDigest.isEqual(pk.ecdsa().getEncoded(),sk.ecdsa().getEncoded())||!attested(pk,pa,anchor,now)||!attested(sk,sa,anchor,now))return false;
+            MessageDigest.isEqual(pk.ecdsa().getEncoded(),sk.ecdsa().getEncoded())||!attested(pk,pa,anchor,domain,now)||!attested(sk,sa,anchor,domain,now))return false;
         var verifier=new HybridVerifier(Clock.fixed(now,ZoneOffset.UTC),domain);
         return verifier.verify(partner,pk,message(Role.PARTNER,domain),ppq,pec)&&
             verifier.verify(request.sponsor(),sk,message(Role.SPONSOR,domain),spq,sec);
     }
-    private boolean attested(HybridVerifier.Keys k,KeyAttestation a,TrustAnchor anchor,Instant now)throws GeneralSecurityException{
-        return a.signedBy(anchor)&&a.covers(k.participant(),k.keyId(),k.mlDsa(),k.ecdsa(),signedAt)&&a.covers(k.participant(),k.keyId(),k.mlDsa(),k.ecdsa(),now);
+    private boolean attested(HybridVerifier.Keys k,KeyAttestation a,TrustAnchor anchor,SigningDomain domain,Instant now)throws GeneralSecurityException{
+        return a.signedBy(anchor,domain)&&a.covers(k.participant(),k.keyId(),k.mlDsa(),k.ecdsa(),signedAt)&&a.covers(k.participant(),k.keyId(),k.mlDsa(),k.ecdsa(),now);
     }
     private static boolean key(String k){return k!=null&&k.matches("[A-Za-z0-9_-]{1,64}");}
 }

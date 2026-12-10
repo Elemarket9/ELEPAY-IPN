@@ -37,8 +37,8 @@ public final class FxExecutionAuthority{
                             e.price().markup().compareTo(row.getBigDecimal("markup_ghs"))!=0||e.price().net().compareTo(row.getBigDecimal("net_ghs"))!=0||
                             !e.intentDigest().equals(row.getString("intent_digest"))||e.executedAt().isBefore(instant(row,"bound_at"))||
                             !e.executedAt().isBefore(instant(row,"quote_expiry"))||
-                            !e.verify(keys(row,"partner",e.partner(),e.partnerKey()),KeyAttestation.decode(row.getString("partner_attestation")),
-                                keys(row,"sponsor",r.sponsor(),e.sponsorKey()),KeyAttestation.decode(row.getString("sponsor_attestation")),
+                            !e.verify(keys(row,"partner",e.partner(),e.partnerKey()),KeyAttestation.decode(row.getString("partner_attestation"),domain),
+                                keys(row,"sponsor",r.sponsor(),e.sponsorKey()),KeyAttestation.decode(row.getString("sponsor_attestation"),domain),
                                 anchor,domain,instant(row,"checked_at"),ppq,pec,spq,sec))
                             throw new GeneralSecurityException("FX execution evidence rejected");
                     }

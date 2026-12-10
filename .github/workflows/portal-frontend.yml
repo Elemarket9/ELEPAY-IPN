@@ -3,12 +3,17 @@ on:
   pull_request:
     paths:
       - 'portals/**'
+      - 'ipn-portal/**'
       - '.github/workflows/portal-frontend.yml'
   push:
     branches: [main]
     paths:
       - 'portals/**'
+      - 'ipn-portal/**'
       - '.github/workflows/portal-frontend.yml'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:

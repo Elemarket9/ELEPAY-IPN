@@ -1,6 +1,7 @@
 package com.elepay.ipn.iso;
 
 import com.elepay.ipn.kernel.ClearingException;
+import com.elepay.ipn.kernel.Settings;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -17,7 +18,7 @@ import org.w3c.dom.Node;
 /**
  * The signed customer-security supplement of a pacs.008. For BRANCH payments it carries the identity provider's
  * signed result (IdentityAttestation), which the independent authority verifies against the scheme authority;
- * this class only checks its shape. IPN never contacts NIA and never sees card numbers or biometrics.
+ * this class only checks its shape. IPN never contacts the national identity authority and never sees card numbers or biometrics.
  */
 public final class CustomerPaymentControl {
     private static final String NS="urn:elepay:ipn:customer-security:v1";
@@ -45,11 +46,12 @@ public final class CustomerPaymentControl {
                 return new Context(channel,payee,null,null,null,null);
             }
             String attestation=fields.get("IdentityAttestation");
-            if(fields.size()!=(attestation==null?6:7)||!"NIA_IVSP_BIOMETRIC".equals(fields.get("VerificationMethod")))throw invalid();
+            String method=fields.get("VerificationMethod");
+            if(fields.size()!=(attestation==null?6:7)||method==null||!Settings.identityVerificationMethods().contains(method))throw invalid();
             if(attestation!=null&&(attestation.isEmpty()||attestation.length()>com.elepay.ipn.kernel.ProtocolLimits.MAX_ATTESTATION_CHARS*2
                     ||!attestation.matches("[A-Za-z0-9+/=|._-]+")))throw invalid();
             String document=fields.get("DocumentType");
-            if(document==null||!Set.of("GHANA_CARD","NON_CITIZEN_CARD","REFUGEE_ID_CARD").contains(document))throw invalid();
+            if(document==null||!Settings.identityDocumentTypes().contains(document))throw invalid();
             UUID ref=UUID.fromString(fields.get("VerificationRef"));
             if(!ref.toString().equals(fields.get("VerificationRef")))throw invalid();
             Instant verified=Instant.parse(fields.get("VerifiedAt"));

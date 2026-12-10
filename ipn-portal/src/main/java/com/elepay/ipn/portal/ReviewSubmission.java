@@ -4,6 +4,7 @@ import com.elepay.ipn.proof.*;
 
 import com.elepay.ipn.kernel.ParticipantProtocol;
 import com.elepay.ipn.kernel.SecretFiles;
+import com.elepay.ipn.kernel.Settings;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -22,6 +23,7 @@ final class ReviewSubmission {
     private final Path grants,journal;
     private final Clock clock;
     ReviewSubmission(ParticipantClient client,String participant,Path grants,Path journal,Clock clock)throws IOException{
+        ParticipantProtocol.validateActor(participant);
         this.client=Objects.requireNonNull(client);this.participant=participant;this.grants=grants;this.journal=journal;this.clock=clock;
         if(!Files.isDirectory(grants,LinkOption.NOFOLLOW_LINKS)||!Files.isDirectory(journal,LinkOption.NOFOLLOW_LINKS)||
             grants.toRealPath().equals(journal.toRealPath()))throw new IOException("separate grant and journal directories required");
@@ -33,6 +35,8 @@ final class ReviewSubmission {
         Path marker=journal.resolve(id+".attempt");
         // A prior attempt is never retried, even after a crash or a lost response.
         if(Files.exists(marker,LinkOption.NOFOLLOW_LINKS))return result(scope,transfer,grant,"UNKNOWN");
+        // Only an independently administered producer may publish these files; the connector cannot modify them.
+        if(!Files.getFileStore(grants).isReadOnly())throw new IOException("read-only grant mount required");
         Properties p=grant(grants.resolve(id+".properties"));
         Instant now=clock.instant();
         if(!participant.equals(p.getProperty("participant.id"))||!reviewer.equals(p.getProperty("reviewer.user"))||
@@ -46,7 +50,7 @@ final class ReviewSubmission {
         if("APPROVE".equals(decision)){
             String method=p.getProperty("confirmation.method"),when=p.getProperty("confirmed.at"),digest=p.getProperty("payment.digest");
             Instant confirmed=Instant.parse(when);
-            if(confirmed.isAfter(now)||!confirmed.plusSeconds(300).isAfter(now))
+            if(confirmed.isAfter(now)||!confirmed.plusSeconds(Settings.get(Settings.Key.REVIEW_CONFIRMATION_MAX_AGE_SECONDS)).isAfter(now))
                 throw new IllegalArgumentException("confirmation not fresh");
             command+="|"+method+"|"+when+"|"+digest;
         }

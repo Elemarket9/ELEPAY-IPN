@@ -2,6 +2,7 @@ package com.elepay.ipn.iso;
 
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.Money;
+import com.elepay.ipn.kernel.Settings;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -20,9 +21,9 @@ import org.xml.sax.SAXException;
 /**
  * Inbound cross-border ISO 20022 (SWIFT CBPR+ / SEPA / Fedwire pacs.008.001.08) bridge.
  *
- * Parses and XSD-validates a foreign-currency pacs.008 (USD, EUR, GBP, etc. — never GHS) and produces
+ * Parses and XSD-validates a foreign-currency pacs.008 (USD, EUR, GBP, etc. — never the domestic settlement currency) and produces
  * deterministic, ready-to-submit wire payloads for PlatformClaimService (/v1/fx/quotes and /v1/payouts).
- * Stateless and pure: never touches a database, signing key, or domestic GHS ledger.
+ * Stateless and pure: never touches a database, signing key, or domestic settlement ledger.
  */
 public final class CrossBorderIso20022Bridge {
     private static final String NS = "urn:iso:std:iso:20022:tech:xsd:" + IsoProfile.CREDIT;
@@ -55,7 +56,7 @@ public final class CrossBorderIso20022Bridge {
         }
 
         /** Produces the exact 7-line text/plain body for PlatformClaimService POST /v1/payouts. */
-        public byte[] toPayoutBody(UUID claimId, String recipientIdentifier, BigDecimal netGhsAmount,
+        public byte[] toPayoutBody(UUID claimId, String recipientIdentifier, BigDecimal netSettlementAmount,
                                    String purpose, Instant expiresAt, UUID fxQuoteId) {
             Objects.requireNonNull(claimId, "claimId");
             if (recipientIdentifier == null || recipientIdentifier.isBlank() || recipientIdentifier.length() > 128) {
@@ -65,7 +66,7 @@ public final class CrossBorderIso20022Bridge {
                 char c = recipientIdentifier.charAt(i);
                 if (c < 0x20 || c > 0x7E) throw new IllegalArgumentException("printable ASCII recipient identifier required");
             }
-            BigDecimal ghs = Money.parse(Objects.requireNonNull(netGhsAmount, "netGhsAmount").toPlainString());
+            BigDecimal settlement = Money.parse(Objects.requireNonNull(netSettlementAmount, "netSettlementAmount").toPlainString());
             if (purpose == null || !purpose.matches("[A-Z_]{1,40}")) {
                 throw new IllegalArgumentException("valid payout purpose required");
             }
@@ -74,7 +75,7 @@ public final class CrossBorderIso20022Bridge {
                     claimId.toString(),
                     uetr.toString(),
                     recipientIdentifier,
-                    ghs.toPlainString(),
+                    settlement.toPlainString(),
                     purpose,
                     exp.toString(),
                     fxQuoteId == null ? "-" : fxQuoteId.toString());
@@ -110,7 +111,7 @@ public final class CrossBorderIso20022Bridge {
 
             Element amtEl = one(tx, "IntrBkSttlmAmt");
             String currency = amtEl.getAttribute("Ccy");
-            if (currency == null || !currency.matches("[A-Z]{3}") || "GHS".equals(currency)) {
+            if (currency == null || !currency.matches("[A-Z]{3}") || Settings.settlementCurrency().equals(currency)) {
                 throw new ClearingException("cross_border_foreign_currency_required");
             }
             BigDecimal amount = Money.parse(amtEl.getTextContent());

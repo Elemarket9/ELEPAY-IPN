@@ -7,9 +7,15 @@ cd "$(dirname "$0")/.."
 : "${IPN_LIBS:=ipn-app/target/lib}"
 LIBS=$(ls "$IPN_LIBS"/postgresql-*.jar "$IPN_LIBS"/HikariCP-*.jar "$IPN_LIBS"/slf4j-api-*.jar | paste -sd: -)
 JUNIT_JAR=$(ls ipn-verification/target/junit/junit-platform-console-standalone-*.jar)
+umask 077
 workspace=$(mktemp -d)
 port=${IPN_TEST_PORT:-55481}
 keep=${IPN_STRESS_KEEP_LOG:-}
+pg_max_connections="${IPN_STRESS_PG_MAX_CONNECTIONS:-700}"
+pg_shared_buffers="${IPN_STRESS_PG_SHARED_BUFFERS:-1GB}"
+pg_max_wal_size="${IPN_STRESS_PG_MAX_WAL_SIZE:-8GB}"
+pg_log_lock_waits="${IPN_STRESS_PG_LOG_LOCK_WAITS:-on}"
+stress_xmx="${IPN_STRESS_XMX:-3g}"
 cleanup() {
   [[ -n "$keep" ]] && cp "$workspace/postgres.log" "$keep" 2>/dev/null || true
   pg_ctl -D "$workspace/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$workspace"
@@ -17,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 [[ "$port" =~ ^[0-9]{4,5}$ ]]
 initdb -D "$workspace/db" -A trust -U ipn_owner --no-locale -E UTF8 >/dev/null
-pg_ctl -D "$workspace/db" -l "$workspace/postgres.log" -o "-h 127.0.0.1 -k '' -p $port -c max_connections=700 -c shared_buffers=1GB -c max_wal_size=8GB -c log_lock_waits=on" -w start >/dev/null
+pg_ctl -D "$workspace/db" -l "$workspace/postgres.log" -o "-h 127.0.0.1 -k '' -p $port -c max_connections=$pg_max_connections -c shared_buffers=$pg_shared_buffers -c max_wal_size=$pg_max_wal_size -c log_lock_waits=$pg_log_lock_waits" -w start >/dev/null
 export PGHOST=127.0.0.1 PGPORT=$port PGUSER=ipn_owner
 createdb elepay_ipn_stress
 psql -X -q -v ON_ERROR_STOP=1 -d elepay_ipn_stress -c 'CREATE ROLE ipn_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE'
@@ -33,5 +39,5 @@ mkdir -p "$workspace/classes"
 mapfile -t SOURCES < <(find ipn-*/src -name '*.java' | sort)
 javac --release 25 -Xlint:all -Werror -cp "$LIBS:$JUNIT_JAR" -d "$workspace/classes" "${SOURCES[@]}"
 export IPN_TEST_CLASSPATH="$workspace/classes:$LIBS:ipn-iso20022/src/main/resources"
-java -Xmx3g -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.NetworkStressTest "$@"
+java "-Xmx${stress_xmx}" -cp "$IPN_TEST_CLASSPATH" com.elepay.ipn.verification.NetworkStressTest "$@"
 echo "deadlocks_in_server_log=$(grep -c 'deadlock detected' "$workspace/postgres.log" || true)"

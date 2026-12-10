@@ -18,7 +18,7 @@ public record ClaimWebhook(UUID event,String platform,String sponsor,UUID claim,
     }
     public byte[] body(){
         return ("{\"eventId\":\""+event+"\",\"platform\":\""+platform+"\",\"sponsor\":\""+sponsor+"\",\"claimId\":\""+claim+
-            "\",\"reference\":\""+reference+"\",\"amount\":\""+amount.toPlainString()+"\",\"currency\":\"GHS\",\"kind\":\""+kind.name()+
+            "\",\"reference\":\""+reference+"\",\"amount\":\""+amount.toPlainString()+"\",\"currency\":\""+Settings.settlementCurrency()+"\",\"kind\":\""+kind.name()+
             "\",\"occurredAt\":\""+occurred+"\"}").getBytes(StandardCharsets.US_ASCII);
     }
     public byte[] signingInput(String key,Instant signed,SigningDomain domain){
