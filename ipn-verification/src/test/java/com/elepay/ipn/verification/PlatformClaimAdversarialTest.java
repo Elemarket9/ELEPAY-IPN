@@ -134,7 +134,7 @@ final class PlatformClaimAdversarialTest extends AdversarialFixture{
     }
     @Test void batchSubmitRespectsDynamicSettingBounds()throws Exception{
         participant(BANK,"1000");
-        String dynCert="c".repeat(64);
+        String dynCert=(UUID.randomUUID().toString()+UUID.randomUUID().toString()).replace("-","");
         var dynDb=login("test_platform_dyn","disposable-platform-dyn-password","PLATFORM-DYN",dynCert,true,false);
         var id=new ClaimIdentity(1,new SecretKeySpec(new byte[32],"HmacSHA256"),null,domain);
         Instant expiry=Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.MICROS);
