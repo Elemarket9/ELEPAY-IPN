@@ -99,6 +99,7 @@ public final class PlatformClaimService{
                 }
                 String path=e.getRequestURI().getRawPath();
                 if("GET".equals(method)){
+                    if(allowedPath(path,false)){respond(e,405,"{\"error\":\"method_not_allowed\"}");return;}
                     if(e.getRequestBody().readNBytes(1).length>0){respond(e,400,"{\"error\":\"invalid_request\"}");return;}
                     var route=resolveGet(path);
                     if(route==null){respond(e,404,"{\"error\":\"not_found\"}");return;}
@@ -218,6 +219,11 @@ public final class PlatformClaimService{
             items.add(parse(String.join("\n",fields)));
         }
         return new BatchRequest(uuid(lines[0]),items);
+    }
+    public record FxQuoteRequest(UUID quoteId,UUID claimId,UUID reference,String sourceCurrency,BigDecimal sourceAmount){}
+    public static FxQuoteRequest parseFxJson(String body){
+        var fx=PlatformJson.parseFx(body);
+        return new FxQuoteRequest(fx.quoteId(),fx.claimId(),fx.reference(),fx.sourceCurrency(),fx.sourceAmount());
     }
     public static BatchRequest parseBatchJson(String body){
         if(body==null||body.length()>maxBatchBodyBytes())throw new IllegalArgumentException("batch format");

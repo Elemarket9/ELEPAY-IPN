@@ -69,13 +69,15 @@ final class PlatformJson {
         var parser = new PlatformJson(json);
         var obj = parser.readFlatObject(FX_KEYS);
         parser.expectEnd();
+        String currency = requireString(obj, "sourceCurrency");
+        if (!currency.matches("[A-Z]{3}")) throw new IllegalArgumentException("FX currency format");
         String amount = requireString(obj, "sourceAmount");
         if (!amount.matches("[0-9]{1,16}(?:\\.[0-9]{1,4})?")) throw new IllegalArgumentException("FX amount format");
         return new FxRequest(
             uuid(requireString(obj, "quoteId")),
             uuid(requireString(obj, "claimId")),
             uuid(requireString(obj, "reference")),
-            requireString(obj, "sourceCurrency"),
+            currency,
             new BigDecimal(amount));
     }
 

@@ -236,7 +236,7 @@ components:
           description: Decimal string amount in settlement currency
         purpose:
           type: string
-          enum: [REMITTANCE, SALARY, GOVERNMENT_DISBURSEMENT, MERCHANT_PAYOUT, REFUND, LOAN_DISBURSEMENT, BILL_SETTLEMENT, OTHER]
+          enum: [REMITTANCE, CREATOR_EARNINGS, FREELANCER_EARNINGS, SALARY, MERCHANT_SETTLEMENT, GOVERNMENT_DISBURSEMENT, OTHER_APPROVED_PAYOUT]
         expiresAt:
           type: string
           format: date-time
