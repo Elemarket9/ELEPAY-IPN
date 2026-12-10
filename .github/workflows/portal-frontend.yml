@@ -25,7 +25,8 @@ jobs:
       - name: Validate frontend contracts
         run: |
           node --input-type=module --check < portals/portal.js
-          node --test portals/portal-model.test.mjs
+          node --check portals/recipient/recipient.mjs
+          node --test portals/portal-model.test.mjs portals/recipient/model.test.mjs
       - name: Exercise actual browser against isolated test fixture
         run: |
           node --version
