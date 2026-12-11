@@ -43,8 +43,9 @@ public final class ClaimFxQuote{
     public record Price(BigDecimal gross,BigDecimal markup,BigDecimal net,int markupBps){
         public static Price calculate(BigDecimal source,BigDecimal rate,int bps){
             if(bps<0||bps>10000)throw new IllegalArgumentException("FX markup");
-            var gross=decimal(source,4).multiply(decimal(rate,8)).setScale(2,RoundingMode.HALF_EVEN);
-            var markup=gross.multiply(BigDecimal.valueOf(bps)).movePointLeft(4).setScale(2,RoundingMode.HALF_EVEN);
+            int scale=Settings.currencyMinorUnits();
+            var gross=decimal(source,4).multiply(decimal(rate,8)).setScale(scale,RoundingMode.HALF_EVEN);
+            var markup=gross.multiply(BigDecimal.valueOf(bps)).movePointLeft(4).setScale(scale,RoundingMode.HALF_EVEN);
             var net=gross.subtract(markup);
             if(net.signum()<=0||gross.precision()-gross.scale()>16)throw new IllegalArgumentException("converted amount");
             return new Price(gross,markup,net,bps);

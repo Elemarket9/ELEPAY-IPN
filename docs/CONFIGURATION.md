@@ -35,6 +35,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_POOL_SECURITY_MONITOR` | 2 | 1–8 | Connection pool size of the security monitor. Must not exceed its login connection limit. |
 | `IPN_POOL_RISK` | 2 | 1–8 | Connection pool size of the financial risk worker. Must not exceed its login connection limit. |
 | `IPN_POOL_WITNESS` | 2 | 1–8 | Connection pool size of the off-operator witness. Must not exceed its login connection limit. |
+| `IPN_POOL_CLAIM_WEBHOOK` | 2 | 1–8 | Connection pool size of the claim webhook delivery worker. Must not exceed its login connection limit. |
 | `IPN_GATEWAY_WORKERS` | 4 | 1–31 | Worker threads per participant gateway; also its connection pool size. Reserve one additional login connection for notifications. |
 | `IPN_GATEWAY_QUEUE` | 32 | 1–256 | Requests a participant gateway queues while all workers are busy; beyond this it refuses. |
 | `IPN_GATEWAY_REQUESTS_PER_SECOND` | 200 | 1–10000 | Requests per second a participant gateway accepts before answering 429. |
@@ -82,6 +83,7 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_TELEMETRY_MAX_SOURCES` | 64 | 1–1024 | Maximum telemetry scrape targets configured for network telemetry collection. |
 | `IPN_TELEMETRY_TIMEOUT_MS` | 3000 | 100–60000 | Milliseconds to wait when scraping one telemetry endpoint. |
 | `IPN_TELEMETRY_MAX_SCRAPE_BYTES` | 262144 | 4096–16777216 | Maximum response bytes read from a single telemetry scrape. |
+| `IPN_TELEMETRY_MAX_HEALTH_BYTES` | 16384 | 1024–1048576 | Maximum response bytes read from a single /health endpoint probe. |
 | `IPN_DURABLE_TELEMETRY_MAX_ROWS` | 1000 | 10–100000 | Maximum durable telemetry rows queried or published per pass. |
 | `IPN_DURABLE_TELEMETRY_INTERVAL_MS` | 60000 | 1000–3600000 | Milliseconds between durable telemetry publication passes. |
 | `IPN_CLAIM_PLATFORM_MAX_BATCH_ITEMS` | 100 | 1–1000 | Maximum items accepted in one platform claim batch. |
@@ -104,6 +106,8 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_AUDIT_PAGE_LIMIT` | 100 | 1–1000 | Maximum rows returned per security audit or incident feed page query. |
 | `IPN_REPORT_MAX_ENTRIES` | 1000 | 10–100000 | Maximum entries included in account or portal reports. |
 | `IPN_PORTAL_AUTH_CACHE_TTL_SECONDS` | 60 | 0–3600 | Seconds a verified portal credential is cached in memory (0 disables caching). |
+| `IPN_PORTAL_AUTH_CACHE_MAX_ENTRIES` | 1024 | 16–65536 | Maximum verified staff credential entries cached in memory by PortalService. |
+| `IPN_PORTAL_MAX_REPLY_BYTES` | 2097152 | 4096–16777216 | Maximum HTTP reply size in bytes read by PortalService. |
 | `IPN_PORTAL_REQUEST_TIMEOUT_SECONDS` | 15 | 1–120 | Seconds the portal waits on backend or connector requests. |
 | `IPN_ONBOARDING_CHALLENGE_TTL_DAYS` | 7 | 1–90 | Validity period in days of an onboarding key-possession challenge. |
 | `IPN_ONBOARDING_KEY_MAX_VALIDITY_DAYS` | 365 | 1–3650 | Maximum validity window in days for newly onboarded participant keys. |

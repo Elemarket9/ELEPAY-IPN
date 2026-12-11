@@ -21,7 +21,7 @@ public final class ClaimWebhookWorker{
             int leaseSeconds,int retryBase,int retryMax){
         this.db=Objects.requireNonNull(db);this.domain=Objects.requireNonNull(domain);this.signer=Objects.requireNonNull(signer);
         ParticipantProtocol.validateActor(platform);ParticipantProtocol.validateActor(sponsor);
-        if(key==null||!key.matches("[A-Za-z0-9_-]{1,64}")||leaseSeconds<10||leaseSeconds>300||retryBase<1||retryMax<retryBase||retryMax>Settings.Key.WEBHOOK_RETRY_MAX_SECONDS.max())
+        if(key==null||!key.matches("[A-Za-z0-9_-]{1,64}")||leaseSeconds<Settings.Key.WEBHOOK_LEASE_SECONDS.min()||leaseSeconds>Settings.Key.WEBHOOK_LEASE_SECONDS.max()||retryBase<1||retryMax<retryBase||retryMax>Settings.Key.WEBHOOK_RETRY_MAX_SECONDS.max())
             throw new IllegalArgumentException("webhook settings");
         if(domain.isProduction()&&!signer.tokenBacked())throw new IllegalArgumentException("hardware signing required");
         this.platform=platform;this.sponsor=sponsor;this.key=key;this.leaseSeconds=leaseSeconds;this.retryBase=retryBase;this.retryMax=retryMax;
@@ -102,8 +102,8 @@ public final class ClaimWebhookWorker{
             signer=ResponseSigningBackend.provider(PlatformClaimService.req(p,"signing.provider"),PlatformClaimService.req(p,"signing.keystore.type"),
                 pin,PlatformClaimService.req(p,"signing.pq.alias"),PlatformClaimService.req(p,"signing.ec.alias"));
         }finally{Arrays.fill(pin,'\0');}
-        int defaultLease=Math.max(10,Math.min(300,Settings.getInt(Settings.Key.WEBHOOK_LEASE_SECONDS)));
-        int lease=PlatformClaimService.integerOrDefault(p,"lease.seconds",defaultLease,10,300);
+        int minLease=(int)Settings.Key.WEBHOOK_LEASE_SECONDS.min(),maxLease=(int)Settings.Key.WEBHOOK_LEASE_SECONDS.max();
+        int lease=PlatformClaimService.integerOrDefault(p,"lease.seconds",Settings.getInt(Settings.Key.WEBHOOK_LEASE_SECONDS),minLease,maxLease);
         int timeout=PlatformClaimService.integerOrDefault(p,"delivery.timeout.seconds",Settings.getInt(Settings.Key.WEBHOOK_TIMEOUT_SECONDS),
             (int)Settings.Key.WEBHOOK_TIMEOUT_SECONDS.min(),(int)Settings.Key.WEBHOOK_TIMEOUT_SECONDS.max());
         int poll=PlatformClaimService.integerOrDefault(p,"poll.millis",Settings.getInt(Settings.Key.CLAIM_GATEWAY_POLL_MS),
@@ -117,7 +117,7 @@ public final class ClaimWebhookWorker{
         if(!"https".equalsIgnoreCase(endpoint.getScheme())||endpoint.getHost()==null||endpoint.getUserInfo()!=null||
             endpoint.getFragment()!=null||endpoint.getQuery()!=null)throw new IllegalArgumentException("fixed HTTPS callback required");
         var tls=new SSLParameters();tls.setProtocols(new String[]{"TLSv1.3"});tls.setEndpointIdentificationAlgorithm("HTTPS");
-        int poolSize=Math.max(1,Math.min(Settings.getInt(Settings.Key.DB_POOL_MIN_IDLE),Settings.getInt(Settings.Key.PLATFORM_WORKERS)));
+        int poolSize=Settings.getInt(Settings.Key.POOL_CLAIM_WEBHOOK);
         Thread main=Thread.currentThread();
         Runtime.getRuntime().addShutdownHook(new Thread(main::interrupt));
         try(var db=Database.pooled("IPN_CLAIM_WEBHOOK_DB","claim-webhook",poolSize);

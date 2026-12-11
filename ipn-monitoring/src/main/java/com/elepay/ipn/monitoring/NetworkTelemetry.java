@@ -21,7 +21,7 @@ public final class NetworkTelemetry {
     private static final Set<String> COUNTERS=Set.of("ipn_gateway_requests_total","ipn_reservation_requests_total","ipn_decision_requests_total","ipn_failed_requests_total","ipn_request_latency_seconds_count");
     private static final Pattern HEALTH=Pattern.compile("\\{\"role\":\"([a-z][a-z0-9-]{0,31})\",\"checks\":\\{((?:\"[A-Za-z0-9_.-]+\":\"(?:UP|DOWN)\"(?:,\"[A-Za-z0-9_.-]+\":\"(?:UP|DOWN)\")*)?)\\},\"status\":\"(UP|DOWN)\"\\}");
     static int healthStatus(String role,int status,String body)throws IOException{
-        if(body==null||body.length()>16384)throw new IOException("health response size");
+        if(body==null||body.length()>Settings.getInt(Settings.Key.TELEMETRY_MAX_HEALTH_BYTES))throw new IOException("health response size");
         var match=HEALTH.matcher(body);
         if(!match.matches()||!role.equals(match.group(1))||!Set.of(200,503).contains(status))
             throw new IOException("health role or response mismatch");
