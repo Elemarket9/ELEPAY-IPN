@@ -26,7 +26,18 @@ import javax.sql.DataSource;
  */
 public final class ParticipantAuthenticator {
     private static final Pattern FINGERPRINT=Pattern.compile("[0-9a-f]{64}");
-    private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of("pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014","ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.directory.list","ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status","ipn.liquidity","ipn.liquidity.alerts","ipn.finality","ipn.customer.alerts","ipn.customer.review","ipn.customer.review.status","ipn.settlement.proof","ipn.claim.local.dispatch","ipn.claim.lookup","ipn.claim.redeem","ipn.claim.credit.submit","ipn.claim.result","ipn.claim.status");
+    private static final java.util.Set<String> ALLOWED_OPERATIONS=java.util.Set.of(
+        "pacs.008","pacs.002","pacs.028","pacs.004","camt.056","camt.029","pain.013","pain.014",
+        "ipn.status","ipn.events","ipn.delivery","ipn.directory","ipn.directory.list",
+        "ipn.cop.request","ipn.cop.pending","ipn.cop.answer","ipn.cop.status",
+        "ipn.liquidity","ipn.liquidity.alerts","ipn.liquidity.forecast",
+        "ipn.finality","ipn.customer.alerts","ipn.customer.review","ipn.customer.review.status",
+        "ipn.settlement.proof",
+        "ipn.disputes.list","ipn.disputes.get","ipn.disputes.evidence.submit","ipn.disputes.evidence.list","ipn.disputes.escalate",
+        "ipn.fraud.mark.submit","ipn.fraud.mark.retract","ipn.fraud.mark.dispute","ipn.fraud.mark.query",
+        "ipn.sponsor.indirect.list","ipn.sponsor.indirect.suspend","ipn.sponsor.indirect.resume","ipn.sponsor.indirect.limits",
+        "ipn.claim.local.dispatch","ipn.claim.lookup","ipn.claim.redeem","ipn.claim.credit.submit","ipn.claim.result","ipn.claim.status"
+    );
     private enum Claim { NEW, EXISTING, DENIED }
     private final DataSource source;
     private final DebitMandates.Extractor mandates;
