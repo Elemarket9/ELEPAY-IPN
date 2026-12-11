@@ -81,6 +81,10 @@ public final class NativeParticipantApi {
             case "/v1/disputes/evidence" -> "ipn.disputes.evidence.submit".equals(op);
             case "/v1/disputes/evidence/list" -> "ipn.disputes.evidence.list".equals(op);
             case "/v1/disputes/escalate" -> "ipn.disputes.escalate".equals(op);
+            case "/v1/fraud/marks" -> "ipn.fraud.mark.submit".equals(op);
+            case "/v1/fraud/marks/retract" -> "ipn.fraud.mark.retract".equals(op);
+            case "/v1/fraud/marks/dispute" -> "ipn.fraud.mark.dispute".equals(op);
+            case "/v1/fraud/marks/query" -> "ipn.fraud.mark.query".equals(op);
             default -> false;
         };
     }
@@ -131,6 +135,20 @@ public final class NativeParticipantApi {
             case "ipn.disputes.escalate" -> {
                 String[] parts=value.split("\\|",-1);
                 yield disputeEscalate(actor,UUID.fromString(parts[0]),parts[1]);
+            }
+            case "ipn.fraud.mark.submit" -> {
+                String[] parts=value.split("\\|",-1);
+                UUID uetr="-".equals(parts[4])?null:UUID.fromString(parts[4]);
+                yield fraudMarkSubmit(actor,parts[0],parts[1],parts[2],parts[3],uetr);
+            }
+            case "ipn.fraud.mark.retract" -> {
+                String[] parts=value.split("\\|",-1);
+                yield fraudMarkRetract(actor,UUID.fromString(parts[0]),parts[1]);
+            }
+            case "ipn.fraud.mark.dispute" -> fraudMarkDispute(actor,UUID.fromString(value));
+            case "ipn.fraud.mark.query" -> {
+                String[] parts=value.split("\\|",-1);
+                yield fraudMarkQuery(actor,parts[0],parts[1]);
             }
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
@@ -495,6 +513,72 @@ public final class NativeParticipantApi {
         }catch(SQLException e){
             if("P0002".equals(e.getSQLState()))return missing();
             if("23514".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"dispute_already_resolved\"}",uetr);
+            throw e;
+        }
+    }
+    /** Interbank fraud mark submission, retraction, dispute, and privacy-preserving query (V106). */
+    private Reply fraudMarkSubmit(String actor,String target,String account,String typology,String evidenceSha,UUID uetr)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_submit(?,?,?,?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,target);
+            p.setString(3,account);p.setString(4,typology);p.setString(5,evidenceSha);p.setObject(6,uetr);
+            try(var r=p.executeQuery()){
+                r.next();
+                return new Reply(201,"{\"markId\":"+quote(r.getString("mark_id"))
+                    +",\"expiresAt\":"+quote(r.getObject("expires_at",java.time.OffsetDateTime.class).toInstant().toString())+"}");
+            }
+        }catch(SQLException e){
+            if("P0001".equals(e.getSQLState()))return new Reply(429,"{\"error\":\"rate_limit_exceeded\"}");
+            if("42501".equals(e.getSQLState()))return new Reply(403,"{\"error\":\"forbidden\"}");
+            if("23505".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"duplicate_active_mark\"}");
+            throw e;
+        }
+    }
+    private Reply fraudMarkRetract(String actor,UUID markId,String reason)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_retract(?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,markId);p.setString(3,reason);
+            try(var r=p.executeQuery()){
+                r.next();
+                return new Reply(200,"{\"markId\":"+quote(markId.toString())
+                    +",\"retractedAt\":"+quote(r.getObject("retracted_at",java.time.OffsetDateTime.class).toInstant().toString())
+                    +",\"reason\":"+quote(r.getString("retraction_reason"))+"}");
+            }
+        }catch(SQLException e){
+            if("P0002".equals(e.getSQLState()))return missing();
+            throw e;
+        }
+    }
+    private Reply fraudMarkDispute(String actor,UUID markId)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_fraud_mark_dispute(?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,markId);
+            try(var r=p.executeQuery()){
+                r.next();
+                return new Reply(200,"{\"markId\":"+quote(markId.toString())
+                    +",\"disputedAt\":"+quote(r.getObject(1,java.time.OffsetDateTime.class).toInstant().toString())+"}");
+            }
+        }catch(SQLException e){
+            if("P0002".equals(e.getSQLState()))return missing();
+            throw e;
+        }
+    }
+    private Reply fraudMarkQuery(String actor,String target,String account)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_query(?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,target);p.setString(3,account);
+            try(var r=p.executeQuery()){
+                r.next();
+                var arr=r.getArray("typologies");
+                String[] typos=arr==null?new String[0]:(String[])arr.getArray();
+                var tJson=new StringBuilder("[");
+                for(int i=0;i<typos.length;i++){if(i>0)tJson.append(',');tJson.append(quote(typos[i]));}
+                tJson.append(']');
+                var latest=r.getObject("latest_reported_at",java.time.OffsetDateTime.class);
+                return new Reply(200,"{\"riskTier\":"+quote(r.getString("risk_tier"))
+                    +",\"distinctReporters\":"+r.getInt("distinct_reporters")
+                    +",\"typologies\":"+tJson
+                    +",\"hasFradRecall\":"+r.getBoolean("has_frad_recall")
+                    +",\"latestReportedAt\":"+quote(latest==null?null:latest.toInstant().toString())+"}");
+            }
+        }catch(SQLException e){
+            if("P0001".equals(e.getSQLState()))return new Reply(429,"{\"error\":\"rate_limit_exceeded\"}");
             throw e;
         }
     }

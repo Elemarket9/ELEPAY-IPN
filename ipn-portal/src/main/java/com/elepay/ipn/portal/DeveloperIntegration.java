@@ -57,6 +57,10 @@ public final class DeveloperIntegration {
                 case DISPUTES_EVIDENCE_SUBMIT -> "Original UETR, type, SHA-256 digest and optional Base64 note; party-scoped";
                 case DISPUTES_EVIDENCE_LIST -> "Original transfer UETR; party-scoped evidence log";
                 case DISPUTES_ESCALATE -> "Original UETR and escalation reason; escalates unresolved dispute";
+                case FRAUD_MARK_SUBMIT -> "Target participant, account ref, typology, evidence SHA-256 and optional UETR; tokenized";
+                case FRAUD_MARK_RETRACT -> "Mark UUID and retraction reason; reporting institution only";
+                case FRAUD_MARK_DISPUTE -> "Mark UUID; target account-servicing institution disputes mark";
+                case FRAUD_MARK_QUERY -> "Target participant and account ref; privacy-preserving aggregated risk tier";
             };
             rows.add("{\"method\":\"POST\",\"path\":\""+op.path()+"\",\"operation\":\""+op.code()+"\",\"description\":\""+description+"\"}");
         }

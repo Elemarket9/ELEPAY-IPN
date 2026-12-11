@@ -175,6 +175,11 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `dispute_evidence_retention_seconds` | 157680000 | 2592000–315360000 | Retention period in seconds for dispute evidence reference notes before erasure (V105, Act 843). |
 | `dispute_overdue_sweep_batch` | 100 | 1–1000 | Maximum overdue interbank recall/dispute cases escalated per sweep pass (V105). |
 | `dispute_max_evidence_items` | 50 | 1–1000 | Maximum hash-bound evidence items permitted per interbank dispute case (V105). |
+| `fraud_mark_ttl_seconds` | 7776000 | 3600–31536000 | Validity TTL in seconds for an active interbank fraud mark before automatic expiry (V106). |
+| `fraud_mark_corroboration_threshold` | 2 | 2–10 | Distinct reporting institutions required to promote an account indicator from ADVISORY to CORROBORATED (V106). |
+| `fraud_mark_submit_per_hour_limit` | 100 | 1–10000 | Maximum interbank fraud marks one institution may submit per hour (V106). |
+| `fraud_mark_query_per_minute_limit` | 60 | 1–10000 | Maximum interbank fraud-mark lookups one institution may perform per minute (V106 anti-harvesting). |
+| `fraud_mark_retraction_guard_percent` | 25 | 5–100 | Retraction percentage above which a reporting institution is downgraded to ADVISORY-only until reviewed (V106 false-accusation safeguard). |
 | `liquidity_alert_utilisation_percent` | 75 | 1–99 | Warn a bank when this share of its funded opening balance is in use (reserved or paid out). With 75, a bank funded with 1,000 GHS is warned below 250 GHS available. The owner-set absolute minimum in native_liquidity_threshold applies too; the higher floor wins. |
 | `scheme_fee_fixed_ghs` | 0 | 0–100 | Fixed scheme fee accrued to the sending bank for each settled payment. 0 until the rulebook sets the tariff. A billing record only; balances are not debited. |
 | `scheme_fee_basis_points` | 0 | 0–100 | Scheme fee rate on each settled payment's amount, in hundredths of a percent, added to the fixed fee. 0 until the rulebook sets the tariff. |

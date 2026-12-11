@@ -44,7 +44,11 @@ public final class ParticipantClient {
         DISPUTES_GET("/v1/disputes/get","ipn.disputes.get"),
         DISPUTES_EVIDENCE_SUBMIT("/v1/disputes/evidence","ipn.disputes.evidence.submit"),
         DISPUTES_EVIDENCE_LIST("/v1/disputes/evidence/list","ipn.disputes.evidence.list"),
-        DISPUTES_ESCALATE("/v1/disputes/escalate","ipn.disputes.escalate");
+        DISPUTES_ESCALATE("/v1/disputes/escalate","ipn.disputes.escalate"),
+        FRAUD_MARK_SUBMIT("/v1/fraud/marks","ipn.fraud.mark.submit"),
+        FRAUD_MARK_RETRACT("/v1/fraud/marks/retract","ipn.fraud.mark.retract"),
+        FRAUD_MARK_DISPUTE("/v1/fraud/marks/dispute","ipn.fraud.mark.dispute"),
+        FRAUD_MARK_QUERY("/v1/fraud/marks/query","ipn.fraud.mark.query");
         private final String path, code;
         Operation(String path,String code){this.path=path;this.code=code;}
         public String path(){return path;}
