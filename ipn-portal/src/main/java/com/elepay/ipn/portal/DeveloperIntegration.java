@@ -52,6 +52,11 @@ public final class DeveloperIntegration {
                 case CLAIM_RESULT -> "Original claim submission request UUID; scoped result";
                 case CLAIM_LOCAL_DISPATCH -> "Original claim attempt UUID; authorized sponsor only";
                 case CLAIM_STATUS -> "Original claim attempt UUID; sponsor or receiving institution only";
+                case DISPUTES_LIST -> "Body 0 or ISO-8601 cursor; own recall and dispute cases";
+                case DISPUTES_GET -> "Original transfer UETR; party-scoped dispute case and SLA state";
+                case DISPUTES_EVIDENCE_SUBMIT -> "Original UETR, type, SHA-256 digest and optional Base64 note; party-scoped";
+                case DISPUTES_EVIDENCE_LIST -> "Original transfer UETR; party-scoped evidence log";
+                case DISPUTES_ESCALATE -> "Original UETR and escalation reason; escalates unresolved dispute";
             };
             rows.add("{\"method\":\"POST\",\"path\":\""+op.path()+"\",\"operation\":\""+op.code()+"\",\"description\":\""+description+"\"}");
         }

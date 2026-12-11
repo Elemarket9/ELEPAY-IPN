@@ -76,6 +76,11 @@ public final class NativeParticipantApi {
             case "/v1/risk/customer-alerts" -> "ipn.customer.alerts".equals(op);
             case "/v1/risk/customer-review" -> "ipn.customer.review".equals(op);
             case "/v1/risk/customer-review/status" -> "ipn.customer.review.status".equals(op);
+            case "/v1/disputes/list" -> "ipn.disputes.list".equals(op);
+            case "/v1/disputes/get" -> "ipn.disputes.get".equals(op);
+            case "/v1/disputes/evidence" -> "ipn.disputes.evidence.submit".equals(op);
+            case "/v1/disputes/evidence/list" -> "ipn.disputes.evidence.list".equals(op);
+            case "/v1/disputes/escalate" -> "ipn.disputes.escalate".equals(op);
             default -> false;
         };
     }
@@ -115,6 +120,18 @@ public final class NativeParticipantApi {
             case "ipn.customer.alerts" -> customerAlerts(actor,Long.parseLong(value));
             case "ipn.customer.review" -> new Reply(202,"{\"processing\":\"QUEUED\",\"requestId\":"+quote(message.requestId().toString())+"}");
             case "ipn.customer.review.status" -> reviewStatus(actor,UUID.fromString(value));
+            case "ipn.disputes.list" -> disputeList(actor,"0".equals(value)?null:java.time.OffsetDateTime.ofInstant(java.time.Instant.parse(value),java.time.ZoneOffset.UTC));
+            case "ipn.disputes.get" -> disputeGet(actor,UUID.fromString(value));
+            case "ipn.disputes.evidence.list" -> disputeEvidenceList(actor,UUID.fromString(value));
+            case "ipn.disputes.evidence.submit" -> {
+                String[] parts=value.split("\\|",-1);
+                String note="-".equals(parts[3])?null:new String(Base64.getDecoder().decode(parts[3]),StandardCharsets.UTF_8);
+                yield disputeEvidenceSubmit(actor,UUID.fromString(parts[0]),parts[1],parts[2],note);
+            }
+            case "ipn.disputes.escalate" -> {
+                String[] parts=value.split("\\|",-1);
+                yield disputeEscalate(actor,UUID.fromString(parts[0]),parts[1]);
+            }
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
     }
@@ -380,6 +397,105 @@ public final class NativeParticipantApi {
                     +",\"burnWindowSeconds\":"+r.getInt("burn_window_seconds")
                     +",\"measuredAt\":"+quote(r.getObject("measured_at",java.time.OffsetDateTime.class).toInstant().toString())+"}");
             }
+        }
+    }
+    /** Party-scoped dispute case retrieval (V105). */
+    private Reply disputeGet(String actor,UUID uetr)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_dispute_get(?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,uetr);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                var escAt=r.getObject("escalated_at",java.time.OffsetDateTime.class);
+                return new Reply(200,"{\"originalUetr\":"+quote(r.getString("original_uetr"))
+                    +",\"requester\":"+quote(r.getString("requester"))
+                    +",\"recipient\":"+quote(r.getString("recipient"))
+                    +",\"reason\":"+quote(r.getString("reason"))
+                    +",\"kind\":"+quote(r.getString("kind"))
+                    +",\"originalState\":"+quote(r.getString("original_state"))
+                    +",\"currentState\":"+quote(r.getString("current_state"))
+                    +",\"caseOutcome\":"+quote(r.getString("case_outcome"))
+                    +",\"resolutionReason\":"+quote(r.getString("resolution_reason"))
+                    +",\"openedAt\":"+quote(r.getObject("opened_at",java.time.OffsetDateTime.class).toInstant().toString())
+                    +",\"responseDeadlineAt\":"+quote(r.getObject("response_deadline_at",java.time.OffsetDateTime.class).toInstant().toString())
+                    +",\"escalatedAt\":"+quote(escAt==null?null:escAt.toInstant().toString())
+                    +",\"escalationReason\":"+quote(r.getString("escalation_reason"))
+                    +",\"returnedAmount\":"+quote(r.getBigDecimal("returned_amount").toPlainString())
+                    +",\"evidenceCount\":"+r.getLong("evidence_count")+"}",uetr);
+            }
+        }
+    }
+    private Reply disputeList(String actor,java.time.OffsetDateTime after)throws SQLException{
+        var out=new StringBuilder("{\"disputes\":[");String nextCursor=after==null?"0":after.toInstant().toString();boolean first=true;
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_dispute_list(?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,after);
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    if(!first)out.append(',');first=false;
+                    String opened=r.getObject("opened_at",java.time.OffsetDateTime.class).toInstant().toString();
+                    nextCursor=opened;
+                    var escAt=r.getObject("escalated_at",java.time.OffsetDateTime.class);
+                    out.append("{\"originalUetr\":").append(quote(r.getString("original_uetr")))
+                        .append(",\"requester\":").append(quote(r.getString("requester")))
+                        .append(",\"recipient\":").append(quote(r.getString("recipient")))
+                        .append(",\"reason\":").append(quote(r.getString("reason")))
+                        .append(",\"kind\":").append(quote(r.getString("kind")))
+                        .append(",\"caseOutcome\":").append(quote(r.getString("case_outcome")))
+                        .append(",\"openedAt\":").append(quote(opened))
+                        .append(",\"responseDeadlineAt\":").append(quote(r.getObject("response_deadline_at",java.time.OffsetDateTime.class).toInstant().toString()))
+                        .append(",\"escalatedAt\":").append(quote(escAt==null?null:escAt.toInstant().toString()))
+                        .append(",\"escalationReason\":").append(quote(r.getString("escalation_reason")))
+                        .append(",\"evidenceCount\":").append(r.getLong("evidence_count")).append('}');
+                }
+            }
+        }
+        return new Reply(200,out.append("],\"nextCursor\":").append(quote(nextCursor)).append('}').toString());
+    }
+    private Reply disputeEvidenceSubmit(String actor,UUID uetr,String type,String sha256,String note)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_dispute_evidence_submit(?,?,?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,uetr);
+            p.setString(3,type);p.setString(4,sha256);p.setString(5,note);
+            try(var r=p.executeQuery()){r.next();return new Reply(201,"{\"originalUetr\":"+quote(uetr.toString())+",\"sequence\":"+r.getLong(1)+"}",uetr);}
+        }catch(SQLException e){
+            if("P0002".equals(e.getSQLState()))return missing();
+            if("23514".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"dispute_already_resolved\"}",uetr);
+            if("P0001".equals(e.getSQLState()))return new Reply(429,"{\"error\":\"evidence_limit_reached\"}",uetr);
+            throw e;
+        }
+    }
+    private Reply disputeEvidenceList(String actor,UUID uetr)throws SQLException{
+        var out=new StringBuilder("{\"evidence\":[");boolean first=true;
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_dispute_evidence_list(?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,uetr);
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    if(!first)out.append(',');first=false;
+                    out.append("{\"sequence\":").append(r.getLong("sequence"))
+                        .append(",\"submittedBy\":").append(quote(r.getString("submitted_by")))
+                        .append(",\"evidenceType\":").append(quote(r.getString("evidence_type")))
+                        .append(",\"contentSha256\":").append(quote(r.getString("content_sha256")))
+                        .append(",\"referenceNote\":").append(quote(r.getString("reference_note")))
+                        .append(",\"submittedAt\":").append(quote(r.getObject("submitted_at",java.time.OffsetDateTime.class).toInstant().toString())).append('}');
+                }
+            }
+        }catch(SQLException e){
+            if("P0002".equals(e.getSQLState()))return missing();
+            throw e;
+        }
+        return new Reply(200,out.append("]}").toString(),uetr);
+    }
+    private Reply disputeEscalate(String actor,UUID uetr,String reason)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_dispute_escalate(?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,uetr);p.setString(3,reason);
+            try(var r=p.executeQuery()){
+                r.next();
+                return new Reply(200,"{\"originalUetr\":"+quote(uetr.toString())
+                    +",\"escalatedAt\":"+quote(r.getObject("escalated_at",java.time.OffsetDateTime.class).toInstant().toString())
+                    +",\"reason\":"+quote(r.getString("escalation_reason"))+"}",uetr);
+            }
+        }catch(SQLException e){
+            if("P0002".equals(e.getSQLState()))return missing();
+            if("23514".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"dispute_already_resolved\"}",uetr);
+            throw e;
         }
     }
     private static Reply missing(){return new Reply(404,"{\"error\":\"not_found\"}");}

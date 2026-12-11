@@ -33,7 +33,7 @@ public final class IsoProfile {
     public static final String CREDIT="pacs.008.001.08", STATUS="pacs.002.001.10", INQUIRY="pacs.028.001.03", RETURN="pacs.004.001.09", CANCELLATION="camt.056.001.08", RESOLUTION="camt.029.001.09", RTP="pain.013.001.07", RTP_STATUS="pain.014.001.07";
     public static final String SWITCH="IPN";
     public static final Set<String> RTP_RJCT_REASONS=Set.of("MS03","AG01","AC04");
-    public static final Set<String> RESOLUTION_RJCR_REASONS=Set.of("AGNT");
+    public static final Set<String> RESOLUTION_RJCR_REASONS=Set.of("AGNT","CUST","LEGL","ARDT","NOAS","AM04","AC04");
     public static final Set<String> CANCELLATION_REASONS=Set.of("DUPL","FRAD","TECH","CUST");
     public static final Set<String> RETURN_REASONS=Set.of("AC01","AC04","FOCR","MS03");
     public static final Set<String> STATUS_RJCT_REASONS=Set.of("AC01","AC04","AC06","AG01","AM04","MS03");

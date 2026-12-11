@@ -72,8 +72,15 @@ public final class NativeClearingService {
             // deadlines. The database clock decides eligibility and row locks serialize late replies.
             deadlines.scheduleWithFixedDelay(()->{
                 long started=System.nanoTime();
-                try{if(ledger.markOverdue(actor,Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH))>0)
-                    com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,"PENDING_INQUIRY",started,null);}
+                try{
+                    if(ledger.markOverdue(actor,Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH))>0)
+                        com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,"PENDING_INQUIRY",started,null);
+                    try(var c=db.getConnection();var p=c.prepareStatement("SELECT dispute_escalate_overdue(NULL)")){
+                        p.setQueryTimeout(Settings.queryTimeoutSeconds());
+                        try(var r=p.executeQuery()){if(r.next()&&r.getInt(1)>0)
+                            com.elepay.ipn.kernel.AuditLog.event("clearing.dispute.sla",actor,null,null,"ESCALATED",started,null);}
+                    }
+                }
                 catch(SQLException|RuntimeException failure){com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,com.elepay.ipn.kernel.AuditLog.failureCode(failure),started,null);}
             },0,Settings.get(Settings.Key.CLEARING_SWEEP_MS),TimeUnit.MILLISECONDS);
             // V066 + V104: reactive low-liquidity and predictive runway alerts; wakes waiting gateway calls on transition.
