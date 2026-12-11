@@ -91,7 +91,6 @@ public final class NativeClearingService {
                     try(var p=c.prepareStatement("SELECT liquidity_forecast_evaluate(?)")){
                         p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);
                         try(var r=p.executeQuery()){if(r.next()&&r.getString(1)!=null){
-                            woke=true;
                             com.elepay.ipn.kernel.AuditLog.event("clearing.liquidity.forecast",actor,null,null,r.getString(1),started,null);
                         }}
                     }

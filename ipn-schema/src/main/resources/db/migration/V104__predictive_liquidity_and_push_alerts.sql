@@ -99,6 +99,7 @@ DECLARE
  v_opening numeric(20,4);
  v_avail numeric(20,4);
  v_res numeric(20,4);
+ v_abs_floor numeric(20,4);
  v_floor numeric(20,4);
  v_win integer;
  v_outflow numeric(20,4);
@@ -122,8 +123,9 @@ BEGIN
    FROM public.position_stripes s WHERE s.participant=actor;
 
  v_win := public.ipn_setting('liquidity_burn_window_seconds')::integer;
+ v_abs_floor := coalesce((SELECT l.minimum_available FROM public.native_liquidity_threshold l WHERE l.participant=actor),0);
  v_floor := greatest(
-   coalesce((SELECT l.minimum_available FROM public.native_liquidity_threshold l WHERE l.participant=actor),0),
+   v_abs_floor,
    round(greatest(v_opening,0)*(100-public.ipn_setting('liquidity_alert_utilisation_percent'))/100,4)
  );
 
@@ -141,7 +143,7 @@ BEGIN
  v_burn_per_min := round((v_net_out * 60) / v_win, 4);
 
  IF v_net_out > 0 THEN
-   v_runway := floor((greatest(v_avail,0) * v_win) / v_net_out)::bigint;
+   v_runway := least(floor((greatest(v_avail,0) * v_win) / v_net_out), 9223372036854775807::numeric)::bigint;
  ELSE
    v_runway := NULL;
  END IF;
@@ -152,11 +154,12 @@ BEGIN
    v_util := CASE WHEN v_avail <= 0 THEN 100.0 ELSE 0.0 END;
  END IF;
 
- IF v_avail < v_floor
+ IF (v_abs_floor > 0 AND v_avail < v_abs_floor)
     OR v_util >= public.ipn_setting('liquidity_critical_utilisation_percent')
     OR (v_runway IS NOT NULL AND v_runway <= public.ipn_setting('liquidity_critical_runway_seconds')) THEN
    v_sev := 'CRITICAL';
- ELSIF v_util >= public.ipn_setting('liquidity_alert_utilisation_percent')
+ ELSIF v_avail < v_floor
+    OR v_util >= public.ipn_setting('liquidity_alert_utilisation_percent')
     OR (v_runway IS NOT NULL AND v_runway <= public.ipn_setting('liquidity_warning_runway_seconds')) THEN
    v_sev := 'WARNING';
  ELSIF v_util >= public.ipn_setting('liquidity_advisory_utilisation_percent')
@@ -176,6 +179,9 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.liquidity_forecast_compute(text) FROM PUBLIC;
 
+CREATE INDEX transfers_sender_created ON public.transfers(sender, created_at DESC) WHERE state <> 'REJECTED';
+CREATE INDEX transfers_receiver_decided ON public.transfers(receiver, decided_at DESC) WHERE state = 'SETTLED_FINAL';
+
 -- Evaluate predictive liquidity for one participant and enqueue push alerts on severity transition.
 CREATE FUNCTION public.liquidity_forecast_evaluate(actor text) RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -186,12 +192,15 @@ DECLARE
  new_rank integer;
  next_seq bigint;
 BEGIN
- SELECT * INTO snap FROM public.liquidity_forecast_compute(actor);
- IF NOT FOUND THEN RETURN NULL; END IF;
-
- INSERT INTO public.liquidity_forecast_state VALUES(actor,'NORMAL',0,snap.measured_at)
+ IF actor IS NULL OR NOT EXISTS(SELECT 1 FROM public.participants WHERE id=actor) THEN
+   RAISE EXCEPTION 'unknown participant' USING ERRCODE='22023';
+ END IF;
+ INSERT INTO public.liquidity_forecast_state VALUES(actor,'NORMAL',0,clock_timestamp())
    ON CONFLICT(participant) DO NOTHING;
  SELECT * INTO st FROM public.liquidity_forecast_state WHERE participant=actor FOR UPDATE;
+
+ SELECT * INTO snap FROM public.liquidity_forecast_compute(actor);
+ IF NOT FOUND THEN RETURN NULL; END IF;
 
  IF st.severity = snap.severity THEN RETURN NULL; END IF;
 
@@ -341,7 +350,7 @@ BEGIN
    FROM public.liquidity_alert_outbox o
    WHERE d.alert_id=o.alert_id AND o.participant=actor
      AND d.alert_id=p_alert_id AND d.lease_token=p_lease_token
-     AND d.acknowledged_at IS NULL;
+     AND d.acknowledged_at IS NULL AND v_now<=d.lease_until;
  GET DIAGNOSTICS v_updated = ROW_COUNT;
  RETURN v_updated = 1;
 END $$;
