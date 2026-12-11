@@ -193,6 +193,13 @@ public final class JdbcClearingStore {
     public List<Event> events(String actor, long after, int limit) throws SQLException {
         participant(actor);
         if (after < 0 || limit < 1 || limit > Settings.getInt(Settings.Key.EVENT_PAGE_LIMIT)) throw new ClearingException("invalid_event_cursor");
+        if (boundConnection == null) {
+            try {
+                transact(false, c -> one(c, "SELECT project_participant_events(?,NULL)", rs -> rs.getInt(1), actor));
+            } catch (SQLException ex) {
+                if (!"25006".equals(ex.getSQLState()) && !"22023".equals(ex.getSQLState())) throw ex;
+            }
+        }
         return transact(true,c -> List.copyOf(query(c, """
                 SELECT sequence,transfer,kind,sender,receiver,amount,emitted_at
                 FROM participant_event WHERE recipient=? AND sequence>?
@@ -255,6 +262,16 @@ public final class JdbcClearingStore {
 
     /** Read-side independent validation against a consistent database snapshot. See {@link Reconciliation}. */
     public boolean reconcile() throws SQLException {
+        if (boundConnection == null) {
+            try {
+                int moved;
+                do {
+                    moved = transact(false, c -> one(c, "SELECT project_all_participant_events(NULL)", rs -> rs.getInt(1)));
+                } while (moved > 0);
+            } catch (SQLException ex) {
+                if (!"25006".equals(ex.getSQLState()) && !"42501".equals(ex.getSQLState())) throw ex;
+            }
+        }
         return transact(true, Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS, Reconciliation::check);
     }
 

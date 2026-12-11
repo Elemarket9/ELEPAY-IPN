@@ -138,15 +138,18 @@ final class Reconciliation {
                    SELECT 1 FROM participant_daily_usage u FULL JOIN admissions a USING(participant,business_day,stripe)
                    WHERE coalesce(u.admitted,0)<>coalesce(a.admitted,0)
                 ) OR EXISTS (
-                   SELECT 1 FROM participant_event e JOIN transfers t ON t.id=e.transfer
+                   SELECT 1 FROM (
+                      SELECT transfer,recipient,kind,sender,receiver,amount FROM participant_event
+                      UNION ALL
+                      SELECT transfer,recipient,kind,sender,receiver,amount FROM participant_event_outbox
+                   ) e JOIN transfers t ON t.id=e.transfer
                    WHERE e.sender<>t.sender OR e.receiver<>t.receiver OR e.amount<>t.amount
                       OR e.recipient NOT IN (t.sender,t.receiver)
                       OR (e.kind='TRANSFER_SETTLED' AND t.state<>'SETTLED_FINAL')
                       OR (e.kind='TRANSFER_REJECTED' AND t.state<>'REJECTED')
                       OR (e.kind='INQUIRY_REQUIRED' AND t.state='AWAITING')
                 ) OR EXISTS (
-                   -- Compare required receipts in bulk. Correlated lateral probes could rescan the
-                   -- growing event stream for each payment when the audit planner had stale statistics.
+                   -- Compare required receipts in bulk across projected stream and atomically staged outbox (V109).
                    WITH required AS (
                       SELECT id AS transfer,sender,receiver,'TRANSFER_RESERVED'::text AS kind FROM transfers
                       UNION ALL
@@ -159,7 +162,9 @@ final class Reconciliation {
                    (SELECT transfer,sender AS recipient,kind FROM required
                     UNION ALL
                     SELECT transfer,receiver,kind FROM required)
-                   EXCEPT SELECT transfer,recipient,kind FROM participant_event
+                   EXCEPT (SELECT transfer,recipient,kind FROM participant_event
+                           UNION ALL
+                           SELECT transfer,recipient,kind FROM participant_event_outbox)
                 )
                 """,rs -> rs.getBoolean(1)));
     }

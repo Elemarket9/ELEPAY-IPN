@@ -75,6 +75,9 @@ public final class NativeClearingService {
                 try{
                     if(ledger.markOverdue(actor,Settings.getInt(Settings.Key.OVERDUE_SWEEP_BATCH))>0)
                         com.elepay.ipn.kernel.AuditLog.event("clearing.sweep",actor,null,null,"PENDING_INQUIRY",started,null);
+                    try(var c=db.getConnection();var p=c.prepareStatement("SELECT project_participant_events(?,NULL)")){
+                        p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.executeQuery().close();
+                    }
                     try(var c=db.getConnection();var p=c.prepareStatement("SELECT dispute_escalate_overdue(NULL)")){
                         p.setQueryTimeout(Settings.queryTimeoutSeconds());
                         try(var r=p.executeQuery()){if(r.next()&&r.getInt(1)>0)

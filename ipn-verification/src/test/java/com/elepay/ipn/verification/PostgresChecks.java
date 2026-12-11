@@ -118,6 +118,7 @@ public final class PostgresChecks {
             verify(expired<=1,"only one expiry may commit");
             verify(decision.get().state()==SETTLED_FINAL,"late acceptance is authoritative");
             verify(queryCount("SELECT count(*) FROM journal WHERE transfer=?",late)==1,"late acceptance posts once");
+            execute(runtime,"SELECT project_all_participant_events(NULL)");
             verify(queryCount("SELECT count(*) FROM participant_event WHERE transfer=? AND kind='INQUIRY_REQUIRED'",late)==2L*expired,
                 "expiry emits both events atomically, at most once each");
         }
@@ -266,7 +267,7 @@ public final class PostgresChecks {
             CREATE FUNCTION fail_final_event() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN IF NEW.kind='TRANSFER_SETTLED' THEN RAISE EXCEPTION 'fixture event-store failure';
             END IF; RETURN NEW; END; $$;
-            CREATE TRIGGER fixture_final_event BEFORE INSERT ON participant_event
+            CREATE TRIGGER fixture_final_event BEFORE INSERT ON participant_event_outbox
             FOR EACH ROW EXECUTE FUNCTION fail_final_event();
             """);
         try {
@@ -276,7 +277,7 @@ public final class PostgresChecks {
             verify(reserved("BANK-A").equals(new BigDecimal("1.1200")),"reservation retained");
             verify(store.reconcile(),"reconciliation before retry");
         } finally {
-            execute(admin,"DROP TRIGGER fixture_final_event ON participant_event; DROP FUNCTION fail_final_event()");
+            execute(admin,"DROP TRIGGER fixture_final_event ON participant_event_outbox; DROP FUNCTION fail_final_event()");
         }
         verify(mandates.decide(store,"BANK-B",id,ACCEPT).state()==SETTLED_FINAL,"retry");
     }

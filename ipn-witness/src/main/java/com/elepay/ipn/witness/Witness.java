@@ -292,16 +292,19 @@ public final class Witness implements AutoCloseable {
                 // Signature checks are the expensive part and independent per entry: run them in parallel,
                 // then apply the results in ledger order so chains, totals and reuse checks stay sequential.
                 if(verifyPool==null||page.size()<=1){
-                    for(var e:page)apply(e,verify(e));
+                    for(var e:page){
+                        var ver=verify(e);
+                        apply(e,checkSponsoredRouting(c,e,ver));
+                    }
                 }else{
-                    var verdicts=new ArrayList<java.util.concurrent.Future<String>>(page.size());
+                    var verdicts=new ArrayList<java.util.concurrent.Future<Verification>>(page.size());
                     for(var e:page)verdicts.add(verifyPool.submit(()->verify(e)));
                     for(int i=0;i<page.size();i++){
-                        String why;
-                        try{why=verdicts.get(i).get();}
+                        Verification ver;
+                        try{ver=verdicts.get(i).get();}
                         catch(InterruptedException ie){Thread.currentThread().interrupt();throw new SQLException("witness interrupted",ie);}
-                        catch(java.util.concurrent.ExecutionException ee){why="unreadable settlement evidence";}
-                        apply(page.get(i),why);
+                        catch(java.util.concurrent.ExecutionException ee){ver=new Verification("unreadable settlement evidence",null,null);}
+                        apply(page.get(i),checkSponsoredRouting(c,page.get(i),ver));
                     }
                 }
                 if(page.size()<batch)break;
@@ -314,6 +317,8 @@ public final class Witness implements AutoCloseable {
                 add(found,"*","BROKEN_CHAIN","ledger head of journal shard "+shard+" does not match the verified chain");
         }
     }
+
+    private record Verification(String why,String debtorAgent,String creditorAgent){}
 
     private Entry read(int shard,ResultSet r)throws SQLException{
         long seq=r.getLong("seq");UUID transfer=r.getObject("transfer",UUID.class);
@@ -334,13 +339,38 @@ public final class Witness implements AutoCloseable {
         }catch(RuntimeException e){return new Entry(shard,seq,transfer,debit,credit,amount,prev,hash,iRequest,null,"unreadable settlement evidence");}
     }
 
-    /** Null when the entry's settlement proof verifies against the pinned scheme authority. Thread-safe. */
-    private String verify(Entry e){
-        if(e.problem()!=null)return e.problem();
+    /** Null why when the entry's settlement proof verifies against the pinned scheme authority. Thread-safe. */
+    private Verification verify(Entry e){
+        if(e.problem()!=null)return new Verification(e.problem(),null,null);
         try{
             var verdict=verifier.verify(e.proof().encode(),e.debit(),SettlementVerifier.Role.SENDER);
-            return verdict.valid()?null:verdict.reason();
-        }catch(RuntimeException x){return "unreadable settlement evidence";}
+            return verdict.valid()?new Verification(null,verdict.debtorAgent(),verdict.creditorAgent()):new Verification(verdict.reason(),null,null);
+        }catch(RuntimeException x){return new Verification("unreadable settlement evidence",null,null);}
+    }
+
+    /** Independently verifies V107 transfer_sponsored_routing against the sending sponsor's signed pacs.008. */
+    private String checkSponsoredRouting(Connection c,Entry e,Verification ver)throws SQLException{
+        if(ver.why()!=null||e.proof()==null||!"pacs.008".equals(e.proof().instruction().operation()))return ver.why();
+        boolean sponsored=!e.debit().equals(ver.debtorAgent())||!e.credit().equals(ver.creditorAgent());
+        try(var p=c.prepareStatement("SELECT sending_sponsor,receiving_sponsor,debtor_agent,creditor_agent FROM witness_sponsored_routing(?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setObject(1,e.transfer());
+            try(var r=p.executeQuery()){
+                if(!r.next()){
+                    if(sponsored){
+                        standing.putIfAbsent(e.debit()+"|SPONSORED_ROUTING_MISMATCH",new Alarm(e.debit(),"SPONSORED_ROUTING_MISMATCH",
+                            "transfer "+e.transfer()+" missing sponsored routing for "+ver.debtorAgent()+" -> "+ver.creditorAgent()));
+                    }
+                    return null;
+                }
+                boolean match=e.debit().equals(r.getString(1))&&e.credit().equals(r.getString(2))
+                    &&ver.debtorAgent().equals(r.getString(3))&&ver.creditorAgent().equals(r.getString(4));
+                if(!sponsored||!match){
+                    standing.putIfAbsent(e.debit()+"|SPONSORED_ROUTING_MISMATCH",new Alarm(e.debit(),"SPONSORED_ROUTING_MISMATCH",
+                        "transfer "+e.transfer()+" sponsored routing disagrees with signed pacs.008 agents"));
+                }
+                return null;
+            }
+        }
     }
 
     private void apply(Entry e,String why){

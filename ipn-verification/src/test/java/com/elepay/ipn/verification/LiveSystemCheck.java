@@ -154,7 +154,8 @@ public final class LiveSystemCheck {
         long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
         try(var c=owner.getConnection();var p=c.prepareStatement("""
             SELECT t.state,t.amount,s.reserved,clock_timestamp()>=t.deadline,
-              (SELECT count(*) FROM participant_event e WHERE e.transfer=t.id AND e.kind='INQUIRY_REQUIRED'),
+              ((SELECT count(*) FROM participant_event e WHERE e.transfer=t.id AND e.kind='INQUIRY_REQUIRED')
+               + (SELECT count(*) FROM participant_event_outbox o WHERE o.transfer=t.id AND o.kind='INQUIRY_REQUIRED')),
               (SELECT count(*) FROM journal j WHERE j.transfer=t.id)
             FROM transfers t JOIN position_stripes s ON s.participant=t.sender AND s.stripe=t.stripe
             WHERE t.id=?

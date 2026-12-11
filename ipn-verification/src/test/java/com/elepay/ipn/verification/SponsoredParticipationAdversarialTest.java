@@ -12,8 +12,16 @@ import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.ClearingException;
 import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.ledger.JdbcClearingStore.Decision;
+import com.elepay.ipn.proof.KeyAttestation;
+import com.elepay.ipn.proof.SettlementProof;
+import com.elepay.ipn.proof.SettlementProofs;
+import com.elepay.ipn.proof.SettlementVerifier;
+import com.elepay.ipn.proof.TrustAnchor;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
@@ -147,6 +155,53 @@ class SponsoredParticipationAdversarialTest extends AdversarialFixture {
             assertEquals(0, new BigDecimal("9625").compareTo(total(SPON_A)));
             assertEquals(0, new BigDecimal("10375").compareTo(total(SPON_B)));
             assertTrue(store.reconcile());
+
+            // 8. Independent ipn-proof 4-agent verification & tamper rejection + witness_sponsored_routing privilege boundary.
+            var authPq = KeyPairGenerator.getInstance("ML-DSA-65").generateKeyPair();
+            var ecGen = KeyPairGenerator.getInstance("EC");
+            ecGen.initialize(new ECGenParameterSpec("secp256r1"));
+            var authEc = ecGen.generateKeyPair();
+            var anchor = new TrustAnchor("spon-audit-2026", authPq.getPublic(), authEc.getPublic());
+            for (String sponsor : new String[]{SPON_A, SPON_B}) {
+                var s = mandates.signer(sponsor);
+                var att = KeyAttestation.issue(sponsor, s.keyId(), s.pq().getPublic(), s.ec().getPublic(),
+                    Instant.now().minus(Duration.ofHours(1)), Instant.now().plus(Duration.ofDays(1)),
+                    "spon-audit-2026", authPq.getPrivate(), authEc.getPrivate());
+                exec(owner, "INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES ('"
+                    + sponsor + "','" + s.keyId() + "','" + att.encode() + "') ON CONFLICT (participant,key_id) DO NOTHING");
+            }
+            SettlementProof proofA, proofB;
+            try (var c = gateA.getConnection()) { proofA = SettlementProofs.load(c, SPON_A, t1); }
+            try (var c = gateB.getConnection()) { proofB = SettlementProofs.load(c, SPON_B, t1); }
+            var verifier = new SettlementVerifier(anchor, iso);
+            var vSender = verifier.verify(proofA.encode(), SPON_A, SettlementVerifier.Role.SENDER);
+            assertTrue(vSender.valid(), "sender proof must verify: " + vSender.reason());
+            assertEquals(SPON_A, vSender.sender());
+            assertEquals(SPON_B, vSender.receiver());
+            assertEquals(IND_A1, vSender.debtorAgent());
+            assertEquals(IND_B1, vSender.creditorAgent());
+            var vReceiver = verifier.verify(proofB.encode(), SPON_B, SettlementVerifier.Role.RECEIVER);
+            assertTrue(vReceiver.valid(), "receiver proof must verify: " + vReceiver.reason());
+            assertEquals(IND_A1, vReceiver.debtorAgent());
+            assertEquals(IND_B1, vReceiver.creditorAgent());
+            assertEquals(vSender.dedupKey(), vReceiver.dedupKey());
+
+            // Tampering DbtrAgt inside the signed pacs.008 payload MUST invalidate the cryptographic proof.
+            byte[] tamperedBody = new String(proofA.instruction().body(), StandardCharsets.UTF_8)
+                .replace("<MmbId>" + IND_A1 + "</MmbId>", "<MmbId>" + IND_A2 + "</MmbId>")
+                .getBytes(StandardCharsets.UTF_8);
+            var origIns = proofA.instruction();
+            var tamperedIns = new SettlementProof.Signed(origIns.participant(), origIns.keyId(), origIns.operation(),
+                origIns.requestId(), origIns.signedAt(), tamperedBody, origIns.pqSignature(), origIns.ecSignature(),
+                origIns.mlDsaSpki(), origIns.ecdsaSpki(), origIns.attestation());
+            var tamperedProof = new SettlementProof(proofA.transfer(), proofA.sender(), proofA.receiver(), proofA.amount(),
+                proofA.journalShard(), proofA.journalSequence(), proofA.journalPrevious(), proofA.journalHash(),
+                tamperedIns, proofA.acceptance());
+            assertTrue(!verifier.verify(tamperedProof.encode(), SPON_A, SettlementVerifier.Role.SENDER).valid(),
+                "tampered DbtrAgt must fail sponsor signature verification");
+
+            // Runtime role ipn_app cannot call witness_sponsored_routing() (restricted to ipn_witness).
+            refused(runtime, "42501", "SELECT * FROM witness_sponsored_routing('" + t1 + "')");
         } finally {
             exec(owner, "UPDATE ipn_settings SET value=" + prevCop + " WHERE key='name_confirmation_required'");
         }

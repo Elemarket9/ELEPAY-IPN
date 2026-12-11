@@ -67,6 +67,16 @@ public final class IsoAccountReports {
         if(actor==null||!MEMBER.matcher(actor).matches()||after<0||(requested!=null&&requested<after))
             throw new ClearingException("invalid_report_range");
         try(var c=source.getConnection()){
+            try{
+                c.setAutoCommit(true);
+                try(var pr=c.prepareStatement("SELECT project_participant_events(?,NULL)")){
+                    pr.setQueryTimeout(Settings.queryTimeoutSeconds());pr.setString(1,actor);
+                    int moved;
+                    do{try(var r=pr.executeQuery()){moved=r.next()?r.getInt(1):0;}}while(moved>0);
+                }
+            }catch(SQLException ex){
+                if(!"25006".equals(ex.getSQLState())&&!"22023".equals(ex.getSQLState()))throw ex;
+            }
             c.setReadOnly(true);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             try{
                 Settings.applyStatementTimeout(c,Settings.Key.DB_STATEMENT_TIMEOUT_MS);
