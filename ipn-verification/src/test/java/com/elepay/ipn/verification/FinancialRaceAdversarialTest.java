@@ -42,8 +42,8 @@ class FinancialRaceAdversarialTest extends AdversarialFixture {
             assertEquals(0,(settled?sender.subtract(amount):sender).compareTo(total("ADV-R1")));
             assertEquals(0,(settled?receiver.add(amount):receiver).compareTo(total("ADV-R2")));
             assertEquals(settled?BigDecimal.ONE:BigDecimal.ZERO,scalar(owner,"SELECT count(*) FROM journal WHERE transfer='"+id+"'"));
-            assertEquals(new BigDecimal("2"),scalar(owner,"SELECT count(*) FROM participant_event WHERE transfer='"+id+"' AND kind IN ('TRANSFER_SETTLED','TRANSFER_REJECTED')"));
             assertTrue(store.reconcile());
+            assertEquals(new BigDecimal("2"),scalar(owner,"SELECT count(*) FROM participant_event WHERE transfer='"+id+"' AND kind IN ('TRANSFER_SETTLED','TRANSFER_REJECTED')"));
         }
     }
 
@@ -100,6 +100,7 @@ class FinancialRaceAdversarialTest extends AdversarialFixture {
     @Test void reconciliationDetectsEventTampering()throws Exception{
         UUID id=UUID.randomUUID();
         mandates.reserve(store,"ADV-R1","ADV-R2",id,"5.00");
+        exec(runtime,"SELECT project_all_participant_events(NULL)");
         try(var c=owner.getConnection()){
             c.setTransactionIsolation(java.sql.Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             try{

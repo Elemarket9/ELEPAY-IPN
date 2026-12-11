@@ -136,6 +136,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `debit_mandate_window_seconds` | 120 | 10–900 | How long a bank's signed debit instruction stays usable after admission. Older instructions fail as `instruction_expired`. |
 | `dispatch_lease_seconds` | 15 | 1–300 | How long a worker holds a queued message before another worker may retry it (clearing, customer review, CoP). |
 | `dispatch_claim_max_batch` | 64 | 1–256 | Maximum pending payment messages claimed in a single batched native dispatch call (V103). |
+| `event_projection_batch_size` | 256 | 1–4096 | Maximum staged participant transfer events projected into `participant_event` per bounded projection pass (V109). |
 | `authority_batch_size` | 64 | 1–1000 | How many unverified messages the independent authority takes per poll. |
 | `authority_claim_lease_seconds` | 15 | 1–600 | How long an independent authority process holds the messages it took from the queue (V063). A crashed process's messages are taken again after this; a failed verification releases them at once. |
 | `name_enquiry_ttl_seconds` | 300 | 30–3600 | How long a name enquiry stays answerable by the receiving institution (V040). |

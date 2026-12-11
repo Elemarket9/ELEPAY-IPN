@@ -72,6 +72,7 @@ public final class WitnessChecks {
         System.out.println("PASS: witness explains every balance from signed funding and a bank-signed settlement");
         settlementAccount(witness);
         stripedUnderLoad(login);
+        sponsoredRouting(login);
 
         // The owner cannot simply raise an opening balance.
         try{exec("UPDATE positions SET opening=opening+100,available=available+100 WHERE participant='"+A+"'");throw new AssertionError("opening raised");}
@@ -169,6 +170,91 @@ public final class WitnessChecks {
         check(passes.get()>0&&seen.isEmpty(),"witness found nothing across "+passes.get()+" concurrent passes and a final one: "+seen.stream().limit(3).toList());
         check(count("SELECT count(*) FROM position_stripes WHERE participant='"+h1+"' AND reserved<>0")==0,"no reservation left on any stripe");
         System.out.println("PASS: 50 threads through a 16-stripe participant; the witness found every balance explained in "+passes.get()+" concurrent passes");
+    }
+
+    /** V107/V109: independent witness verifies sponsored pacs.008 routing against transfer_sponsored_routing and catches tampering. */
+    private void sponsoredRouting(PGSimpleDataSource login)throws Exception{
+        String s1="WIT-S1",s2="WIT-S2",i1="IND-WIT-1",i2="IND-WIT-2";
+        exec("INSERT INTO participants(id) VALUES ('"+s1+"'),('"+s2+"')");
+        for(String bank:new String[]{s1,s2}){
+            var k=banks.signer(bank);
+            var a=KeyAttestation.issue(bank,k.keyId(),k.pq().getPublic(),k.ec().getPublic(),Instant.now().minus(Duration.ofHours(1)),
+                Instant.now().plus(Duration.ofDays(1)),"scheme-2026",authorityPq.getPrivate(),authorityEc.getPrivate());
+            exec("INSERT INTO participant_key_attestations(participant,key_id,attestation) VALUES('"+bank+"','"+k.keyId()+"','"+a.encode()+"')");
+            fund(bank,"FUND","1000.00",agentPq,agentEc,agentAttestation);
+        }
+        exec("INSERT INTO indirect_participants(indirect_id,sponsor,since,status,display_name,institution_type,"
+            +"per_transfer_limit,daily_limit,max_per_transfer_limit,max_daily_limit) VALUES "
+            +"('"+i1+"','"+s1+"',current_date,'ACTIVE','Witness Indirect 1','FINTECH',500,1000,500,1000),"
+            +"('"+i2+"','"+s2+"',current_date,'ACTIVE','Witness Indirect 2','EMI',500,1000,500,1000)");
+        long prevCop=count("SELECT value::bigint FROM ipn_settings WHERE key='name_confirmation_required'");
+        exec("UPDATE ipn_settings SET value=0 WHERE key='name_confirmation_required'");
+        UUID uetr=UUID.randomUUID();
+        try{
+            var iso=new IsoProfile();
+            var proc=new com.elepay.ipn.clearing.IsoClearingProcessor(runtime,iso);
+            Instant now=Instant.now();
+            String day=now.atZone(com.elepay.ipn.kernel.Settings.settlementZone()).toLocalDate().toString();
+            String msgId="WSP"+uetr.toString().replace("-","").substring(0,16);
+            String xml="<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                +"<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08\"><FIToFICstmrCdtTrf>"
+                +"<GrpHdr><MsgId>"+msgId+"</MsgId><CreDtTm>"+now+"</CreDtTm><NbOfTxs>1</NbOfTxs>"
+                +"<SttlmInf><SttlmMtd>CLRG</SttlmMtd></SttlmInf>"
+                +"<InstgAgt><FinInstnId><ClrSysMmbId><MmbId>"+s1+"</MmbId></ClrSysMmbId></FinInstnId></InstgAgt>"
+                +"<InstdAgt><FinInstnId><ClrSysMmbId><MmbId>"+s2+"</MmbId></ClrSysMmbId></FinInstnId></InstdAgt></GrpHdr>"
+                +"<CdtTrfTxInf><PmtId><EndToEndId>E2E-"+msgId+"</EndToEndId><TxId>TX-"+msgId+"</TxId><UETR>"+uetr+"</UETR></PmtId>"
+                +"<IntrBkSttlmAmt Ccy=\"GHS\">40.00</IntrBkSttlmAmt><IntrBkSttlmDt>"+day+"</IntrBkSttlmDt>"
+                +"<ChrgBr>SLEV</ChrgBr><Dbtr><Nm>Ama</Nm></Dbtr><DbtrAcct><Id><Othr><Id>A1</Id></Othr></Id></DbtrAcct>"
+                +"<DbtrAgt><FinInstnId><ClrSysMmbId><MmbId>"+i1+"</MmbId></ClrSysMmbId></FinInstnId></DbtrAgt>"
+                +"<CdtrAgt><FinInstnId><ClrSysMmbId><MmbId>"+i2+"</MmbId></ClrSysMmbId></FinInstnId></CdtrAgt>"
+                +"<Cdtr><Nm>Kofi</Nm></Cdtr><CdtrAcct><Id><Othr><Id>A2</Id></Othr></Id></CdtrAcct></CdtTrfTxInf>"
+                +"<SplmtryData><Envlp><CustomerSecurity xmlns=\"urn:elepay:ipn:customer-security:v1\">"
+                +"<Channel>DIGITAL</Channel><PayeeAddedAt>"+now.minusSeconds(86400)+"</PayeeAddedAt>"
+                +"</CustomerSecurity></Envlp></SplmtryData></FIToFICstmrCdtTrf></Document>";
+            byte[] env=com.elepay.ipn.iso.IsoEnvelope.pack(com.elepay.ipn.iso.IsoEnvelope.header(s1,s2,IsoProfile.CREDIT,msgId,now),xml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var sig1=banks.signer(s1);UUID req1=UUID.randomUUID();
+            var m1=TestMandates.sign(sig1,"pacs.008",req1,now,env);
+            check(banks.gateway(s1,com.elepay.ipn.gateway.DebitMandates.iso20022(iso)).authenticateTrustedFingerprint(s1,sig1.cert(),m1.message(),m1.pq(),m1.ec()),"admit sponsored pacs.008");
+            banks.verify(s1,req1);
+            check(proc.process(s1,req1).error()==null,"reserve sponsored pacs.008");
+
+            String stsId="WST"+uetr.toString().replace("-","").substring(0,16);
+            String sXml="<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                +"<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pacs.002.001.10\"><FIToFIPmtStsRpt>"
+                +"<GrpHdr><MsgId>"+stsId+"</MsgId><CreDtTm>"+now+"</CreDtTm>"
+                +"<InstgAgt><FinInstnId><ClrSysMmbId><MmbId>"+s2+"</MmbId></ClrSysMmbId></FinInstnId></InstgAgt>"
+                +"<InstdAgt><FinInstnId><ClrSysMmbId><MmbId>"+IsoProfile.SWITCH+"</MmbId></ClrSysMmbId></FinInstnId></InstdAgt></GrpHdr>"
+                +"<TxInfAndSts><OrgnlGrpInf><OrgnlMsgId>"+msgId+"</OrgnlMsgId><OrgnlMsgNmId>"+IsoProfile.CREDIT+"</OrgnlMsgNmId></OrgnlGrpInf>"
+                +"<OrgnlEndToEndId>E2E-"+msgId+"</OrgnlEndToEndId><OrgnlTxId>TX-"+msgId+"</OrgnlTxId><OrgnlUETR>"+uetr+"</OrgnlUETR>"
+                +"<TxSts>ACSP</TxSts></TxInfAndSts></FIToFIPmtStsRpt></Document>";
+            byte[] sEnv=com.elepay.ipn.iso.IsoEnvelope.pack(com.elepay.ipn.iso.IsoEnvelope.header(s2,IsoProfile.SWITCH,IsoProfile.STATUS,stsId,now),sXml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var sig2=banks.signer(s2);UUID req2=UUID.randomUUID();
+            var m2=TestMandates.sign(sig2,"pacs.002",req2,now,sEnv);
+            check(banks.gateway(s2,com.elepay.ipn.gateway.DebitMandates.iso20022(iso)).authenticateTrustedFingerprint(s2,sig2.cert(),m2.message(),m2.pq(),m2.ec()),"admit sponsored pacs.002");
+            banks.verify(s2,req2);
+            check(proc.process(s2,req2).error()==null,"settle sponsored pacs.008");
+
+            var cleanWitness=new Witness(login,anchor,new SettlementVerifier(anchor,iso),null);
+            var cleanAlarms=cleanWitness.pass().stream().filter(a->a.participant().startsWith("WIT-S")).toList();
+            check(cleanAlarms.isEmpty(),"valid sponsored pacs.008 raises zero witness alarms: "+cleanAlarms);
+
+            // Owner disables immutability trigger and tampers debtor_agent: fresh witness MUST raise SPONSORED_ROUTING_MISMATCH.
+            exec("ALTER TABLE transfer_sponsored_routing DISABLE TRIGGER transfer_sponsored_routing_immutable");
+            try{exec("UPDATE transfer_sponsored_routing SET debtor_agent='IND-TAMPER' WHERE transfer='"+uetr+"'");}
+            finally{exec("ALTER TABLE transfer_sponsored_routing ENABLE TRIGGER transfer_sponsored_routing_immutable");}
+            try{
+                var tamperWitness=new Witness(login,anchor,new SettlementVerifier(anchor,iso),null);
+                var tamperAlarms=tamperWitness.pass().stream().filter(a->a.participant().equals(s1)).toList();
+                check(has(tamperAlarms,s1,"SPONSORED_ROUTING_MISMATCH"),"tampered sponsored routing caught by witness: "+tamperAlarms);
+            }finally{
+                exec("ALTER TABLE transfer_sponsored_routing DISABLE TRIGGER transfer_sponsored_routing_immutable");
+                try{exec("UPDATE transfer_sponsored_routing SET debtor_agent='"+i1+"' WHERE transfer='"+uetr+"'");}
+                finally{exec("ALTER TABLE transfer_sponsored_routing ENABLE TRIGGER transfer_sponsored_routing_immutable");}
+            }
+            System.out.println("PASS: witness independently verifies V107 sponsored pacs.008 routing and catches tampered transfer_sponsored_routing");
+        }finally{
+            exec("UPDATE ipn_settings SET value="+prevCop+" WHERE key='name_confirmation_required'");
+        }
     }
     /** V069: the settlement account at the RTGS must hold exactly the liquidity the agent signed into IPN. */
     private void settlementAccount(Witness witness)throws Exception{
