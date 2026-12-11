@@ -162,6 +162,14 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `journal_shards` | 16 | 1–64 | Hash-chained journal shards new settlements are spread over by transfer ID; each has its own head (V048). Lowering it only stops new entries on the higher shards. |
 | `dispatch_max_attempts` | 20 | 1–1000 | Times the clearing worker takes a message before giving it a final `processing_failed` result (V046). |
 | `name_confirmation_required` | 1 | 0–1 | 1: a credit is refused (`payee_name_not_confirmed`) unless the sending bank confirmed that account's name with the receiving institution first. 0 is for development fixtures only. |
+| `liquidity_burn_window_seconds` | 900 | 60–86400 | Rolling window in seconds over which net outflow burn rate is measured for predictive liquidity forecasting (V104). |
+| `liquidity_advisory_runway_seconds` | 3600 | 300–86400 | Projected runway in seconds below which an ADVISORY predictive liquidity alert is raised (V104). |
+| `liquidity_warning_runway_seconds` | 1800 | 120–43200 | Projected runway in seconds below which a WARNING predictive liquidity alert is raised (V104). |
+| `liquidity_critical_runway_seconds` | 600 | 60–14400 | Projected runway in seconds below which a CRITICAL predictive liquidity alert is raised (V104). |
+| `liquidity_advisory_utilisation_percent` | 65 | 1–98 | Utilisation percentage of funded opening balance that triggers an ADVISORY liquidity alert (V104). |
+| `liquidity_critical_utilisation_percent` | 90 | 2–99 | Utilisation percentage of funded opening balance that triggers a CRITICAL liquidity alert (V104). |
+| `liquidity_alert_cooldown_seconds` | 60 | 0–3600 | Minimum cooldown in seconds before de-escalating a predictive liquidity alert severity; escalations fire immediately (V104). |
+| `liquidity_webhook_lease_seconds` | 30 | 5–600 | Default lease duration in seconds for real-time liquidity alert webhook delivery workers (V104). |
 | `liquidity_alert_utilisation_percent` | 75 | 1–99 | Warn a bank when this share of its funded opening balance is in use (reserved or paid out). With 75, a bank funded with 1,000 GHS is warned below 250 GHS available. The owner-set absolute minimum in native_liquidity_threshold applies too; the higher floor wins. |
 | `scheme_fee_fixed_ghs` | 0 | 0–100 | Fixed scheme fee accrued to the sending bank for each settled payment. 0 until the rulebook sets the tariff. A billing record only; balances are not debited. |
 | `scheme_fee_basis_points` | 0 | 0–100 | Scheme fee rate on each settled payment's amount, in hundredths of a percent, added to the fixed fee. 0 until the rulebook sets the tariff. |

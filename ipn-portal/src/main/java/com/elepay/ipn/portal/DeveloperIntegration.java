@@ -39,7 +39,8 @@ public final class DeveloperIntegration {
                 case COP_ANSWER -> "Lookup UUID and authorized name response";
                 case COP_STATUS -> "Original request UUID; optional wait";
                 case LIQUIDITY -> "Body 0; own settlement liquidity";
-                case LIQUIDITY_ALERTS -> "Decimal cursor; own liquidity alerts";
+                case LIQUIDITY_ALERTS -> "Decimal cursor (optional |waitSeconds); own liquidity alerts";
+                case LIQUIDITY_FORECAST -> "Body 0; own predictive burn-rate and runway liquidity forecast";
                 case FINALITY -> "Transfer UUID; independent evidence verification required";
                 case SETTLEMENT_PROOF -> "Transfer UUID; settlement proof, verify independently";
                 case RISK_ALERTS -> "Decimal cursor; own customer risk alerts";

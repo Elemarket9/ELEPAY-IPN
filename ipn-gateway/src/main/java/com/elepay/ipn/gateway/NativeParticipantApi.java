@@ -64,6 +64,7 @@ public final class NativeParticipantApi {
             case "/v1/cop/status" -> "ipn.cop.status".equals(op);
             case "/v1/liquidity" -> "ipn.liquidity".equals(op);
             case "/v1/liquidity/alerts" -> "ipn.liquidity.alerts".equals(op);
+            case "/v1/liquidity/forecast" -> "ipn.liquidity.forecast".equals(op);
             case "/v1/finality" -> "ipn.finality".equals(op);
             case "/v1/claims/local-dispatch" -> "ipn.claim.local.dispatch".equals(op);
             case "/v1/claims/lookup" -> "ipn.claim.lookup".equals(op);
@@ -97,7 +98,12 @@ public final class NativeParticipantApi {
                 yield waitFor(parts.length==2?Integer.parseInt(parts[1]):0,()->copStatus(actor,request),r->r.status()!=202);
             }
             case "ipn.liquidity" -> liquidity(actor);
-            case "ipn.liquidity.alerts" -> liquidityAlerts(actor,Long.parseLong(value));
+            case "ipn.liquidity.forecast" -> liquidityForecast(actor);
+            case "ipn.liquidity.alerts" -> {
+                String[] parts=value.split("\\|",-1);long cursor=Long.parseLong(parts[0]);
+                int wait=parts.length==2?Integer.parseInt(parts[1]):0;
+                yield waitFor(wait,()->liquidityAlerts(actor,cursor),r->!r.json().startsWith("{\"alerts\":[]"));
+            }
             case "ipn.finality" -> finality(actor,UUID.fromString(value));
             case "ipn.claim.local.dispatch" -> localDispatch(actor,UUID.fromString(value));
             // Evidence is verified by the separate claim gateway authority, never by this process.
@@ -351,6 +357,28 @@ public final class NativeParticipantApi {
                 return new Reply(200,"{\"currency\":"+quote(Settings.settlementCurrency())+",\"available\":"+quote(r.getBigDecimal("available").toPlainString())
                     +",\"reserved\":"+quote(r.getBigDecimal("reserved").toPlainString())+",\"lowLiquidity\":"+r.getBoolean("low")
                     +",\"openTransfers\":"+r.getLong("open_transfers")+",\"oldestPending\":"+quote(r.getString("oldest_pending"))+"}");
+            }
+        }
+    }
+    /** Live predictive liquidity forecast for the caller's own position (V104). */
+    private Reply liquidityForecast(String actor)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_liquidity_forecast(?)")){
+            p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);
+            try(var r=p.executeQuery()){
+                if(!r.next())return missing();
+                long runway=r.getLong("projected_runway_seconds");
+                String runwayJson=r.wasNull()?"null":Long.toString(runway);
+                return new Reply(200,"{\"currency\":"+quote(Settings.settlementCurrency())
+                    +",\"severity\":"+quote(r.getString("severity"))
+                    +",\"available\":"+quote(r.getBigDecimal("available").toPlainString())
+                    +",\"reserved\":"+quote(r.getBigDecimal("reserved").toPlainString())
+                    +",\"opening\":"+quote(r.getBigDecimal("opening").toPlainString())
+                    +",\"floor\":"+quote(r.getBigDecimal("floor_value").toPlainString())
+                    +",\"netOutflowPerMinute\":"+quote(r.getBigDecimal("net_outflow_per_minute").toPlainString())
+                    +",\"projectedRunwaySeconds\":"+runwayJson
+                    +",\"recommendedTopup\":"+quote(r.getBigDecimal("recommended_topup").toPlainString())
+                    +",\"burnWindowSeconds\":"+r.getInt("burn_window_seconds")
+                    +",\"measuredAt\":"+quote(r.getObject("measured_at",java.time.OffsetDateTime.class).toInstant().toString())+"}");
             }
         }
     }

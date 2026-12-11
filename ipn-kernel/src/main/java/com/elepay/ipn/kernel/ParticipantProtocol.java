@@ -53,8 +53,14 @@ public final class ParticipantProtocol {
                  "ipn.claim.result","ipn.claim.status" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
-            case "ipn.events","ipn.customer.alerts","ipn.liquidity.alerts" -> {
+            case "ipn.events","ipn.customer.alerts" -> {
                 if(!value.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(value)<0)
+                    throw new IllegalArgumentException("cursor");
+            }
+            case "ipn.liquidity.alerts" -> { // cursor, optionally "|seconds" to wait for real-time push alerts
+                String[] parts=value.split("\\|",-1);
+                if(parts.length>2||!parts[0].matches("0|[1-9][0-9]{0,18}")||Long.parseLong(parts[0])<0
+                    ||(parts.length==2&&!waitSeconds(parts[1])))
                     throw new IllegalArgumentException("cursor");
             }
             case "ipn.claim.lookup" -> claimFields(value,ProtocolLimits.CLAIM_LOOKUP_FIELDS);
@@ -66,7 +72,7 @@ public final class ParticipantProtocol {
                 else throw new IllegalArgumentException("credit kind");
             }
             case "ipn.directory" -> validateActor(value);
-            case "ipn.liquidity","ipn.directory.list" -> {
+            case "ipn.liquidity","ipn.liquidity.forecast","ipn.directory.list" -> {
                 if(!"0".equals(value))throw new IllegalArgumentException("body");
             }
             case "ipn.cop.request" -> {
