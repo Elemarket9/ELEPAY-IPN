@@ -144,7 +144,7 @@ class SponsoredParticipationAdversarialTest extends AdversarialFixture {
             assertEquals(3L, scalar(gateA, "SELECT gateway_sponsor_set_indirect_status('SPON-A','IND-A1','ACTIVE')").longValue());
             assertEquals(4L, scalar(gateA, "SELECT gateway_sponsor_set_indirect_limits('SPON-A','IND-A1',150,300)").longValue());
             refused(owner, "P0001", "DELETE FROM indirect_sponsorship_history WHERE indirect_id='IND-A1'");
-            assertEquals(3L, scalar(owner, "SELECT count(*) FROM indirect_sponsorship_history WHERE indirect_id='IND-A1'").longValue());
+            assertEquals(4L, scalar(owner, "SELECT count(*) FROM indirect_sponsorship_history WHERE indirect_id='IND-A1'").longValue());
 
             // 6. Cross-sponsor idempotency: replaying t1's UETR with a new MsgId/TxId (even after sponsor change) is refused.
             var replay = submitSponsoredWithUetr(iso, processor, t1, SPON_A, SPON_B, IND_A1, IND_B1, "150.00");

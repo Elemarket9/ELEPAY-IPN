@@ -60,6 +60,25 @@ public record IdentityVerification(UUID reference,String provider,String bank,St
         return challenge(sender,uetr,amount,receiver,debtorAccount,creditorAccount,SigningDomain.current());
     }
 
+    /** V111: domain-separated 4-agent challenge binding InstgAgt, InstdAgt, DbtrAgt, and CdtrAgt (required for sponsored branch payments). */
+    public static String challengeV2(String instructingAgent,String instructedAgent,String debtorAgent,String creditorAgent,
+                                     UUID uetr,BigDecimal amount,String debtorAccount,String creditorAccount,SigningDomain domain){
+        ParticipantProtocol.validateActor(instructingAgent);
+        ParticipantProtocol.validateActor(instructedAgent);
+        ParticipantProtocol.validateActor(debtorAgent);
+        ParticipantProtocol.validateActor(creditorAgent);
+        String text=String.join("\n",domain.statement("IDENTITY-CHALLENGE-4AGENT"),instructingAgent,instructedAgent,
+            debtorAgent,creditorAgent,uetr.toString(),Money.parse(amount.toPlainString()).toPlainString(),debtorAccount,creditorAccount);
+        try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));}
+        catch(GeneralSecurityException e){throw new IllegalStateException(e);}
+    }
+
+    /** V111: domain-separated 4-agent challenge under the current signing domain. */
+    public static String challengeV2(String instructingAgent,String instructedAgent,String debtorAgent,String creditorAgent,
+                                     UUID uetr,BigDecimal amount,String debtorAccount,String creditorAccount){
+        return challengeV2(instructingAgent,instructedAgent,debtorAgent,creditorAgent,uetr,amount,debtorAccount,creditorAccount,SigningDomain.current());
+    }
+
     public byte[] statement(SigningDomain domain){
         return String.join("\n",domain(domain),reference.toString(),provider,bank,document,result,verifiedAt.toString(),challenge,subject,providerKeyId)
             .getBytes(StandardCharsets.US_ASCII);

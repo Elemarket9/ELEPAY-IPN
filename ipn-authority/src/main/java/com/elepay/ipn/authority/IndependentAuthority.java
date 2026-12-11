@@ -151,16 +151,31 @@ public final class IndependentAuthority {
         if(encoded==null){f.put("identity","ABSENT");return;}
         if(identityAnchor==null){f.put("identity","UNCHECKED");return;}
         String why;com.elepay.ipn.proof.IdentityVerification v=null;
+        String version=null;
         try{
             v=com.elepay.ipn.proof.IdentityVerification.decode(encoded);
             why=v.verify(identityAnchor);
             if(why==null&&!v.bank().equals(actor))why="issued to another bank";
             if(why==null&&(!v.reference().equals(ctx.verificationRef())||!v.verifiedAt().equals(ctx.verifiedAt())||!v.document().equals(ctx.document())))
                 why="does not match the payment's verification reference, time or document";
-            if(why==null&&!v.challenge().equals(com.elepay.ipn.proof.IdentityVerification.challenge(actor,x.uetr(),x.amount(),x.receiver(),x.debtorAccount(),x.creditorAccount())))
-                why="was made for a different payment";
+            if(why==null){
+                String v2=com.elepay.ipn.proof.IdentityVerification.challengeV2(
+                    actor,x.receiver(),x.debtorAgent(),x.creditorAgent(),x.uetr(),x.amount(),x.debtorAccount(),x.creditorAccount());
+                boolean sponsored=!actor.equals(x.debtorAgent())||!x.receiver().equals(x.creditorAgent());
+                if(v.challenge().equals(v2)){
+                    version="V2";
+                }else if(!sponsored&&v.challenge().equals(
+                        com.elepay.ipn.proof.IdentityVerification.challenge(actor,x.uetr(),x.amount(),x.receiver(),x.debtorAccount(),x.creditorAccount()))){
+                    version="V1";
+                }else{
+                    why="was made for a different payment";
+                }
+            }
         }catch(RuntimeException e){why="unreadable";}
-        if(why==null){f.put("identity","VERIFIED");f.put("identityProvider",v.provider());f.put("identitySubject",v.subject());}
+        if(why==null){
+            f.put("identity","VERIFIED");f.put("identityProvider",v.provider());f.put("identitySubject",v.subject());
+            f.put("identityChallengeVersion",version);
+        }
         else{f.put("identity","INVALID");f.put("identityError",why);}
     }
     private static String str(Object v){return v==null?null:v.toString();}

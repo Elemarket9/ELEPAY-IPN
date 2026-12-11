@@ -143,7 +143,8 @@ public final class NativeParticipantApi {
             case "ipn.fraud.mark.submit" -> {
                 String[] parts=value.split("\\|",-1);
                 UUID uetr="-".equals(parts[4])?null:UUID.fromString(parts[4]);
-                yield fraudMarkSubmit(actor,parts[0],parts[1],parts[2],parts[3],uetr);
+                String targetInst=parts.length==6&&!parts[5].isEmpty()?parts[5]:null;
+                yield fraudMarkSubmit(actor,parts[0],parts[1],parts[2],parts[3],uetr,targetInst);
             }
             case "ipn.fraud.mark.retract" -> {
                 String[] parts=value.split("\\|",-1);
@@ -152,7 +153,8 @@ public final class NativeParticipantApi {
             case "ipn.fraud.mark.dispute" -> fraudMarkDispute(actor,UUID.fromString(value));
             case "ipn.fraud.mark.query" -> {
                 String[] parts=value.split("\\|",-1);
-                yield fraudMarkQuery(actor,parts[0],parts[1]);
+                String targetInst=parts.length==3&&!parts[2].isEmpty()?parts[2]:null;
+                yield fraudMarkQuery(actor,parts[0],parts[1],targetInst);
             }
             case "ipn.sponsor.indirect.list" -> sponsorIndirectList(actor);
             case "ipn.sponsor.indirect.suspend" -> sponsorIndirectStatus(actor,value,"SUSPENDED");
@@ -527,11 +529,11 @@ public final class NativeParticipantApi {
             throw e;
         }
     }
-    /** Interbank fraud mark submission, retraction, dispute, and privacy-preserving query (V106). */
-    private Reply fraudMarkSubmit(String actor,String target,String account,String typology,String evidenceSha,UUID uetr)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_submit(?,?,?,?,?,?)")){
+    /** Interbank fraud mark submission, retraction, dispute, and privacy-preserving query (V106/V111). */
+    private Reply fraudMarkSubmit(String actor,String target,String account,String typology,String evidenceSha,UUID uetr,String targetInst)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_submit(?,?,?,?,?,?,?)")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,target);
-            p.setString(3,account);p.setString(4,typology);p.setString(5,evidenceSha);p.setObject(6,uetr);
+            p.setString(3,account);p.setString(4,typology);p.setString(5,evidenceSha);p.setObject(6,uetr);p.setString(7,targetInst);
             try(var r=p.executeQuery()){
                 r.next();
                 return new Reply(201,"{\"markId\":"+quote(r.getString("mark_id"))
@@ -571,9 +573,9 @@ public final class NativeParticipantApi {
             throw e;
         }
     }
-    private Reply fraudMarkQuery(String actor,String target,String account)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_query(?,?,?)")){
-            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,target);p.setString(3,account);
+    private Reply fraudMarkQuery(String actor,String target,String account,String targetInst)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_query(?,?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,target);p.setString(3,account);p.setString(4,targetInst);
             try(var r=p.executeQuery()){
                 r.next();
                 var arr=r.getArray("typologies");

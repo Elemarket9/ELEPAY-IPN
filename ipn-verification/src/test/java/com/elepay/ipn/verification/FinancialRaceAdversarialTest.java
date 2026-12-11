@@ -100,7 +100,7 @@ class FinancialRaceAdversarialTest extends AdversarialFixture {
     @Test void reconciliationDetectsEventTampering()throws Exception{
         UUID id=UUID.randomUUID();
         mandates.reserve(store,"ADV-R1","ADV-R2",id,"5.00");
-        exec(runtime,"SELECT project_all_participant_events(NULL)");
+        store.projectAllParticipantEvents();
         try(var c=owner.getConnection()){
             c.setTransactionIsolation(java.sql.Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             try{
