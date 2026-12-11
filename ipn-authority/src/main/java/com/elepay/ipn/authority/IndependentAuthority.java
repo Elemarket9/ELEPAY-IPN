@@ -110,6 +110,7 @@ public final class IndependentAuthority {
                 var parsed=verifier.verify(m.operation(),actor,m.timestamp(),m.body());
                 if(parsed instanceof IsoProfile.Credit x){
                     kind="DEBIT";f.put("receiver",x.receiver());f.put("transfer",x.uetr().toString());f.put("amount",x.amount().toPlainString());
+                    f.put("debtorAgent",x.debtorAgent());f.put("creditorAgent",x.creditorAgent());
                     f.put("digest",IsoProfile.digest(m.body()));f.put("message",x.messageId());f.put("end",x.endToEnd());f.put("transaction",x.transactionId());
                     var ctx=x.customerContext();f.put("payer",x.debtorAccount());f.put("payee",x.creditorAccount());f.put("channel",ctx.channel());
                     f.put("added",str(ctx.payeeAdded()));f.put("verification",str(ctx.verificationRef()));f.put("verified",str(ctx.verifiedAt()));

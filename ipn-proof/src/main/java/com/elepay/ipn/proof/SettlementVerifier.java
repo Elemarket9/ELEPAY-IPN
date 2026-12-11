@@ -41,10 +41,16 @@ import java.util.UUID;
  */
 public final class SettlementVerifier {
     public enum Role { SENDER, RECEIVER }
-    public record Verdict(boolean valid,String reason,UUID transfer,String sender,String receiver,BigDecimal amount,String dedupKey){
-        static Verdict fail(String reason){return new Verdict(false,reason,null,null,null,null,null);}
+    public record Verdict(boolean valid,String reason,UUID transfer,String sender,String receiver,BigDecimal amount,
+                          String dedupKey,String debtorAgent,String creditorAgent){
+        public Verdict(boolean valid,String reason,UUID transfer,String sender,String receiver,BigDecimal amount,String dedupKey){
+            this(valid,reason,transfer,sender,receiver,amount,dedupKey,sender,receiver);
+        }
+        static Verdict fail(String reason){return new Verdict(false,reason,null,null,null,null,null,null,null);}
     }
-    private record Semantics(String error,String dedupKey){}
+    private record Semantics(String error,String dedupKey,String debtorAgent,String creditorAgent){
+        Semantics(String error,String dedupKey){this(error,dedupKey,null,null);}
+    }
 
     private final TrustAnchor anchor;
     private final IsoEnvelope envelope;
@@ -90,7 +96,8 @@ public final class SettlementVerifier {
         if(sem.error()!=null)return Verdict.fail(sem.error());
         byte[] expected=JournalDigest.hash(p.journalShard(),SettlementProof.hex(p.journalPrevious()),p.journalSequence(),p.transfer(),p.sender(),p.receiver(),p.amount());
         if(!MessageDigest.isEqual(expected,SettlementProof.hex(p.journalHash())))return Verdict.fail("ledger entry does not bind these parties and amount");
-        return new Verdict(true,"verified",p.transfer(),p.sender(),p.receiver(),p.amount(),sem.dedupKey());
+        return new Verdict(true,"verified",p.transfer(),p.sender(),p.receiver(),p.amount(),sem.dedupKey(),
+            sem.debtorAgent()==null?p.sender():sem.debtorAgent(),sem.creditorAgent()==null?p.receiver():sem.creditorAgent());
     }
 
     /**
@@ -179,7 +186,7 @@ public final class SettlementVerifier {
                 if(!"ACSP".equals(s.code())||!IsoProfile.CREDIT.equals(o.version())||!p.transfer().equals(o.uetr())
                         ||!c.messageId().equals(o.messageId())||!c.endToEnd().equals(o.endToEnd())||!c.transactionId().equals(o.transactionId()))
                     return new Semantics("acceptance does not accept this instruction",null);
-                return new Semantics(null,"pacs.008:"+p.sender()+":"+c.uetr()+":"+c.messageId());
+                return new Semantics(null,"pacs.008:"+p.sender()+":"+c.uetr()+":"+c.messageId(),c.debtorAgent(),c.creditorAgent());
             }
             if("pacs.004".equals(i.operation())){
                 // A return: the returning bank's signed pacs.004 names the receiver and amount; the receiver's signed

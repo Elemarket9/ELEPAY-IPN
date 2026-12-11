@@ -38,25 +38,6 @@ final class CreditFlow {
                     r->r.getObject(1,UUID.class),actor,credit.transactionId())!=null)
                 throw new ClearingException("iso_transaction_id_conflict");
             var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash,sourceRequest,accepted);
-            if(!actor.equals(credit.debtorAgent())||!credit.receiver().equals(credit.creditorAgent())){
-                try(var p=c.prepareStatement("SELECT sponsored_validate_and_record(?,?,?,?,?,?)")){
-                    p.setObject(1,credit.uetr());p.setString(2,actor);p.setString(3,credit.receiver());
-                    p.setString(4,credit.debtorAgent());p.setString(5,credit.creditorAgent());p.setBigDecimal(6,credit.amount());
-                    p.execute();
-                }catch(SQLException e){
-                    String code=switch(e.getSQLState()==null?"":e.getSQLState()){
-                        case "P3701" -> "same_sponsor_not_allowed";
-                        case "P3702" -> "indirect_not_sponsored";
-                        case "P3703" -> "indirect_unavailable";
-                        case "P3704" -> "indirect_transfer_limit";
-                        case "P3705" -> "indirect_daily_limit";
-                        case "P3706" -> "sponsor_exposure_limit";
-                        default -> null;
-                    };
-                    if(code!=null)throw new ClearingException(code);
-                    throw e;
-                }
-            }
             update(c,"INSERT INTO iso_transfer_reference(uetr,sender,original_message_id,end_to_end_id,transaction_id) VALUES(?,?,?,?,?)",
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
             TransactionIdentity.claim(c,actor,credit.uetr(),java.util.List.of(TransactionIdentity.Key.uetr(credit.uetr()),

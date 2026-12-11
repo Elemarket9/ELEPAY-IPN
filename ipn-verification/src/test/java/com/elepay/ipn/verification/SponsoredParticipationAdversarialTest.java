@@ -1,16 +1,20 @@
 package com.elepay.ipn.verification;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.elepay.ipn.clearing.IsoClearingProcessor;
+import com.elepay.ipn.gateway.DebitMandates;
+import com.elepay.ipn.iso.IsoEnvelope;
 import com.elepay.ipn.iso.IsoProfile;
 import com.elepay.ipn.kernel.ClearingException;
+import com.elepay.ipn.kernel.Settings;
 import com.elepay.ipn.ledger.JdbcClearingStore.Decision;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -19,16 +23,18 @@ import org.junit.jupiter.api.Test;
 @DisplayName("sponsored institutional participation")
 class SponsoredParticipationAdversarialTest extends AdversarialFixture {
     private static final String SPON_A = "SPON-A", SPON_B = "SPON-B";
-    private static final String IND_A1 = "IND-A1", IND_A2 = "IND-A2", IND_B1 = "IND-B1";
+    private static final String IND_A1 = "IND-A1", IND_A2 = "IND-A2", IND_B1 = "IND-B1", IND_ENDED = "IND-END";
 
-    @Test @DisplayName("serial pacs.008 mapping, atomic exposure limits, scoped suspension, and immutable routing")
+    @Test @DisplayName("DB-enforced serial pacs.008, 4-agent authority binding, governed ceilings, scoped suspension, and cross-sponsor idempotency")
     void serialSponsoredLifecycle() throws Exception {
-        // 1. ISO 20022 serial mapping: InstgAgt/InstdAgt are direct sponsors, DbtrAgt/CdtrAgt are indirects.
         var iso = new IsoProfile();
+        var processor = new IsoClearingProcessor(runtime, iso);
+
+        // 1. ISO 20022 serial mapping: InstgAgt/InstdAgt are direct sponsors, DbtrAgt/CdtrAgt are indirects.
         UUID isoUetr = UUID.randomUUID();
         Instant now = Instant.now();
         var parsed = (IsoProfile.Credit) iso.parse("pacs.008", SPON_A, now,
-            pacs008(isoUetr, SPON_A, SPON_B, IND_A1, IND_B1, "150.00", now));
+            pacs008Doc(isoUetr, "MSG-PARSE-1", SPON_A, SPON_B, IND_A1, IND_B1, "150.00", now));
         assertEquals(SPON_A, parsed.sender());
         assertEquals(SPON_B, parsed.receiver());
         assertEquals(IND_A1, parsed.debtorAgent());
@@ -36,97 +42,165 @@ class SponsoredParticipationAdversarialTest extends AdversarialFixture {
 
         // Same-sponsor interbank transfer is rejected at ISO profile validation.
         assertThrows(ClearingException.class, () -> iso.parse("pacs.008", SPON_A, now,
-            pacs008(UUID.randomUUID(), SPON_A, SPON_A, IND_A1, IND_A2, "10.00", now)));
+            pacs008Doc(UUID.randomUUID(), "MSG-SAME-1", SPON_A, SPON_A, IND_A1, IND_A2, "10.00", now)));
 
-        // 2. Onboard direct sponsors and indirect institutions with custom sub-limits and aggregate sponsor cap.
+        // 2. Onboard direct sponsors and indirect institutions with owner-governed ceilings and aggregate sponsor cap.
         participant(SPON_A, "10000");
         participant(SPON_B, "10000");
         exec(owner, """
-            INSERT INTO indirect_participants(indirect_id,sponsor,since,display_name,institution_type,per_transfer_limit,daily_limit)
-            VALUES ('IND-A1','SPON-A',current_date,'Fintech A1','FINTECH',200,350),
-                   ('IND-A2','SPON-A',current_date,'Rural Bank A2','RURAL_BANK',200,350),
-                   ('IND-B1','SPON-B',current_date,'EMI B1','EMI',500,1000)
+            INSERT INTO indirect_participants(indirect_id,sponsor,since,status,display_name,institution_type,
+              per_transfer_limit,daily_limit,max_per_transfer_limit,max_daily_limit)
+            VALUES ('IND-A1','SPON-A',current_date,'ACTIVE','Fintech A1','FINTECH',200,350,200,350),
+                   ('IND-A2','SPON-A',current_date,'ACTIVE','Rural Bank A2','RURAL_BANK',200,350,200,350),
+                   ('IND-B1','SPON-B',current_date,'ACTIVE','EMI B1','EMI',500,1000,500,1000),
+                   ('IND-END','SPON-A',current_date-10,'ENDED','Closed EMI','EMI',100,200,100,200)
             ON CONFLICT (indirect_id) DO NOTHING""");
         exec(owner, """
             INSERT INTO sponsor_exposure_policies(sponsor,max_aggregate_daily_exposure)
             VALUES ('SPON-A',400)
             ON CONFLICT (sponsor) DO UPDATE SET max_aggregate_daily_exposure=EXCLUDED.max_aggregate_daily_exposure""");
 
-        // 3. Enforce validation rules & atomic exposure limits via sponsored_validate_and_record().
-        UUID tBad = reserveDirectTransfer(SPON_A, SPON_B, "10.00");
-        refused(runtime, "P3701", "SELECT sponsored_validate_and_record('" + tBad + "','SPON-A','SPON-A','IND-A1','IND-A2',10)");
-        refused(runtime, "P3702", "SELECT sponsored_validate_and_record('" + tBad + "','SPON-A','SPON-B','IND-B1','SPON-B',10)");
-        refused(runtime, "P3702", "SELECT sponsored_validate_and_record('" + tBad + "','SPON-A','SPON-B','IND-A1','IND-A2',10)");
-        refused(runtime, "P3704", "SELECT sponsored_validate_and_record('" + tBad + "','SPON-A','SPON-B','IND-A1','IND-B1',250)");
-        mandates.decide(store, SPON_B, tBad, Decision.ACCEPT);
+        // 3. Compromised ipn_app CANNOT call sponsored_validate_and_record() directly (internal to ipn_reserve only).
+        refused(runtime, "42501", "SELECT sponsored_validate_and_record('" + UUID.randomUUID() + "','SPON-A','SPON-B','IND-A1','IND-B1',10)");
 
-        // Valid sponsored transfer 1: 150 GHS (IND-A1 -> IND-B1 via SPON-A -> SPON-B).
-        UUID t1 = reserveDirectTransfer(SPON_A, SPON_B, "150.00");
-        exec(runtime, "SELECT sponsored_validate_and_record('" + t1 + "','SPON-A','SPON-B','IND-A1','IND-B1',150)");
-        mandates.decide(store, SPON_B, t1, Decision.ACCEPT);
-        assertEquals(1L, scalar(owner, "SELECT debtor_sponsorship_version FROM transfer_sponsored_routing WHERE transfer='" + t1 + "'").longValue());
-        assertEquals(1L, scalar(owner, "SELECT creditor_sponsorship_version FROM transfer_sponsored_routing WHERE transfer='" + t1 + "'").longValue());
-        refused(owner, "P0001", "UPDATE transfer_sponsored_routing SET debtor_agent='IND-A2' WHERE transfer='" + t1 + "'");
-        refused(owner, "P0001", "DELETE FROM transfer_sponsored_routing WHERE transfer='" + t1 + "'");
+        long prevCop = scalar(owner, "SELECT value FROM ipn_settings WHERE key='name_confirmation_required'").longValue();
+        exec(owner, "UPDATE ipn_settings SET value=0 WHERE key='name_confirmation_required'");
+        try {
+            // 4. End-to-end signed pacs.008 -> IndependentAuthority (4-agent binding) -> IsoClearingProcessor -> ipn_reserve().
+            // Unsponsored / wrong-sponsor indirect refused atomically with zero funds reserved.
+            assertEquals("indirect_not_sponsored", submitSponsored(iso, processor, SPON_A, SPON_B, IND_B1, SPON_B, "10.00").result().error());
+            assertEquals("indirect_not_sponsored", submitSponsored(iso, processor, SPON_A, SPON_B, IND_A1, IND_A2, "10.00").result().error());
+            // Per-transfer limit breach (250 > 200) refused atomically.
+            assertEquals("indirect_transfer_limit", submitSponsored(iso, processor, SPON_A, SPON_B, IND_A1, IND_B1, "250.00").result().error());
+            assertEquals(0, BigDecimal.ZERO.compareTo(reserved(SPON_A)), "failed sponsored checks must leave zero reserved funds");
 
-        // Valid sponsored transfer 2: 150 GHS (IND-A1 daily = 300/350, SPON-A aggregate = 300/400).
-        UUID t2 = reserveDirectTransfer(SPON_A, SPON_B, "150.00");
-        exec(runtime, "SELECT sponsored_validate_and_record('" + t2 + "','SPON-A','SPON-B','IND-A1','IND-B1',150)");
-        mandates.decide(store, SPON_B, t2, Decision.ACCEPT);
+            // Valid sponsored transfer 1: 150 GHS (IND-A1 -> IND-B1 via SPON-A -> SPON-B).
+            var s1 = submitSponsored(iso, processor, SPON_A, SPON_B, IND_A1, IND_B1, "150.00");
+            assertNull(s1.result().error());
+            UUID t1 = s1.result().uetr();
+            assertNull(acceptSponsored(iso, processor, SPON_B, t1, s1.msgId()).error());
+            assertEquals(1L, scalar(owner, "SELECT debtor_sponsorship_version FROM transfer_sponsored_routing WHERE transfer='" + t1 + "'").longValue());
+            assertEquals(1L, scalar(owner, "SELECT creditor_sponsorship_version FROM transfer_sponsored_routing WHERE transfer='" + t1 + "'").longValue());
+            refused(owner, "P0001", "UPDATE transfer_sponsored_routing SET debtor_agent='IND-A2' WHERE transfer='" + t1 + "'");
+            refused(owner, "P0001", "DELETE FROM transfer_sponsored_routing WHERE transfer='" + t1 + "'");
 
-        // Daily limit breach for IND-A1 (300 + 100 = 400 > 350 -> P3705).
-        UUID t3 = reserveDirectTransfer(SPON_A, SPON_B, "100.00");
-        refused(runtime, "P3705", "SELECT sponsored_validate_and_record('" + t3 + "','SPON-A','SPON-B','IND-A1','IND-B1',100)");
-        // Aggregate sponsor exposure breach for sibling IND-A2 (300 + 150 = 450 > 400 -> P3706).
-        refused(runtime, "P3706", "SELECT sponsored_validate_and_record('" + t3 + "','SPON-A','SPON-B','IND-A2','IND-B1',150)");
-        // Sibling IND-A2 within aggregate cap (300 + 50 = 350 <= 400 -> allowed).
-        exec(runtime, "SELECT sponsored_validate_and_record('" + t3 + "','SPON-A','SPON-B','IND-A2','IND-B1',50)");
-        mandates.decide(store, SPON_B, t3, Decision.ACCEPT);
+            // Verify IndependentAuthority bound all four ISO 20022 agents into financial_authorizations.terms.
+            try (var c = owner.getConnection();
+                 var p = c.prepareStatement("SELECT f.terms->>'debtorAgent', f.terms->>'creditorAgent', f.participant, f.terms->>'receiver' "
+                     + "FROM financial_authorizations f JOIN transfers t ON t.sender=f.participant AND t.source_request=f.request_id WHERE t.id=?")) {
+                p.setObject(1, t1);
+                try (var rs = p.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(IND_A1, rs.getString(1));
+                    assertEquals(IND_B1, rs.getString(2));
+                    assertEquals(SPON_A, rs.getString(3));
+                    assertEquals(SPON_B, rs.getString(4));
+                }
+            }
 
-        // 4. Sponsor gateway APIs: scoped suspension, cross-sponsor isolation, and versioned limit updates.
-        var gateA = mandates.gatewayLogin(SPON_A);
-        var gateB = mandates.gatewayLogin(SPON_B);
-        refused(gateB, "P0002", "SELECT gateway_sponsor_set_indirect_status('SPON-B','IND-A1','SUSPENDED')");
-        refused(gateB, "P0002", "SELECT gateway_sponsor_set_indirect_limits('SPON-B','IND-A1',50,100)");
+            // Valid sponsored transfer 2: 150 GHS (IND-A1 daily = 300/350, SPON-A aggregate = 300/400).
+            var s2 = submitSponsored(iso, processor, SPON_A, SPON_B, IND_A1, IND_B1, "150.00");
+            assertNull(s2.result().error());
+            assertNull(acceptSponsored(iso, processor, SPON_B, s2.result().uetr(), s2.msgId()).error());
 
-        long vSuspended = scalar(gateA, "SELECT gateway_sponsor_set_indirect_status('SPON-A','IND-A1','SUSPENDED')").longValue();
-        assertEquals(2L, vSuspended);
+            // Daily limit breach for IND-A1 (300 + 100 = 400 > 350 -> indirect_daily_limit).
+            assertEquals("indirect_daily_limit", submitSponsored(iso, processor, SPON_A, SPON_B, IND_A1, IND_B1, "100.00").result().error());
+            // Aggregate sponsor exposure breach for sibling IND-A2 (300 + 150 = 450 > 400 -> sponsor_exposure_limit).
+            assertEquals("sponsor_exposure_limit", submitSponsored(iso, processor, SPON_A, SPON_B, IND_A2, IND_B1, "150.00").result().error());
+            // Sibling IND-A2 within aggregate cap (300 + 50 = 350 <= 400 -> allowed).
+            var s3 = submitSponsored(iso, processor, SPON_A, SPON_B, IND_A2, IND_B1, "50.00");
+            assertNull(s3.result().error());
+            assertNull(acceptSponsored(iso, processor, SPON_B, s3.result().uetr(), s3.msgId()).error());
 
-        // Suspended IND-A1 is blocked (P3703), while sibling IND-A2 and direct SPON-A remain operational!
-        UUID t4 = reserveDirectTransfer(SPON_A, SPON_B, "25.00");
-        refused(runtime, "P3703", "SELECT sponsored_validate_and_record('" + t4 + "','SPON-A','SPON-B','IND-A1','IND-B1',25)");
-        exec(runtime, "SELECT sponsored_validate_and_record('" + t4 + "','SPON-A','SPON-B','IND-A2','IND-B1',25)");
-        mandates.decide(store, SPON_B, t4, Decision.ACCEPT);
+            // 5. Sponsor gateway APIs: scoped suspension, cross-sponsor isolation, and governed ceiling enforcement.
+            var gateA = mandates.gatewayLogin(SPON_A);
+            var gateB = mandates.gatewayLogin(SPON_B);
+            refused(gateB, "P0002", "SELECT gateway_sponsor_set_indirect_status('SPON-B','IND-A1','SUSPENDED')");
+            refused(gateB, "P0002", "SELECT gateway_sponsor_set_indirect_limits('SPON-B','IND-A1',50,100)");
 
-        // Resume IND-A1 and update limits; verify history immutability and gateway list view.
-        assertEquals(3L, scalar(gateA, "SELECT gateway_sponsor_set_indirect_status('SPON-A','IND-A1','ACTIVE')").longValue());
-        assertEquals(4L, scalar(gateA, "SELECT gateway_sponsor_set_indirect_limits('SPON-A','IND-A1',500,1000)").longValue());
-        refused(owner, "P0001", "DELETE FROM indirect_sponsorship_history WHERE indirect_id='IND-A1'");
-        assertEquals(3L, scalar(owner, "SELECT count(*) FROM indirect_sponsorship_history WHERE indirect_id='IND-A1'").longValue());
+            // Compromised sponsor credential CANNOT weaken governed exposure ceilings or mutate ENDED indirects.
+            refused(gateA, "23514", "SELECT gateway_sponsor_set_indirect_limits('SPON-A','IND-A1',500,1000)");
+            refused(gateA, "23514", "SELECT gateway_sponsor_set_indirect_limits('SPON-A','IND-A1',200,450)");
+            refused(gateA, "23514", "SELECT gateway_sponsor_set_indirect_limits('SPON-A','IND-END',50,100)");
 
-        try (var c = gateA.getConnection();
-             var p = c.prepareStatement("SELECT count(*) FROM gateway_sponsor_indirect_list('SPON-A')");
-             var r = p.executeQuery()) {
-            assertTrue(r.next());
-            assertEquals(2L, r.getLong(1));
+            long vSuspended = scalar(gateA, "SELECT gateway_sponsor_set_indirect_status('SPON-A','IND-A1','SUSPENDED')").longValue();
+            assertEquals(2L, vSuspended);
+
+            // Suspended IND-A1 is blocked (indirect_unavailable), while sibling IND-A2 and direct SPON-A remain operational!
+            assertEquals("indirect_unavailable", submitSponsored(iso, processor, SPON_A, SPON_B, IND_A1, IND_B1, "25.00").result().error());
+            var s4 = submitSponsored(iso, processor, SPON_A, SPON_B, IND_A2, IND_B1, "25.00");
+            assertNull(s4.result().error());
+            assertNull(acceptSponsored(iso, processor, SPON_B, s4.result().uetr(), s4.msgId()).error());
+
+            // Resume IND-A1 and tune limits downward within governed ceiling; verify history immutability.
+            assertEquals(3L, scalar(gateA, "SELECT gateway_sponsor_set_indirect_status('SPON-A','IND-A1','ACTIVE')").longValue());
+            assertEquals(4L, scalar(gateA, "SELECT gateway_sponsor_set_indirect_limits('SPON-A','IND-A1',150,300)").longValue());
+            refused(owner, "P0001", "DELETE FROM indirect_sponsorship_history WHERE indirect_id='IND-A1'");
+            assertEquals(3L, scalar(owner, "SELECT count(*) FROM indirect_sponsorship_history WHERE indirect_id='IND-A1'").longValue());
+
+            // 6. Cross-sponsor idempotency: replaying t1's UETR with a new MsgId/TxId (even after sponsor change) is refused.
+            var replay = submitSponsoredWithUetr(iso, processor, t1, SPON_A, SPON_B, IND_A1, IND_B1, "150.00");
+            assertEquals("iso_uetr_conflict", replay.result().error());
+
+            // 7. Direct-sponsor settlement invariant: only SPON-A and SPON-B hold settlement balances and ledger reconciles.
+            assertEquals(0, scalar(owner, "SELECT count(*) FROM position_accounts WHERE participant IN ('IND-A1','IND-A2','IND-B1','IND-END')").longValue());
+            assertEquals(0, new BigDecimal("9625").compareTo(total(SPON_A)));
+            assertEquals(0, new BigDecimal("10375").compareTo(total(SPON_B)));
+            assertTrue(store.reconcile());
+        } finally {
+            exec(owner, "UPDATE ipn_settings SET value=" + prevCop + " WHERE key='name_confirmation_required'");
         }
-
-        // 5. Direct-sponsor settlement invariant: only SPON-A and SPON-B hold settlement balances and ledger reconciles.
-        assertEquals(0, scalar(owner, "SELECT count(*) FROM position_accounts WHERE participant IN ('IND-A1','IND-A2','IND-B1')").longValue());
-        assertEquals(0, new BigDecimal("9565").compareTo(total(SPON_A)));
-        assertEquals(0, new BigDecimal("10435").compareTo(total(SPON_B)));
-        assertTrue(store.reconcile());
     }
 
-    private UUID reserveDirectTransfer(String sender, String receiver, String amount) throws Exception {
-        UUID uetr = UUID.randomUUID();
-        mandates.reserve(store, sender, receiver, uetr, amount);
-        return uetr;
+    private record Submitted(String msgId, IsoClearingProcessor.Result result) {}
+
+    private Submitted submitSponsored(
+            IsoProfile iso, IsoClearingProcessor processor,
+            String instg, String instd, String dbtrAgt, String cdtrAgt, String amount) throws Exception {
+        return submitSponsoredWithUetr(iso, processor, UUID.randomUUID(), instg, instd, dbtrAgt, cdtrAgt, amount);
     }
 
-    private static byte[] pacs008(UUID uetr, String instg, String instd, String dbtrAgt, String cdtrAgt, String amount, Instant now) {
-        String msgId = "MSG" + uetr.toString().replace("-", "").substring(0, 16);
-        String day = now.atZone(com.elepay.ipn.kernel.Settings.settlementZone()).toLocalDate().toString();
+    private Submitted submitSponsoredWithUetr(
+            IsoProfile iso, IsoClearingProcessor processor, UUID uetr,
+            String instg, String instd, String dbtrAgt, String cdtrAgt, String amount) throws Exception {
+        Instant now = Instant.now();
+        String msgId = "MSG" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        byte[] doc = pacs008Doc(uetr, msgId, instg, instd, dbtrAgt, cdtrAgt, amount, now);
+        byte[] env = IsoEnvelope.pack(IsoEnvelope.header(instg, instd, IsoProfile.CREDIT, msgId, now), doc);
+        var signer = mandates.signer(instg);
+        UUID reqId = UUID.randomUUID();
+        var signed = TestMandates.sign(signer, "pacs.008", reqId, now, env);
+        var gw = mandates.gateway(instg, DebitMandates.iso20022(iso));
+        boolean admitted = gw.authenticateTrustedFingerprint(instg, signer.cert(), signed.message(), signed.pq(), signed.ec());
+        assertTrue(admitted, "gateway must admit signed sponsored pacs.008");
+        mandates.verify(instg, reqId);
+        return new Submitted(msgId, processor.process(instg, reqId));
+    }
+
+    private IsoClearingProcessor.Result acceptSponsored(
+            IsoProfile iso, IsoClearingProcessor processor, String receiverSponsor, UUID uetr, String origMsgId) throws Exception {
+        Instant now = Instant.now();
+        String statusMsgId = "STS" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            + "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pacs.002.001.10\"><FIToFIPmtStsRpt>"
+            + "<GrpHdr><MsgId>" + statusMsgId + "</MsgId><CreDtTm>" + now + "</CreDtTm>"
+            + agent("InstgAgt", receiverSponsor) + agent("InstdAgt", IsoProfile.SWITCH) + "</GrpHdr>"
+            + "<TxInfAndSts><OrgnlGrpInf><OrgnlMsgId>" + origMsgId + "</OrgnlMsgId><OrgnlMsgNmId>" + IsoProfile.CREDIT + "</OrgnlMsgNmId></OrgnlGrpInf>"
+            + "<OrgnlEndToEndId>E2E-" + origMsgId + "</OrgnlEndToEndId><OrgnlTxId>TX-" + origMsgId + "</OrgnlTxId><OrgnlUETR>" + uetr + "</OrgnlUETR>"
+            + "<TxSts>ACSP</TxSts></TxInfAndSts></FIToFIPmtStsRpt></Document>";
+        byte[] env = IsoEnvelope.pack(IsoEnvelope.header(receiverSponsor, IsoProfile.SWITCH, IsoProfile.STATUS, statusMsgId, now),
+            xml.getBytes(StandardCharsets.UTF_8));
+        var signer = mandates.signer(receiverSponsor);
+        UUID reqId = UUID.randomUUID();
+        var signed = TestMandates.sign(signer, "pacs.002", reqId, now, env);
+        var gw = mandates.gateway(receiverSponsor, DebitMandates.iso20022(iso));
+        assertTrue(gw.authenticateTrustedFingerprint(receiverSponsor, signer.cert(), signed.message(), signed.pq(), signed.ec()));
+        mandates.verify(receiverSponsor, reqId);
+        return processor.process(receiverSponsor, reqId);
+    }
+
+    private static byte[] pacs008Doc(UUID uetr, String msgId, String instg, String instd, String dbtrAgt, String cdtrAgt, String amount, Instant now) {
+        String day = now.atZone(Settings.settlementZone()).toLocalDate().toString();
         String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
             + "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08\"><FIToFICstmrCdtTrf>"
             + "<GrpHdr><MsgId>" + msgId + "</MsgId><CreDtTm>" + now + "</CreDtTm><NbOfTxs>1</NbOfTxs>"

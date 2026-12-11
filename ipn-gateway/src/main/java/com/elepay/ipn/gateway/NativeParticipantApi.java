@@ -646,6 +646,7 @@ public final class NativeParticipantApi {
         }catch(SQLException e){
             if("P0002".equals(e.getSQLState()))return missing();
             if("22023".equals(e.getSQLState()))return new Reply(400,"{\"error\":\"invalid_indirect_limits\"}");
+            if("23514".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"indirect_limit_or_status_refused\"}");
             throw e;
         }
     }
