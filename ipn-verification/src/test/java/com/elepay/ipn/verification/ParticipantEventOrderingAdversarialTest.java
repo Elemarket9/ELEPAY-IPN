@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 /** Uses signed reservations and the real participant stream with separate PostgreSQL sessions. */
 class ParticipantEventOrderingAdversarialTest extends AdversarialFixture {
     private static final String A = "EVENT-A", B = "EVENT-B", R = "EVENT-R";
+    private static final String RISK_PASSWORD = "disposable-event-risk-worker";
     private record Event(long sequence, UUID transfer) {}
 
     @BeforeEach void banks() throws Exception {
@@ -42,10 +43,12 @@ class ParticipantEventOrderingAdversarialTest extends AdversarialFixture {
         String sender = "EVENT-RISK";
         participant(sender, "1000");
         // The actual installation grants risk_evaluate to the restricted worker role.
-        exec(owner, "CREATE ROLE test_event_risk_worker LOGIN IN ROLE ipn_risk_worker CONNECTION LIMIT 2");
+        exec(owner, "CREATE ROLE test_event_risk_worker LOGIN IN ROLE ipn_risk_worker CONNECTION LIMIT 2 PASSWORD '"
+            + RISK_PASSWORD + "'");
         var worker = new org.postgresql.ds.PGSimpleDataSource();
         worker.setURL(owner.getURL());
         worker.setUser("test_event_risk_worker");
+        worker.setPassword(RISK_PASSWORD);
         try (var unrelated = runtime.getConnection()) {
             unrelated.setAutoCommit(false);
             xid(unrelated);
