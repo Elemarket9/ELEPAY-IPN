@@ -149,14 +149,17 @@ final class Iso8583TranslatorTest {
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         UUID uetr = UUID.randomUUID();
         String[][] cases = {
-                {"00", "ACSP", null},
-                {"09", "PDNG", null},
-                {"14", "RJCT", "AC01"},
-                {"52", "RJCT", "AC04"},
-                {"62", "RJCT", "AC06"},
-                {"57", "RJCT", "AG01"},
-                {"51", "RJCT", "AM04"},
-                {"96", "RJCT", "MS03"}
+                {"00", "ACSP", null, "00"},
+                {"09", "PDNG", null, "09"},
+                {"14", "RJCT", "AC01", "14"},
+                {"52", "RJCT", "AC04", "52"},
+                {"62", "RJCT", "AC06", "62"},
+                {"57", "RJCT", "AG01", "57"},
+                {"51", "RJCT", "AM04", "51"},
+                {"68", "PDNG", null, "09"},
+                {"91", "PDNG", null, "09"},
+                {"96", "PDNG", null, "09"},
+                {"05", "RJCT", "MS03", "05"}
         };
         for (String[] tc : cases) {
             var iso8583 = Iso8583Message.builder("0210")
@@ -174,7 +177,7 @@ final class Iso8583TranslatorTest {
 
             var back = translator.toIso8583("pacs.002", "BANK-B", now, translated.document());
             assertEquals("0210", back.mti());
-            assertEquals(tc[0], back.field(39));
+            assertEquals(tc[3], back.field(39));
         }
     }
 

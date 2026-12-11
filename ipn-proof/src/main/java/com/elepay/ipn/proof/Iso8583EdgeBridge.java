@@ -130,7 +130,8 @@ public final class Iso8583EdgeBridge {
             var translated = translator.toIso20022(normalized, participant, now);
             var op = operationFor(translated.operation());
             var reply = gateway.submit(op, translated.envelope());
-            String respCode = (reply.status() == 202 || reply.status() == 200) ? "00" : "96";
+            // HTTP 202 means IPN admitted the payment (pending receiver acceptance), NOT final settlement.
+            String respCode = reply.status() == 200 ? "00" : (reply.status() == 202 ? "09" : "96");
             var meta = new LinkedHashMap<String, String>();
             meta.put("OP", translated.operation());
             meta.put("MSGID", translated.messageId());
@@ -171,10 +172,11 @@ public final class Iso8583EdgeBridge {
             throw new ClearingException("inbound_receiver_mismatch");
         }
         Iso8583Message peerReply = peerSwitch.exchange(outboundToPeer);
-        if (!"0210".equals(peerReply.mti()) && !"0430".equals(peerReply.mti())) {
+        String expectedReplyMti = responseMti(outboundToPeer.mti());
+        if (!expectedReplyMti.equals(peerReply.mti())) {
             throw new ClearingException("invalid_peer_response_mti");
         }
-        // Preserve original pacs.008/pacs.004 correlation metadata if the downstream switch omitted DE 48.
+        // Strictly verify request/reply correlation and bind DE 48 references to the sent payment.
         Iso8583Message enrichedReply = enrichDecisionReply(operation, outboundToPeer, peerReply);
         var pacs002 = translator.toIso20022(enrichedReply, participant, clock.instant());
         return gateway.submit(ParticipantClient.Operation.DECISION, pacs002.envelope());
@@ -319,25 +321,51 @@ public final class Iso8583EdgeBridge {
     }
 
     private Iso8583Message enrichDecisionReply(String originalOp, Iso8583Message sentToMomo, Iso8583Message momoReply) {
+        String sentStan = sentToMomo.requiredField(11);
+        if (!momoReply.hasField(11) || !sentStan.equals(momoReply.field(11))) {
+            throw new ClearingException("peer_reply_stan_mismatch");
+        }
+        String sentRrn = sentToMomo.field(37);
+        if (momoReply.hasField(37) && sentRrn != null && !sentRrn.equals(momoReply.field(37))) {
+            throw new ClearingException("peer_reply_rrn_mismatch");
+        }
+        if (momoReply.hasField(4) && sentToMomo.hasField(4) && !sentToMomo.field(4).equals(momoReply.field(4))) {
+            throw new ClearingException("peer_reply_amount_mismatch");
+        }
+        if (momoReply.hasField(49) && sentToMomo.hasField(49) && !sentToMomo.field(49).equals(momoReply.field(49))) {
+            throw new ClearingException("peer_reply_currency_mismatch");
+        }
+
         var sentMeta = Iso8583Translator.parsePrivateData(sentToMomo.field(48));
         var replyMeta = new LinkedHashMap<>(Iso8583Translator.parsePrivateData(momoReply.field(48)));
-        replyMeta.putIfAbsent("ORIG_VER", IsoProfile.versionFor(originalOp));
-        replyMeta.putIfAbsent("ORIG_MSG", sentMeta.get("MSGID"));
+        String expectedOrigVer = IsoProfile.versionFor(originalOp);
+        String expectedOrigMsg = sentMeta.get("MSGID");
+        bindCheckedMeta(replyMeta, "ORIG_VER", expectedOrigVer);
+        bindCheckedMeta(replyMeta, "ORIG_MSG", expectedOrigMsg);
         if ("pacs.004".equals(originalOp)) {
-            replyMeta.putIfAbsent("ORIG_TX", sentMeta.get("RTR_ID"));
+            bindCheckedMeta(replyMeta, "ORIG_TX", sentMeta.get("RTR_ID"));
         } else {
-            replyMeta.putIfAbsent("ORIG_E2E", sentMeta.get("E2E"));
-            replyMeta.putIfAbsent("ORIG_TX", sentMeta.get("TXID"));
-            replyMeta.putIfAbsent("UETR", sentMeta.get("UETR"));
+            bindCheckedMeta(replyMeta, "ORIG_E2E", sentMeta.get("E2E"));
+            bindCheckedMeta(replyMeta, "ORIG_TX", sentMeta.get("TXID"));
+            bindCheckedMeta(replyMeta, "UETR", sentMeta.get("UETR"));
         }
         return Iso8583Message.builder("0210")
                 .field(3, sentToMomo.field(3))
-                .field(11, momoReply.hasField(11) ? momoReply.field(11) : sentToMomo.requiredField(11))
+                .field(11, sentStan)
                 .field(32, participant)
-                .field(37, momoReply.hasField(37) ? momoReply.field(37) : sentToMomo.field(37))
+                .field(37, sentRrn)
                 .field(39, momoReply.requiredField(39))
                 .field(48, Iso8583Translator.encodePrivateData(replyMeta))
                 .build();
+    }
+
+    private static void bindCheckedMeta(java.util.Map<String, String> replyMeta, String key, String expected) {
+        if (expected == null) return;
+        String supplied = replyMeta.get(key);
+        if (supplied != null && !expected.equals(supplied)) {
+            throw new ClearingException("peer_reply_reference_mismatch");
+        }
+        replyMeta.put(key, expected);
     }
 
     private Iso8583Message buildReply(String mti, Iso8583Message req, String responseCode, String privateData) {

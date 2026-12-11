@@ -143,6 +143,13 @@ public final class Iso8583Message {
         if (secondary) {
             if (text.length() < 36) throw new IllegalArgumentException("Truncated ISO 8583 secondary bitmap");
             secondaryBits = parseBitmap(text.substring(20, 36));
+            boolean anySecondary = false;
+            for (byte b : secondaryBits) {
+                if (b != 0) { anySecondary = true; break; }
+            }
+            if (!anySecondary) {
+                throw new IllegalArgumentException("Non-canonical empty ISO 8583 secondary bitmap");
+            }
             pos = 36;
         }
         var parsed = new TreeMap<Integer, String>();
@@ -200,7 +207,7 @@ public final class Iso8583Message {
     }
 
     private static byte[] parseBitmap(String hex) {
-        if (!hex.matches("[0-9A-Fa-f]{16}")) {
+        if (!hex.matches("[0-9A-F]{16}")) {
             throw new IllegalArgumentException("Invalid ISO 8583 hex bitmap");
         }
         return HexFormat.of().parseHex(hex);
