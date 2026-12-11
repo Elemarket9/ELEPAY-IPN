@@ -122,9 +122,16 @@ public final class ParticipantProtocol {
                 else if(value.startsWith("LOCAL_NONCREDIT|"))claimFields(value,ProtocolLimits.CLAIM_LOCAL_NONCREDIT_FIELDS);
                 else throw new IllegalArgumentException("credit kind");
             }
-            case "ipn.directory" -> validateActor(value);
-            case "ipn.liquidity","ipn.liquidity.forecast","ipn.directory.list" -> {
+            case "ipn.directory","ipn.sponsor.indirect.suspend","ipn.sponsor.indirect.resume" -> validateActor(value);
+            case "ipn.liquidity","ipn.liquidity.forecast","ipn.directory.list","ipn.sponsor.indirect.list" -> {
                 if(!"0".equals(value))throw new IllegalArgumentException("body");
+            }
+            case "ipn.sponsor.indirect.limits" -> { // indirectId|perTransferLimit|dailyLimit
+                String[] parts=value.split("\\|",-1);
+                if(parts.length!=3)throw new IllegalArgumentException("indirect limits");
+                validateActor(parts[0]);
+                var perTx=Money.parse(parts[1]);var daily=Money.parse(parts[2]);
+                if(perTx.compareTo(daily)>0)throw new IllegalArgumentException("indirect limits");
             }
             case "ipn.cop.request" -> {
                 String[] parts=value.split("\\|",-1);

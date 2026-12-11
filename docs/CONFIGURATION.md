@@ -180,6 +180,9 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `fraud_mark_submit_per_hour_limit` | 100 | 1–10000 | Maximum interbank fraud marks one institution may submit per hour (V106). |
 | `fraud_mark_query_per_minute_limit` | 60 | 1–10000 | Maximum interbank fraud-mark lookups one institution may perform per minute (V106 anti-harvesting). |
 | `fraud_mark_retraction_guard_percent` | 25 | 5–100 | Retraction percentage above which a reporting institution is downgraded to ADVISORY-only until reviewed (V106 false-accusation safeguard). |
+| `indirect_default_per_transfer_ghs` | 10000 GHS | 1–100000000 | Default per-transfer limit for newly registered indirect institutions (V107). |
+| `indirect_default_daily_limit_ghs` | 1000000 GHS | 1–1000000000 | Default daily limit for newly registered indirect institutions (V107). |
+| `sponsor_default_aggregate_exposure_ghs` | 5000000 GHS | 1–1000000000 | Default aggregate daily indirect-participant exposure cap per direct sponsor when no custom policy is set (V107). |
 | `liquidity_alert_utilisation_percent` | 75 | 1–99 | Warn a bank when this share of its funded opening balance is in use (reserved or paid out). With 75, a bank funded with 1,000 GHS is warned below 250 GHS available. The owner-set absolute minimum in native_liquidity_threshold applies too; the higher floor wins. |
 | `scheme_fee_fixed_ghs` | 0 | 0–100 | Fixed scheme fee accrued to the sending bank for each settled payment. 0 until the rulebook sets the tariff. A billing record only; balances are not debited. |
 | `scheme_fee_basis_points` | 0 | 0–100 | Scheme fee rate on each settled payment's amount, in hundredths of a percent, added to the fixed fee. 0 until the rulebook sets the tariff. |
@@ -196,6 +199,7 @@ Text/network profile parameters (`ipn_text_settings`, V099, audited in `ipn_text
 | --- | --- | --- | --- |
 | `settlement_currency` | `GHS` | `^[A-Z]{3}$` | Domestic ISO 4217 settlement currency used by finality evidence, journal hashing, risk evaluation, and FX route guards. |
 | `review_verification_methods` | `REGISTERED_CONTACT_CALLBACK,IN_PERSON_NIA_BIOMETRIC,TRUSTED_DEVICE_CONFIRMATION,IN_PERSON_NATIONAL_ID_BIOMETRIC` | Comma-separated uppercase tokens | Accepted verification methods for customer review approval (`apply_customer_review`). |
+| `settlement_timezone` | `Africa/Accra` | `^[A-Za-z0-9_/+.-]{1,64}$` | IANA settlement business-day time zone used for daily indirect-participant and sponsor exposure caps (V107). |
 
 To change one, as the database owner:
 

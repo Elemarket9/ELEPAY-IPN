@@ -57,9 +57,15 @@ public final class IsoProfile {
     public sealed interface Message permits Credit,Status,Inquiry,PaymentReturn,Cancellation,Resolution,RequestToPay,RequestDecision {
         String messageId(); UUID uetr();
     }
-    public record Credit(String messageId,UUID uetr,String sender,String receiver,String endToEnd,
-                         String transactionId,BigDecimal amount,String partyDigest,String debtorAccount,String creditorAccount,
-                         CustomerPaymentControl.Context customerContext) implements Message {}
+    public record Credit(String messageId,UUID uetr,String sender,String receiver,String debtorAgent,String creditorAgent,
+                         String endToEnd,String transactionId,BigDecimal amount,String partyDigest,String debtorAccount,
+                         String creditorAccount,CustomerPaymentControl.Context customerContext) implements Message {
+        public Credit(String messageId,UUID uetr,String sender,String receiver,String endToEnd,
+                      String transactionId,BigDecimal amount,String partyDigest,String debtorAccount,String creditorAccount,
+                      CustomerPaymentControl.Context customerContext){
+            this(messageId,uetr,sender,receiver,sender,receiver,endToEnd,transactionId,amount,partyDigest,debtorAccount,creditorAccount,customerContext);
+        }
+    }
     public record Original(String version,String messageId,String endToEnd,String transactionId,UUID uetr) {}
     public record PaymentReturn(String messageId,UUID uetr,Original original,String returnId,String receiver,
                                 BigDecimal originalAmount,BigDecimal amount,String reason) implements Message {}
@@ -286,7 +292,8 @@ public final class IsoProfile {
         Element tx=one(payload,"CdtTrfTxInf");
         allowed(tx,"PmtId","IntrBkSttlmAmt","IntrBkSttlmDt","ChrgBr","InstgAgt","InstdAgt","Dbtr","DbtrAcct",
                 "DbtrAgt","CdtrAgt","Cdtr","CdtrAcct","RmtInf");
-        if(!"SLEV".equals(text(tx,"ChrgBr"))||!actor.equals(agent(tx,"DbtrAgt"))||!target.equals(agent(tx,"CdtrAgt")))
+        String debtorAgent=agent(tx,"DbtrAgt"),creditorAgent=agent(tx,"CdtrAgt");
+        if(!"SLEV".equals(text(tx,"ChrgBr"))||SWITCH.equals(debtorAgent)||SWITCH.equals(creditorAgent)||debtorAgent.equals(creditorAgent))
             throw invalid();
         // Repository InstructingAgentRule and InstructedAgentRule: group agents exclude transaction agents.
         if(has(tx,"InstgAgt")||has(tx,"InstdAgt"))throw invalid();
@@ -305,7 +312,7 @@ public final class IsoProfile {
         }
         Element ids=one(tx,"PmtId");
         allowed(ids,"InstrId","EndToEndId","TxId","UETR");
-        return new Credit(msg,uuid(text(ids,"UETR")),actor,target,id(text(ids,"EndToEndId")),id(text(ids,"TxId")),amount,optionalPartyDigest(tx,tx),accountKey(tx,"DbtrAcct"),accountKey(tx,"CdtrAcct"),CustomerPaymentControl.parse(one(payload,"SplmtryData"),created));
+        return new Credit(msg,uuid(text(ids,"UETR")),actor,target,debtorAgent,creditorAgent,id(text(ids,"EndToEndId")),id(text(ids,"TxId")),amount,optionalPartyDigest(tx,tx),accountKey(tx,"DbtrAcct"),accountKey(tx,"CdtrAcct"),CustomerPaymentControl.parse(one(payload,"SplmtryData"),created));
     }
 
     private static String accountKey(Element tx,String name){

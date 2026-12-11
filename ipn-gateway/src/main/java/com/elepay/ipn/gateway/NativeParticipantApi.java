@@ -85,6 +85,10 @@ public final class NativeParticipantApi {
             case "/v1/fraud/marks/retract" -> "ipn.fraud.mark.retract".equals(op);
             case "/v1/fraud/marks/dispute" -> "ipn.fraud.mark.dispute".equals(op);
             case "/v1/fraud/marks/query" -> "ipn.fraud.mark.query".equals(op);
+            case "/v1/sponsor/indirects" -> "ipn.sponsor.indirect.list".equals(op);
+            case "/v1/sponsor/indirects/suspend" -> "ipn.sponsor.indirect.suspend".equals(op);
+            case "/v1/sponsor/indirects/resume" -> "ipn.sponsor.indirect.resume".equals(op);
+            case "/v1/sponsor/indirects/limits" -> "ipn.sponsor.indirect.limits".equals(op);
             default -> false;
         };
     }
@@ -149,6 +153,13 @@ public final class NativeParticipantApi {
             case "ipn.fraud.mark.query" -> {
                 String[] parts=value.split("\\|",-1);
                 yield fraudMarkQuery(actor,parts[0],parts[1]);
+            }
+            case "ipn.sponsor.indirect.list" -> sponsorIndirectList(actor);
+            case "ipn.sponsor.indirect.suspend" -> sponsorIndirectStatus(actor,value,"SUSPENDED");
+            case "ipn.sponsor.indirect.resume" -> sponsorIndirectStatus(actor,value,"ACTIVE");
+            case "ipn.sponsor.indirect.limits" -> {
+                String[] parts=value.split("\\|",-1);
+                yield sponsorIndirectLimits(actor,parts[0],com.elepay.ipn.kernel.Money.parse(parts[1]),com.elepay.ipn.kernel.Money.parse(parts[2]));
             }
             default -> new Reply(400,"{\"error\":\"unsupported_operation\"}");
         };
@@ -579,6 +590,62 @@ public final class NativeParticipantApi {
             }
         }catch(SQLException e){
             if("P0001".equals(e.getSQLState()))return new Reply(429,"{\"error\":\"rate_limit_exceeded\"}");
+            throw e;
+        }
+    }
+    /** Direct-sponsor management of its own indirect institutions (V107). */
+    private Reply sponsorIndirectList(String actor)throws SQLException{
+        var out=new StringBuilder("{\"indirects\":[");boolean first=true;
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_sponsor_indirect_list(?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    if(!first)out.append(',');first=false;
+                    var since=r.getObject("since",java.time.LocalDate.class);
+                    var until=r.getObject("until",java.time.LocalDate.class);
+                    out.append("{\"indirectId\":").append(quote(r.getString("indirect_id")))
+                        .append(",\"status\":").append(quote(r.getString("status")))
+                        .append(",\"displayName\":").append(quote(r.getString("display_name")))
+                        .append(",\"institutionType\":").append(quote(r.getString("institution_type")))
+                        .append(",\"perTransferLimit\":").append(quote(r.getBigDecimal("per_transfer_limit").toPlainString()))
+                        .append(",\"dailyLimit\":").append(quote(r.getBigDecimal("daily_limit").toPlainString()))
+                        .append(",\"version\":").append(r.getLong("version"))
+                        .append(",\"since\":").append(quote(since==null?null:since.toString()))
+                        .append(",\"until\":").append(quote(until==null?null:until.toString()))
+                        .append(",\"todayAdmitted\":").append(quote(r.getBigDecimal("today_admitted").toPlainString()))
+                        .append('}');
+                }
+            }
+        }
+        return new Reply(200,out.append("]}").toString());
+    }
+    private Reply sponsorIndirectStatus(String actor,String indirectId,String status)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_sponsor_set_indirect_status(?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,indirectId);p.setString(3,status);
+            try(var r=p.executeQuery()){
+                r.next();
+                return new Reply(200,"{\"indirectId\":"+quote(indirectId)+",\"status\":"+quote(status)+",\"version\":"+r.getLong(1)+"}");
+            }
+        }catch(SQLException e){
+            if("P0002".equals(e.getSQLState()))return missing();
+            if("23514".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"sponsorship_ended\"}");
+            throw e;
+        }
+    }
+    private Reply sponsorIndirectLimits(String actor,String indirectId,java.math.BigDecimal perTransfer,java.math.BigDecimal daily)throws SQLException{
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_sponsor_set_indirect_limits(?,?,?,?)")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setString(2,indirectId);
+            p.setBigDecimal(3,perTransfer);p.setBigDecimal(4,daily);
+            try(var r=p.executeQuery()){
+                r.next();
+                return new Reply(200,"{\"indirectId\":"+quote(indirectId)
+                    +",\"perTransferLimit\":"+quote(perTransfer.toPlainString())
+                    +",\"dailyLimit\":"+quote(daily.toPlainString())
+                    +",\"version\":"+r.getLong(1)+"}");
+            }
+        }catch(SQLException e){
+            if("P0002".equals(e.getSQLState()))return missing();
+            if("22023".equals(e.getSQLState()))return new Reply(400,"{\"error\":\"invalid_indirect_limits\"}");
             throw e;
         }
     }
