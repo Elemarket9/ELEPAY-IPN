@@ -386,21 +386,26 @@ public final class Iso8583Translator {
         if ("ACSP".equals(txStatus) || "ACCP".equals(txStatus) || "ACTC".equals(txStatus)) return "00";
         if ("PDNG".equals(txStatus)) return "09";
         if (!"RJCT".equals(txStatus)) throw new ClearingException("iso_status_not_allowed");
-        if (reason == null) return "96";
+        if (reason == null) return "05";
         return switch (reason) {
             case "AC01" -> "14";
             case "AC04" -> "52";
             case "AC06" -> "62";
             case "AG01" -> "57";
             case "AM04" -> "51";
-            case "MS03" -> "96";
-            default -> "96";
+            case "MS03" -> "05";
+            default -> "05";
         };
     }
 
     public static String[] mapResponseCodeToIso(String responseCode, String explicitReason) {
         if ("00".equals(responseCode)) return new String[]{"ACSP", null};
-        if ("09".equals(responseCode)) return new String[]{"PDNG", null};
+        // Indeterminate / timeout / system-malfunction outcomes must never become a final RJCT
+        // because the downstream institution may have already credited the beneficiary account.
+        if ("09".equals(responseCode) || "68".equals(responseCode)
+                || "91".equals(responseCode) || "96".equals(responseCode)) {
+            return new String[]{"PDNG", null};
+        }
         String reason = explicitReason != null && IsoProfile.STATUS_RJCT_REASONS.contains(explicitReason)
                 ? explicitReason
                 : switch (responseCode) {

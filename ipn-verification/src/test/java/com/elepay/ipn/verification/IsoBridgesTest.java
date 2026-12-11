@@ -100,7 +100,7 @@ final class IsoBridgesTest {
                 .build();
         var reply = bridge.handleOutbound(transfer);
         assertEquals("0210", reply.mti());
-        assertEquals("00", reply.field(39));
+        assertEquals("09", reply.field(39));
         assertTrue(reply.field(48).contains("REQ_ID=" + reqId));
         var verified = (IsoProfile.Credit) envelope.verify("pacs.008", "PSP-EDGE", now, payloads.get(1));
         assertEquals(uetr, verified.uetr());
@@ -175,7 +175,7 @@ final class IsoBridgesTest {
                 Iso8583EdgeBridge.writeFrame(client.getOutputStream(), req.encode());
                 var reply = Iso8583Message.decode(Iso8583EdgeBridge.readFrame(client.getInputStream()));
                 assertEquals("0210", reply.mti());
-                assertEquals("00", reply.field(39));
+                assertEquals("09", reply.field(39));
             }
             fut.get();
         }
