@@ -1,0 +1,26 @@
+# Production HAProxy primary-only router template for Kubernetes Java workloads -> Patroni PostgreSQL.
+# Routes TCP traffic strictly to the single Patroni node reporting HTTP 200 on GET /primary.
+# Immediately severs open TCP sessions on demotion via `on-marked-down shutdown-sessions`.
+
+global
+    maxconn ${HAPROXY_MAXCONN}
+    log stdout format raw local0 info
+
+defaults
+    mode tcp
+    retries ${HAPROXY_RETRIES}
+    timeout connect ${HAPROXY_TIMEOUT_CONNECT}
+    timeout client ${HAPROXY_TIMEOUT_CLIENT}
+    timeout server ${HAPROXY_TIMEOUT_SERVER}
+    timeout check ${HAPROXY_TIMEOUT_CHECK}
+
+frontend pg_primary_in
+    bind ${HAPROXY_BIND_IP}:${HAPROXY_PG_PORT}
+    default_backend pg_primary_out
+
+backend pg_primary_out
+    option httpchk GET /primary
+    http-check expect status 200
+    default-server inter ${HAPROXY_CHECK_INTER} fall ${HAPROXY_CHECK_FALL} rise ${HAPROXY_CHECK_RISE} on-marked-down shutdown-sessions
+    server pg-dc1 ${PG_DC1_HOST}:${PG_PORT} check check-ssl ca-file ${PATRONI_TLS_CA_FILE} crt ${HAPROXY_PATRONI_CLIENT_PEM} port ${PATRONI_REST_PORT}
+    server pg-dc2 ${PG_DC2_HOST}:${PG_PORT} check check-ssl ca-file ${PATRONI_TLS_CA_FILE} crt ${HAPROXY_PATRONI_CLIENT_PEM} port ${PATRONI_REST_PORT}

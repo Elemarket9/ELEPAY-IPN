@@ -976,7 +976,10 @@ public final class IsoChecks {
         mandates.reserve(ledger,d,e,pending,"3.00");
         var snap=reports.report(d,0);
         check(snap.entries()==2&&snap.opening().toPlainString().equals("100.00")&&snap.closing().toPlainString().equals("93.75")&&snap.available().toPlainString().equals("90.75"),"booked and available balances");
-        check(snap.through()==5,"participant event boundary includes pending events");
+        var dEvents=ledger.events(d,0,100);
+        long seqAfterFirstSettle=dEvents.get(1).sequence();
+        long seqThroughPending=dEvents.get(4).sequence();
+        check(dEvents.size()==5&&snap.through()==seqThroughPending,"participant event boundary includes pending events");
         var doc=profile.validate(IsoAccountReports.REPORT,snap.xml());
         String ns=doc.getDocumentElement().getNamespaceURI();
         check(doc.getElementsByTagNameNS(ns,"Ntry").getLength()==2,"booked entries only");
@@ -985,12 +988,13 @@ public final class IsoChecks {
         check(!raw.contains(pending.toString().replace("-","")),"pending transfer excluded");
         var statement=reports.statement(d,0,snap.through());
         check(statement.entries()==2&&statement.available()==null&&statement.closing().compareTo(snap.closing())==0,"booked statement");
-        var first=reports.statement(d,0,2);
-        var remainder=reports.statement(d,2,5);
+        var first=reports.statement(d,0,seqAfterFirstSettle);
+        var remainder=reports.statement(d,seqAfterFirstSettle,seqThroughPending);
         check(first.entries()==1&&remainder.entries()==1&&first.closing().compareTo(remainder.opening())==0,"adjacent window reconciliation");
         mandates.decide(ledger,e,pending,JdbcClearingStore.Decision.ACCEPT);
-        check(reports.statement(d,0,5).closing().compareTo(statement.closing())==0,"historical cursor stable");
-        check(reports.report(d,5).closing().toPlainString().equals("90.75"),"next incremental report");
+        long seqAfterThirdSettle=ledger.events(d,seqThroughPending,10).getFirst().sequence();
+        check(reports.statement(d,0,seqThroughPending).closing().compareTo(statement.closing())==0,"historical cursor stable");
+        check(reports.report(d,seqThroughPending).closing().toPlainString().equals("90.75"),"next incremental report");
         var other=reports.report(e,0);
         check(other.closing().toPlainString().equals("109.25")&&other.entries()==3,"counterparty own report");
         check(reports.report("BANK-F",0).entries()==0&&!new String(reports.report("BANK-F",0).xml(),StandardCharsets.UTF_8).contains(outbound.toString().replace("-","")),"foreign posting excluded");
@@ -1005,7 +1009,7 @@ public final class IsoChecks {
         // Limit is fail-closed, not silent truncation.
         for(int i=0;i<51;i++){UUID id=UUID.randomUUID();mandates.reserve(ledger,d,e,id,"0.01");mandates.decide(ledger,e,id,JdbcClearingStore.Decision.ACCEPT);}
         try{reports.report(d,0);throw new AssertionError("truncated report");}catch(ClearingException x){check("report_range_too_large".equals(x.code()),x.code());}
-        check(reports.statement(d,0,6).entries()==3,"bounded statement still available");
+        check(reports.statement(d,0,seqAfterThirdSettle).entries()==3,"bounded statement still available");
         System.out.println("PASS: camt.052/053 booked and available balances, exact cursor windows, privacy, drift, precision and bounded entries");
     }
     private void recalls(Keys a,Keys b,Keys c,Payment settled,Payment rejected,IsoStatusReports reports)throws Exception{

@@ -1,0 +1,117 @@
+# Production Patroni configuration template for ELEPAY IPN settlement PostgreSQL.
+# Render with envsubst on each PostgreSQL host (DC-1 primary, DC-2 synchronous standby).
+# Never commit rendered files or credentials; inject secrets from the host secret store.
+
+scope: ${PATRONI_SCOPE}
+namespace: ${PATRONI_NAMESPACE}
+name: ${PATRONI_NODE_NAME}
+
+restapi:
+  listen: ${PG_BIND_IP}:${PATRONI_REST_PORT}
+  connect_address: ${PG_ADVERTISE_HOST}:${PATRONI_REST_PORT}
+  cafile: ${PATRONI_TLS_CA_FILE}
+  certfile: ${PATRONI_TLS_CERT_FILE}
+  keyfile: ${PATRONI_TLS_KEY_FILE}
+  verify_client: required
+  authentication:
+    username: ${PATRONI_REST_USER}
+    password: ${PATRONI_REST_PASSWORD}
+
+etcd3:
+  hosts: ${ETCD_HOSTS}
+  protocol: https
+  cacert: ${ETCD_TLS_CA_FILE}
+  cert: ${ETCD_TLS_CERT_FILE}
+  key: ${ETCD_TLS_KEY_FILE}
+
+bootstrap:
+  dcs:
+    ttl: ${PATRONI_TTL}
+    loop_wait: ${PATRONI_LOOP_WAIT}
+    retry_timeout: ${PATRONI_RETRY_TIMEOUT}
+    maximum_lag_on_failover: ${PATRONI_MAX_LAG_ON_FAILOVER}
+    maximum_lag_on_syncnode: ${PATRONI_MAX_LAG_ON_SYNCNODE}
+    # Financial safety invariants:
+    # - synchronous_mode_strict guarantees RPO = 0 (refuse commits if no sync standby is attached).
+    # - failsafe_mode MUST remain false so a partitioned primary never stays writable without etcd quorum.
+    synchronous_mode: true
+    synchronous_mode_strict: true
+    synchronous_node_count: ${PATRONI_SYNC_NODE_COUNT}
+    failsafe_mode: false
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: replica
+        wal_log_hints: "on"
+        fsync: "on"
+        full_page_writes: "on"
+        synchronous_commit: ${PG_SYNCHRONOUS_COMMIT}
+        hot_standby: "on"
+        max_connections: ${PG_MAX_CONNECTIONS}
+        max_wal_senders: ${PG_MAX_WAL_SENDERS}
+        max_replication_slots: ${PG_MAX_REPLICATION_SLOTS}
+        wal_keep_size: ${PG_WAL_KEEP_SIZE}
+        checkpoint_timeout: ${PG_CHECKPOINT_TIMEOUT}
+        archive_mode: "on"
+        archive_command: "pgbackrest --stanza=${PGBACKREST_STANZA} archive-push %p"
+        archive_timeout: ${PG_ARCHIVE_TIMEOUT}
+        ssl: "on"
+        ssl_min_protocol_version: "TLSv1.3"
+        ssl_ca_file: ${PG_TLS_CA_FILE}
+        ssl_cert_file: ${PG_TLS_CERT_FILE}
+        ssl_key_file: ${PG_TLS_KEY_FILE}
+        password_encryption: scram-sha-256
+        log_connections: "on"
+        log_disconnections: "on"
+        log_lock_waits: "on"
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+    - locale: C
+  pg_hba:
+    - hostssl replication ${PG_REPLICATION_USER} ${PG_CLUSTER_CIDR} scram-sha-256 clientcert=verify-full
+    - hostssl all all ${APP_CLUSTER_CIDR} scram-sha-256 clientcert=verify-ca
+    - hostssl all all ${OPS_ADMIN_CIDR} scram-sha-256 clientcert=verify-full
+    - host all all 0.0.0.0/0 reject
+    - host all all ::/0 reject
+
+postgresql:
+  listen: ${PG_BIND_IP}:${PG_PORT}
+  connect_address: ${PG_ADVERTISE_HOST}:${PG_PORT}
+  data_dir: ${PG_DATA_DIR}
+  bin_dir: ${PG_BIN_DIR}
+  pgpass: ${PATRONI_PGPASS_FILE}
+  authentication:
+    replication:
+      username: ${PG_REPLICATION_USER}
+      password: ${PG_REPLICATION_PASSWORD}
+    superuser:
+      username: ${PG_SUPERUSER}
+      password: ${PG_SUPERUSER_PASSWORD}
+    rewind:
+      username: ${PG_REWIND_USER}
+      password: ${PG_REWIND_PASSWORD}
+  create_replica_methods:
+    - pgbackrest
+    - basebackup
+  pgbackrest:
+    command: "pgbackrest --stanza=${PGBACKREST_STANZA} --delta restore"
+    keep_data: true
+    no_params: true
+  basebackup:
+    checkpoint: fast
+
+# Kernel watchdog STONITH fencing: Patroni refuses to start as leader unless /dev/watchdog is active.
+# If Patroni cannot renew its etcd leader key within (ttl - safety_margin), the kernel hard-resets
+# the host before any standby can acquire the leader lock, preventing split-brain writes.
+watchdog:
+  mode: required
+  device: ${PATRONI_WATCHDOG_DEVICE}
+  safety_margin: ${PATRONI_WATCHDOG_SAFETY_MARGIN}
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false

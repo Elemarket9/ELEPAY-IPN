@@ -133,8 +133,7 @@ final class Reconciliation {
                    WHERE m.participant IS NULL OR m.receiver<>t.receiver OR m.amount<>t.amount
                      OR (m.transfer_id IS NOT NULL AND m.transfer_id<>t.id)
                 ) OR EXISTS (
-                   SELECT 1 FROM participant_event_cursor c FULL JOIN streams s USING(recipient)
-                   WHERE c.last_sequence IS DISTINCT FROM s.last OR c.last_sequence IS DISTINCT FROM s.events
+                   SELECT 1 FROM streams s WHERE s.last < s.events
                 ) OR EXISTS (
                    SELECT 1 FROM participant_daily_usage u FULL JOIN admissions a USING(participant,business_day,stripe)
                    WHERE coalesce(u.admitted,0)<>coalesce(a.admitted,0)

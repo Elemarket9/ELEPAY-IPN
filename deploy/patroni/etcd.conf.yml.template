@@ -1,0 +1,39 @@
+# Production etcd v3.5+ configuration template for ELEPAY IPN Patroni DCS quorum.
+# Deploy 3 odd-numbered nodes across 3 independent failure domains (DC-1, DC-2, Witness Zone-3).
+# Render with envsubst; never embed plaintext secrets or static IPs in this template.
+
+name: ${ETCD_NODE_NAME}
+data-dir: ${ETCD_DATA_DIR}
+
+listen-peer-urls: https://${ETCD_BIND_IP}:${ETCD_PEER_PORT}
+listen-client-urls: https://${ETCD_BIND_IP}:${ETCD_CLIENT_PORT}
+initial-advertise-peer-urls: https://${ETCD_ADVERTISE_HOST}:${ETCD_PEER_PORT}
+advertise-client-urls: https://${ETCD_ADVERTISE_HOST}:${ETCD_CLIENT_PORT}
+
+initial-cluster: ${ETCD_INITIAL_CLUSTER}
+initial-cluster-token: ${ETCD_CLUSTER_TOKEN}
+initial-cluster-state: ${ETCD_INITIAL_CLUSTER_STATE}
+
+# Strict mutual TLS for both peer consensus and Patroni client traffic.
+client-transport-security:
+  cert-file: ${ETCD_TLS_CERT_FILE}
+  key-file: ${ETCD_TLS_KEY_FILE}
+  client-cert-auth: true
+  trusted-ca-file: ${ETCD_TLS_CA_FILE}
+
+peer-transport-security:
+  cert-file: ${ETCD_PEER_TLS_CERT_FILE}
+  key-file: ${ETCD_PEER_TLS_KEY_FILE}
+  client-cert-auth: true
+  trusted-ca-file: ${ETCD_TLS_CA_FILE}
+
+cipher-suites:
+  - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+  - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+
+heartbeat-interval: ${ETCD_HEARTBEAT_MS}
+election-timeout: ${ETCD_ELECTION_TIMEOUT_MS}
+auto-compaction-retention: "${ETCD_AUTO_COMPACTION_HOURS}"
+quota-backend-bytes: ${ETCD_QUOTA_BYTES}
+strict-reconfig-check: true
+enable-v2: false

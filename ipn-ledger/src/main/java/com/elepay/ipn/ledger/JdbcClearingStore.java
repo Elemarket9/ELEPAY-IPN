@@ -52,7 +52,7 @@ public final class JdbcClearingStore {
 
     /** Direct API: consumes the sender's signed canonical "ipn.transfer" mandate for this transfer id. */
     public Transfer reserve(String sender, String receiver, UUID id, String rawAmount) throws SQLException {
-        return auditedReserve(sender,receiver,id,rawAmount,null,null,false);
+        return auditedReserve(sender,receiver,id,rawAmount,null,null,false,null);
     }
 
     /** Trusted ingress supplies the digest of the complete authenticated business payload. */
@@ -64,18 +64,26 @@ public final class JdbcClearingStore {
     /** As above, consuming the mandate the sender's gateway recorded for its signed request (V034). */
     public Transfer reserve(String sender,String receiver,UUID id,String rawAmount,String payloadSha256,UUID sourceRequest)
             throws SQLException {
-        return auditedReserve(sender,receiver,id,rawAmount,payloadSha256,sourceRequest,true);
+        return auditedReserve(sender,receiver,id,rawAmount,payloadSha256,sourceRequest,true,null);
     }
 
-    private Transfer auditedReserve(String sender,String receiver,UUID id,String amount,String hash,UUID request,boolean requireHash)throws SQLException{
+    /** As above, reusing a VerifiedInbox.Entry already verified in the same transaction. */
+    public Transfer reserve(String sender,String receiver,UUID id,String rawAmount,String payloadSha256,UUID sourceRequest,
+                            com.elepay.ipn.kernel.VerifiedInbox.Entry preverified)
+            throws SQLException {
+        return auditedReserve(sender,receiver,id,rawAmount,payloadSha256,sourceRequest,true,preverified);
+    }
+
+    private Transfer auditedReserve(String sender,String receiver,UUID id,String amount,String hash,UUID request,boolean requireHash,
+                                    com.elepay.ipn.kernel.VerifiedInbox.Entry preverified)throws SQLException{
         return auditedMoney("reserve",sender,request,id,()->{
             if(requireHash&&(hash==null||!SHA256.matcher(hash).matches()))throw new ClearingException("invalid_payload_hash");
-            return reserveInternal(sender,receiver,id,amount,hash,request);
+            return reserveInternal(sender,receiver,id,amount,hash,request,preverified);
         });
     }
 
     private Transfer reserveInternal(String sender,String receiver,UUID id,String rawAmount,String payloadSha256,
-                                     UUID sourceRequest) throws SQLException {
+                                     UUID sourceRequest,com.elepay.ipn.kernel.VerifiedInbox.Entry preverified) throws SQLException {
         participant(sender);
         participant(receiver);
         if (sender.equals(receiver)) throw new ClearingException("same_participant");
@@ -105,7 +113,7 @@ public final class JdbcClearingStore {
                     SELECT financial_pick_debit(?,?,?,?)
                     """, rs -> rs.getObject(1,UUID.class), sender, receiver, id, amount);
             if (source == null) throw new ClearingException("debit_not_authorized");
-            SignedSource.verify(c,sender,source,receiver,id,amount);
+            SignedSource.verify(c,sender,source,receiver,id,amount,preverified);
 
             Transfer created;
             try {
@@ -188,6 +196,7 @@ public final class JdbcClearingStore {
         return transact(true,c -> List.copyOf(query(c, """
                 SELECT sequence,transfer,kind,sender,receiver,amount,emitted_at
                 FROM participant_event WHERE recipient=? AND sequence>?
+                  AND emitted_xid < pg_snapshot_xmin(pg_current_snapshot())
                 ORDER BY sequence LIMIT ?
                 """, rs -> new Event(rs.getLong(1),rs.getObject(2,UUID.class),rs.getString(3),
                     rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getObject(7,OffsetDateTime.class)),

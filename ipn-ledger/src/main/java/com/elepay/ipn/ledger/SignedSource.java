@@ -21,11 +21,20 @@ public final class SignedSource {
 
     static void verify(Connection c,String sender,UUID request,String receiver,UUID transfer,BigDecimal amount)
             throws SQLException {
+        verify(c,sender,request,receiver,transfer,amount,null);
+    }
+
+    static void verify(Connection c,String sender,UUID request,String receiver,UUID transfer,BigDecimal amount,
+                       VerifiedInbox.Entry preverified) throws SQLException {
         VerifiedInbox.Entry entry;
-        try {
-            entry = VerifiedInbox.read(c,sender,request);
-        } catch (ClearingException e) {
-            throw new ClearingException("debit_not_authorized");
+        if (preverified != null && preverified.isVerifiedFor(sender, request)) {
+            entry = preverified;
+        } else {
+            try {
+                entry = VerifiedInbox.read(c,sender,request);
+            } catch (ClearingException e) {
+                throw new ClearingException("debit_not_authorized");
+            }
         }
         if (!entry.valid()) throw new ClearingException("debit_not_authorized");
         // The canonical instruction is read here too, not taken from the gateway's mandate. ISO 20022

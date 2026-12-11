@@ -32,6 +32,9 @@ public final class DatabaseWakeups implements AutoCloseable {
     }
 
     private void run() {
+        long baseBackoff = Settings.get(Settings.Key.NOTIFY_RECONNECT_MS);
+        long maxBackoff = Math.max(baseBackoff, Settings.get(Settings.Key.NOTIFY_RECONNECT_MAX_MS));
+        long backoff = baseBackoff;
         while (running) {
             try (Connection c = source.getConnection()) {
                 c.setAutoCommit(true);
@@ -41,6 +44,7 @@ public final class DatabaseWakeups implements AutoCloseable {
                 try (var s = c.createStatement()) { s.execute("LISTEN " + channel); }
                 var pg = c.unwrap(PGConnection.class);
                 listening = true;
+                backoff = baseBackoff;
                 wake();                                   // anything that arrived before LISTEN is picked up by a re-check
                 while (running) {
                     var notes = pg.getNotifications(Settings.getInt(Settings.Key.NOTIFY_RECHECK_MS));
@@ -50,8 +54,9 @@ public final class DatabaseWakeups implements AutoCloseable {
                 listening = false;
                 if (!running) return;
                 System.err.println("Notification listener reconnecting: " + e.getSQLState());
-                try { Thread.sleep(Settings.get(Settings.Key.NOTIFY_RECONNECT_MS)); }
+                try { Thread.sleep(backoff); }
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+                backoff = Math.min(maxBackoff, backoff >= maxBackoff / 2 ? maxBackoff : backoff * 2);
             }
         }
     }

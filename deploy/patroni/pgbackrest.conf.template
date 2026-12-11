@@ -1,0 +1,23 @@
+# Production pgBackRest template for encrypted off-site WAL archiving & PITR.
+# Render with envsubst; provide PGBACKREST_CIPHER_PASS and object-store credentials via secret files/env.
+
+[global]
+repo1-type=${PGBACKREST_REPO_TYPE}
+repo1-path=${PGBACKREST_REPO_PATH}
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=${PGBACKREST_CIPHER_PASS}
+repo1-retention-full=${PGBACKREST_RETENTION_FULL}
+repo1-retention-diff=${PGBACKREST_RETENTION_DIFF}
+repo1-retention-archive-type=full
+repo1-retention-archive=${PGBACKREST_RETENTION_ARCHIVE}
+start-fast=y
+stop-auto=y
+compress-type=zst
+process-max=${PGBACKREST_PROCESS_MAX}
+log-level-console=info
+log-level-file=detail
+
+[${PGBACKREST_STANZA}]
+pg1-path=${PG_DATA_DIR}
+pg1-port=${PG_PORT}
+pg1-user=${PG_SUPERUSER}

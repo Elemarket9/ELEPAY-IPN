@@ -158,12 +158,17 @@ public final class ConfigurationChecks {
         }
         String safe="jdbc:postgresql://db.internal/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem";
         com.elepay.ipn.kernel.Database.requireProductionUrl("TEST",safe);
+        com.elepay.ipn.kernel.Database.requireProductionUrl("TEST",
+            "jdbc:postgresql://pg-dc1.ipn.internal:5432,pg-dc2.ipn.internal:5432/ipn?sslmode=verify-full&sslrootcert=/run/ca.pem&targetServerType=primary&hostRecheckSeconds=2");
         for(String bad:new String[]{
             safe+"&sslfactory=org.postgresql.ssl.NonValidatingFactory",
             safe+"&sslhostnameverifier=custom.Verifier",
             safe+"&sslmode=disable",safe+"&%73slmode=disable",
             safe+"&user=other",safe+"&password=secret",safe+"&options=-c%20role%3Dother",
-            safe+"&service=other",safe+"&targetServerType=preferSecondary",safe+"&targetServerType=any",safe+"&", "jdbc:postgresql://user:password@db.internal/ipn?sslmode=verify-full"}){
+            safe+"&service=other",safe+"&targetServerType=preferSecondary",safe+"&targetServerType=any",
+            safe+"&hostRecheckSeconds=0",safe+"&hostRecheckSeconds=999",safe+"&hostRecheckSeconds=abc",
+            "jdbc:postgresql://pg-dc1.ipn.internal,,pg-dc2.ipn.internal/ipn?sslmode=verify-full",
+            safe+"&", "jdbc:postgresql://user:password@db.internal/ipn?sslmode=verify-full"}){
             try{com.elepay.ipn.kernel.Database.requireProductionUrl("TEST",bad);throw new AssertionError("unsafe JDBC properties accepted");}
             catch(IllegalStateException expected){check(!expected.getMessage().contains("password@"),"no URL in error");}
         }

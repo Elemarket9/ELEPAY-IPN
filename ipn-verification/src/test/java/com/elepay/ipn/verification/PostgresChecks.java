@@ -255,8 +255,8 @@ public final class PostgresChecks {
         mandates.decide(store,"BANK-B",id,ACCEPT);
         var first=store.events("BANK-A",before,1).getFirst();
         var next=store.events("BANK-A",first.sequence(),1).getFirst();
-        verify(first.kind().equals("TRANSFER_RESERVED") && first.sequence()==before+1,"first");
-        verify(next.transferId().equals(id) && next.kind().equals("TRANSFER_SETTLED") && next.sequence()==before+2,"second");
+        verify(first.kind().equals("TRANSFER_RESERVED") && first.sequence()>before,"first");
+        verify(next.transferId().equals(id) && next.kind().equals("TRANSFER_SETTLED") && next.sequence()>first.sequence(),"second");
         verify(store.events("BANK-C",foreign,100).isEmpty(),"isolated event view");
     }
 

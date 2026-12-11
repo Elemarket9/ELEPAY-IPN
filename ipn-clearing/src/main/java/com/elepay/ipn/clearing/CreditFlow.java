@@ -14,7 +14,8 @@ import static com.elepay.ipn.clearing.ClearingSql.*;
 final class CreditFlow {
     private CreditFlow(){}
     /** Returns null when the message is not of this flow's family. */
-    static Result apply(Connection c,String actor,UUID sourceRequest,IsoProfile.Message message,String hash,JdbcClearingStore ledger)throws SQLException{
+    static Result apply(Connection c,String actor,UUID sourceRequest,IsoProfile.Message message,String hash,JdbcClearingStore ledger,
+                        com.elepay.ipn.kernel.VerifiedInbox.Entry accepted)throws SQLException{
         if(message instanceof IsoProfile.Credit credit){
             Rtp request=rtp(c,credit.uetr());
             if(request!=null){
@@ -36,7 +37,7 @@ final class CreditFlow {
             if(one(c,"SELECT uetr FROM iso_transfer_reference WHERE sender=? AND transaction_id=?",
                     r->r.getObject(1,UUID.class),actor,credit.transactionId())!=null)
                 throw new ClearingException("iso_transaction_id_conflict");
-            var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash,sourceRequest);
+            var transfer=ledger.reserve(actor,credit.receiver(),credit.uetr(),credit.amount().toPlainString(),hash,sourceRequest,accepted);
             update(c,"INSERT INTO iso_transfer_reference(uetr,sender,original_message_id,end_to_end_id,transaction_id) VALUES(?,?,?,?,?)",
                     credit.uetr(),actor,credit.messageId(),credit.endToEnd(),credit.transactionId());
             TransactionIdentity.claim(c,actor,credit.uetr(),java.util.List.of(TransactionIdentity.Key.uetr(credit.uetr()),

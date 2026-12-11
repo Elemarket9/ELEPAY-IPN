@@ -14,7 +14,8 @@ import static com.elepay.ipn.clearing.ClearingSql.*;
 final class ReturnFlow {
     private ReturnFlow(){}
     /** Returns null when the message is not of this flow's family. */
-    static Result apply(Connection c,String actor,UUID sourceRequest,IsoProfile.Message message,String hash,JdbcClearingStore ledger)throws SQLException{
+    static Result apply(Connection c,String actor,UUID sourceRequest,IsoProfile.Message message,String hash,JdbcClearingStore ledger,
+                        com.elepay.ipn.kernel.VerifiedInbox.Entry accepted)throws SQLException{
         if(message instanceof IsoProfile.PaymentReturn ret){
             lock(c,"return:"+ret.returnId());
             var originalPayment=ledger.inquiry(actor,ret.uetr());
@@ -40,7 +41,7 @@ final class ReturnFlow {
                     r->r.getObject(1,UUID.class),ret.uetr(),actor,ret.uetr())==null)
                 throw new ClearingException("recall_not_open");
             UUID reverse=UUID.randomUUID();
-            var reserved=ledger.reserve(actor,ret.receiver(),reverse,ret.amount().toPlainString(),hash,sourceRequest);
+            var reserved=ledger.reserve(actor,ret.receiver(),reverse,ret.amount().toPlainString(),hash,sourceRequest,accepted);
             update(c,"INSERT INTO iso_payment_returns(reverse_transfer,original_uetr,return_id,message_id,reason) VALUES(?,?,?,?,?)",
                     reverse,ret.uetr(),ret.returnId(),ret.messageId(),ret.reason());
             TransactionIdentity.claim(c,actor,reverse,java.util.List.of(TransactionIdentity.Key.returnId(actor,ret.returnId())));

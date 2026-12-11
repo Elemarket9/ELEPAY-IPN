@@ -24,9 +24,19 @@ public final class HybridVerifier {
     private static final Pattern OPERATION = Pattern.compile("[a-z0-9.]{1,64}");
     private static final int MAX_BODY = ProtocolLimits.MAX_MESSAGE_BYTES;
     private static final Duration MAX_SKEW = ProtocolLimits.MAX_SIGNATURE_SKEW;
+    private static final ECParameterSpec P256 = initP256();
     private final Clock clock;
     private final SigningDomain domain;
-    private final ECParameterSpec p256;
+
+    private static ECParameterSpec initP256() {
+        try {
+            var params = AlgorithmParameters.getInstance("EC");
+            params.init(new ECGenParameterSpec("secp256r1"));
+            return params.getParameterSpec(ECParameterSpec.class);
+        } catch (GeneralSecurityException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     /** The caller must resolve this pair from a trusted, current participant registry. */
     public record Keys(String participant,String keyId,PublicKey mlDsa,PublicKey ecdsa,
@@ -61,9 +71,6 @@ public final class HybridVerifier {
     }
     public HybridVerifier(Clock clock,SigningDomain domain) throws GeneralSecurityException {
         this.clock=Objects.requireNonNull(clock);this.domain=Objects.requireNonNull(domain);
-        var params=AlgorithmParameters.getInstance("EC");
-        params.init(new ECGenParameterSpec("secp256r1"));
-        p256=params.getParameterSpec(ECParameterSpec.class);
     }
 
     /** Both signatures are mandatory. Reject errors; never negotiate a weaker algorithm.
@@ -90,8 +97,8 @@ public final class HybridVerifier {
     private boolean isP256(PublicKey key) {
         if (!(key instanceof ECPublicKey ec)) return false;
         ECParameterSpec p=ec.getParams();
-        return p!=null && p.getCurve().equals(p256.getCurve()) && p.getGenerator().equals(p256.getGenerator())
-            && p.getOrder().equals(p256.getOrder()) && p.getCofactor()==p256.getCofactor();
+        return p!=null && p.getCurve().equals(P256.getCurve()) && p.getGenerator().equals(P256.getGenerator())
+            && p.getOrder().equals(P256.getOrder()) && p.getCofactor()==P256.getCofactor();
     }
 
     private static boolean check(String algorithm,PublicKey key,byte[] input,byte[] signed)
