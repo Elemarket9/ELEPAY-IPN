@@ -79,15 +79,16 @@ public final class ParticipantProtocol {
                     ||!Set.of("SLA_BREACHED","FRAUD_ESCALATION","EVIDENCE_DISPUTED","OPERATOR_REVIEW").contains(parts[1]))
                     throw new IllegalArgumentException("escalation");
             }
-            case "ipn.fraud.mark.submit" -> { // target|accountRef|typology|evidenceSha256|relatedUetrOrDash
+            case "ipn.fraud.mark.submit" -> { // target|accountRef|typology|evidenceSha256|relatedUetrOrDash[|targetInstitution]
                 String[] parts=value.split("\\|",-1);
-                if(parts.length!=5||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}")
+                if((parts.length!=5&&parts.length!=6)||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}")
                     ||!Set.of("MULE","APP_SCAM","ATO","IDENTITY_THEFT","SYNTHETIC").contains(parts[2])
                     ||!parts[3].matches("[0-9a-f]{64}"))
                     throw new IllegalArgumentException("fraud mark");
                 validateActor(parts[0]);
                 if(!"-".equals(parts[4])&&!UUID.fromString(parts[4]).toString().equals(parts[4]))
                     throw new IllegalArgumentException("fraud mark uetr");
+                if(parts.length==6&&!parts[5].isEmpty())validateActor(parts[5]);
             }
             case "ipn.fraud.mark.retract" -> { // markId|reason
                 String[] parts=value.split("\\|",-1);
@@ -98,11 +99,12 @@ public final class ParticipantProtocol {
             case "ipn.fraud.mark.dispute" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
             }
-            case "ipn.fraud.mark.query" -> { // target|accountRef
+            case "ipn.fraud.mark.query" -> { // target|accountRef[|targetInstitution]
                 String[] parts=value.split("\\|",-1);
-                if(parts.length!=2||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}"))
+                if((parts.length!=2&&parts.length!=3)||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}"))
                     throw new IllegalArgumentException("fraud query");
                 validateActor(parts[0]);
+                if(parts.length==3&&!parts[2].isEmpty())validateActor(parts[2]);
             }
             case "ipn.events","ipn.customer.alerts" -> {
                 if(!value.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(value)<0)
@@ -133,10 +135,11 @@ public final class ParticipantProtocol {
                 var perTx=Money.parse(parts[1]);var daily=Money.parse(parts[2]);
                 if(perTx.compareTo(daily)>0)throw new IllegalArgumentException("indirect limits");
             }
-            case "ipn.cop.request" -> {
+            case "ipn.cop.request" -> { // recipient|account[|targetInstitution]
                 String[] parts=value.split("\\|",-1);
-                if(parts.length!=2||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}"))throw new IllegalArgumentException("account");
+                if((parts.length!=2&&parts.length!=3)||!parts[1].matches("[A-Za-z0-9][A-Za-z0-9./-]{0,33}"))throw new IllegalArgumentException("account");
                 validateActor(parts[0]);
+                if(parts.length==3&&!parts[2].isEmpty())validateActor(parts[2]);
             }
             case "ipn.customer.review" -> {
                 String[] fields=value.split("\\|",-1);

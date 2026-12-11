@@ -238,20 +238,39 @@ public final class WitnessChecks {
             var cleanAlarms=cleanWitness.pass().stream().filter(a->a.participant().startsWith("WIT-S")).toList();
             check(cleanAlarms.isEmpty(),"valid sponsored pacs.008 raises zero witness alarms: "+cleanAlarms);
 
-            // Owner disables immutability trigger and tampers debtor_agent: fresh witness MUST raise SPONSORED_ROUTING_MISMATCH.
+            // Owner disables immutability trigger and tampers debtor_agent:
+            // 1) Existing cleanWitness MUST catch post-verification tampering via HISTORY_REWRITTEN on next pass!
+            // 2) Fresh witness MUST catch mismatch via SPONSORED_ROUTING_MISMATCH!
             exec("ALTER TABLE transfer_sponsored_routing DISABLE TRIGGER transfer_sponsored_routing_immutable");
             try{exec("UPDATE transfer_sponsored_routing SET debtor_agent='IND-TAMPER' WHERE transfer='"+uetr+"'");}
             finally{exec("ALTER TABLE transfer_sponsored_routing ENABLE TRIGGER transfer_sponsored_routing_immutable");}
             try{
+                var postTamperAlarms=cleanWitness.pass();
+                check(postTamperAlarms.stream().anyMatch(a->a.kind().equals("HISTORY_REWRITTEN")),
+                    "post-verification routing tamper caught by existing witness: "+postTamperAlarms);
                 var tamperWitness=new Witness(login,anchor,new SettlementVerifier(anchor,iso),null);
                 var tamperAlarms=tamperWitness.pass().stream().filter(a->a.participant().equals(s1)).toList();
-                check(has(tamperAlarms,s1,"SPONSORED_ROUTING_MISMATCH"),"tampered sponsored routing caught by witness: "+tamperAlarms);
+                check(has(tamperAlarms,s1,"SPONSORED_ROUTING_MISMATCH"),"tampered sponsored routing caught by fresh witness: "+tamperAlarms);
             }finally{
                 exec("ALTER TABLE transfer_sponsored_routing DISABLE TRIGGER transfer_sponsored_routing_immutable");
                 try{exec("UPDATE transfer_sponsored_routing SET debtor_agent='"+i1+"' WHERE transfer='"+uetr+"'");}
                 finally{exec("ALTER TABLE transfer_sponsored_routing ENABLE TRIGGER transfer_sponsored_routing_immutable");}
             }
-            System.out.println("PASS: witness independently verifies V107 sponsored pacs.008 routing and catches tampered transfer_sponsored_routing");
+
+            // Owner tampers immutable indirect_sponsorship_history: existing witness MUST catch via HISTORY_REWRITTEN.
+            exec("ALTER TABLE indirect_sponsorship_history DISABLE TRIGGER indirect_history_immutable");
+            try{exec("UPDATE indirect_sponsorship_history SET per_transfer_limit=99999 WHERE indirect_id='"+i1+"' AND version=1");}
+            finally{exec("ALTER TABLE indirect_sponsorship_history ENABLE TRIGGER indirect_history_immutable");}
+            try{
+                var histAlarms=cleanWitness.pass();
+                check(histAlarms.stream().anyMatch(a->a.kind().equals("HISTORY_REWRITTEN")),
+                    "sponsorship history tamper caught by witness: "+histAlarms);
+            }finally{
+                exec("ALTER TABLE indirect_sponsorship_history DISABLE TRIGGER indirect_history_immutable");
+                try{exec("UPDATE indirect_sponsorship_history SET per_transfer_limit=500 WHERE indirect_id='"+i1+"' AND version=1");}
+                finally{exec("ALTER TABLE indirect_sponsorship_history ENABLE TRIGGER indirect_history_immutable");}
+            }
+            System.out.println("PASS: witness independently verifies V107/V111 sponsored pacs.008 routing, historical versions, and catches post-verification routing/history tampering");
         }finally{
             exec("UPDATE ipn_settings SET value="+prevCop+" WHERE key='name_confirmation_required'");
         }

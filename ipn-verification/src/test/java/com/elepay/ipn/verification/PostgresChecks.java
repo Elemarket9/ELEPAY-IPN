@@ -118,7 +118,7 @@ public final class PostgresChecks {
             verify(expired<=1,"only one expiry may commit");
             verify(decision.get().state()==SETTLED_FINAL,"late acceptance is authoritative");
             verify(queryCount("SELECT count(*) FROM journal WHERE transfer=?",late)==1,"late acceptance posts once");
-            execute(runtime,"SELECT project_all_participant_events(NULL)");
+            store.projectAllParticipantEvents();
             verify(queryCount("SELECT count(*) FROM participant_event WHERE transfer=? AND kind='INQUIRY_REQUIRED'",late)==2L*expired,
                 "expiry emits both events atomically, at most once each");
         }

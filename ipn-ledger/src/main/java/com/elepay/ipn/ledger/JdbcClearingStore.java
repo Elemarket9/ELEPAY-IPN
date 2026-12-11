@@ -260,18 +260,46 @@ public final class JdbcClearingStore {
         return new SweepResult(moved, java.util.List.copyOf(failed));
     }
 
+    /**
+     * V111: drains pending participant_event_outbox rows using one independent bounded transaction per recipient
+     * so no participant's cursor lock is ever held while projecting or waiting on another participant.
+     */
+    public int projectAllParticipantEvents() throws SQLException {
+        if (boundConnection != null) return 0;
+        int total = 0;
+        var failed = new java.util.TreeSet<String>();
+        while (true) {
+            List<String> pending;
+            try {
+                pending = transact(true, c -> query(c,
+                    "SELECT DISTINCT recipient FROM participant_event_outbox ORDER BY recipient",
+                    rs -> rs.getString(1)));
+            } catch (SQLException ex) {
+                if ("42501".equals(ex.getSQLState())) return total;
+                throw ex;
+            }
+            pending.removeAll(failed);
+            if (pending.isEmpty()) break;
+            int movedThisPass = 0;
+            for (String recipient : pending) {
+                try {
+                    movedThisPass += transact(false, c -> one(c, "SELECT project_participant_events(?,NULL)", rs -> rs.getInt(1), recipient));
+                } catch (SQLException ex) {
+                    String st = ex.getSQLState();
+                    if ("25006".equals(st) || "42501".equals(st)) return total;
+                    if ("55P03".equals(st) || "57014".equals(st)) { failed.add(recipient); continue; }
+                    throw ex;
+                }
+            }
+            total += movedThisPass;
+            if (movedThisPass == 0) break;
+        }
+        return total;
+    }
+
     /** Read-side independent validation against a consistent database snapshot. See {@link Reconciliation}. */
     public boolean reconcile() throws SQLException {
-        if (boundConnection == null) {
-            try {
-                int moved;
-                do {
-                    moved = transact(false, c -> one(c, "SELECT project_all_participant_events(NULL)", rs -> rs.getInt(1)));
-                } while (moved > 0);
-            } catch (SQLException ex) {
-                if (!"25006".equals(ex.getSQLState()) && !"42501".equals(ex.getSQLState())) throw ex;
-            }
-        }
+        projectAllParticipantEvents();
         return transact(true, Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS, Reconciliation::check);
     }
 

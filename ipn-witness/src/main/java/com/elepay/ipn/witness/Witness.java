@@ -143,7 +143,9 @@ public final class Witness implements AutoCloseable {
             c.setAutoCommit(false);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setReadOnly(true);
             Map<String,BigDecimal> funded=fundings(c,found);
             settlementAccount(c,found);
+            sponsorshipHistory(c,found);
             journal(c,found);
+            reverifySponsoredRouting(c,found);
             positions(c,funded,claimHolds(c,found),found);
             c.commit();
         }
@@ -348,11 +350,79 @@ public final class Witness implements AutoCloseable {
         }catch(RuntimeException x){return new Verification("unreadable settlement evidence",null,null);}
     }
 
-    /** Independently verifies V107 transfer_sponsored_routing against the sending sponsor's signed pacs.008. */
+    private record SponsorshipVersion(long id,String indirectId,String sponsor,long version,String action,String status,
+                                      BigDecimal perTransferLimit,BigDecimal dailyLimit,java.time.LocalDate since,
+                                      java.time.LocalDate until,java.time.Instant recordedAt){}
+    private final Map<Long,byte[]> seenSponsorshipHistory=new LinkedHashMap<>();
+    private final Map<UUID,byte[]> seenSponsoredRouting=new LinkedHashMap<>();
+    private Map<String,SponsorshipVersion> sponsorshipByKey=Map.of();
+
+    private void sponsorshipHistory(Connection c,Map<String,Alarm> found)throws SQLException{
+        var map=new HashMap<String,SponsorshipVersion>();
+        var present=new LinkedHashSet<Long>();
+        try(var p=c.prepareStatement("SELECT * FROM witness_sponsorship_history()")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    long id=r.getLong("id");
+                    String ind=r.getString("indirect_id"),spon=r.getString("sponsor"),act=r.getString("action"),st=r.getString("status");
+                    long ver=r.getLong("version");
+                    BigDecimal perTx=r.getBigDecimal("per_transfer_limit"),daily=r.getBigDecimal("daily_limit");
+                    java.sql.Date dSince=r.getDate("since"),dUntil=r.getDate("until");
+                    java.time.LocalDate since=dSince==null?null:dSince.toLocalDate();
+                    java.time.LocalDate until=dUntil==null?null:dUntil.toLocalDate();
+                    java.time.Instant recAt=instant(r,"recorded_at");
+                    present.add(id);
+                    String canonical=id+"|"+ind+"|"+spon+"|"+ver+"|"+act+"|"+st+"|"+perTx.toPlainString()+"|"
+                        +daily.toPlainString()+"|"+since+"|"+until+"|"+recAt;
+                    byte[] h=sha256(canonical);
+                    byte[] prev=seenSponsorshipHistory.get(id);
+                    if(prev!=null&&!MessageDigest.isEqual(prev,h))
+                        add(found,spon,"HISTORY_REWRITTEN","sponsorship history "+ind+" v"+ver+" changed after verification");
+                    else seenSponsorshipHistory.putIfAbsent(id,h);
+                    map.put(ind+"#"+ver,new SponsorshipVersion(id,ind,spon,ver,act,st,perTx,daily,since,until,recAt));
+                }
+            }
+        }
+        for(Long id:seenSponsorshipHistory.keySet())
+            if(!present.contains(id))add(found,"*","HISTORY_REWRITTEN","verified sponsorship history row "+id+" was removed");
+        sponsorshipByKey=map;
+    }
+
+    private void reverifySponsoredRouting(Connection c,Map<String,Alarm> found)throws SQLException{
+        if(seenSponsoredRouting.isEmpty())return;
+        var current=new HashMap<UUID,byte[]>();
+        try(var p=c.prepareStatement("SELECT * FROM witness_sponsored_routing_all()")){
+            p.setQueryTimeout(Settings.queryTimeoutSeconds());
+            try(var r=p.executeQuery()){
+                while(r.next()){
+                    UUID tx=r.getObject("transfer",UUID.class);
+                    current.put(tx,routingDigest(tx,r.getString("sending_sponsor"),r.getString("receiving_sponsor"),
+                        r.getString("debtor_agent"),r.getString("creditor_agent"),
+                        r.getObject("debtor_sponsorship_version",Long.class),
+                        r.getObject("creditor_sponsorship_version",Long.class),
+                        instant(r,"recorded_at")));
+                }
+            }
+        }
+        for(var entry:seenSponsoredRouting.entrySet()){
+            byte[] now=current.get(entry.getKey());
+            if(now==null||!MessageDigest.isEqual(entry.getValue(),now))
+                add(found,"*","HISTORY_REWRITTEN","verified sponsored routing for transfer "+entry.getKey()+" was altered or removed");
+        }
+    }
+
+    private static byte[] routingDigest(UUID tx,String sSpon,String rSpon,String dAgt,String cAgt,Long dVer,Long cVer,java.time.Instant recAt){
+        return sha256(tx+"|"+sSpon+"|"+rSpon+"|"+dAgt+"|"+cAgt+"|"+dVer+"|"+cVer+"|"+recAt);
+    }
+
+    /** Independently verifies V107/V111 transfer_sponsored_routing, sponsorship versions, eligibility, and limits. */
     private String checkSponsoredRouting(Connection c,Entry e,Verification ver)throws SQLException{
-        if(ver.why()!=null||e.proof()==null||!"pacs.008".equals(e.proof().instruction().operation()))return ver.why();
-        boolean sponsored=!e.debit().equals(ver.debtorAgent())||!e.credit().equals(ver.creditorAgent());
-        try(var p=c.prepareStatement("SELECT sending_sponsor,receiving_sponsor,debtor_agent,creditor_agent FROM witness_sponsored_routing(?)")){
+        if(ver.why()!=null||e.proof()==null)return ver.why();
+        boolean isCredit="pacs.008".equals(e.proof().instruction().operation());
+        boolean sponsored=isCredit&&(!e.debit().equals(ver.debtorAgent())||!e.credit().equals(ver.creditorAgent()));
+        try(var p=c.prepareStatement("SELECT sending_sponsor,receiving_sponsor,debtor_agent,creditor_agent,"
+                +"debtor_sponsorship_version,creditor_sponsorship_version,recorded_at FROM witness_sponsored_routing(?)")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setObject(1,e.transfer());
             try(var r=p.executeQuery()){
                 if(!r.next()){
@@ -362,15 +432,52 @@ public final class Witness implements AutoCloseable {
                     }
                     return null;
                 }
-                boolean match=e.debit().equals(r.getString(1))&&e.credit().equals(r.getString(2))
-                    &&ver.debtorAgent().equals(r.getString(3))&&ver.creditorAgent().equals(r.getString(4));
+                if(!isCredit){
+                    standing.putIfAbsent(e.debit()+"|SPONSORED_ROUTING_MISMATCH",new Alarm(e.debit(),"SPONSORED_ROUTING_MISMATCH",
+                        "non-pacs.008 transfer "+e.transfer()+" must not carry transfer_sponsored_routing"));
+                    return null;
+                }
+                String sSpon=r.getString(1),rSpon=r.getString(2),dAgt=r.getString(3),cAgt=r.getString(4);
+                Long dVer=r.getObject(5,Long.class),cVer=r.getObject(6,Long.class);
+                java.time.Instant recAt=instant(r,"recorded_at");
+                boolean match=e.debit().equals(sSpon)&&e.credit().equals(rSpon)
+                    &&ver.debtorAgent().equals(dAgt)&&ver.creditorAgent().equals(cAgt);
                 if(!sponsored||!match){
                     standing.putIfAbsent(e.debit()+"|SPONSORED_ROUTING_MISMATCH",new Alarm(e.debit(),"SPONSORED_ROUTING_MISMATCH",
                         "transfer "+e.transfer()+" sponsored routing disagrees with signed pacs.008 agents"));
+                    return null;
                 }
+                String err=verifyIndirectVersion(e,sSpon,dAgt,dVer,recAt,true);
+                if(err==null)err=verifyIndirectVersion(e,rSpon,cAgt,cVer,recAt,false);
+                if(err!=null){
+                    standing.putIfAbsent(e.debit()+"|SPONSORED_ROUTING_MISMATCH",new Alarm(e.debit(),"SPONSORED_ROUTING_MISMATCH",err));
+                    return null;
+                }
+                seenSponsoredRouting.putIfAbsent(e.transfer(),routingDigest(e.transfer(),sSpon,rSpon,dAgt,cAgt,dVer,cVer,recAt));
                 return null;
             }
         }
+    }
+
+    private String verifyIndirectVersion(Entry e,String sponsor,String agent,Long version,java.time.Instant recAt,boolean debtor){
+        if(sponsor.equals(agent)){
+            return version==null?null:"transfer "+e.transfer()+" direct "+sponsor+" must not carry sponsorship version";
+        }
+        if(version==null)return "transfer "+e.transfer()+" indirect "+agent+" missing sponsorship version";
+        var h=sponsorshipByKey.get(agent+"#"+version);
+        if(h==null)return "transfer "+e.transfer()+" references unknown sponsorship version "+agent+" v"+version;
+        if(!sponsor.equals(h.sponsor()))return "transfer "+e.transfer()+" sponsorship "+agent+" v"+version+" belongs to "+h.sponsor()+", not "+sponsor;
+        if(!"ACTIVE".equals(h.status()))return "transfer "+e.transfer()+" used non-ACTIVE sponsorship "+agent+" v"+version+" ("+h.status()+")";
+        if(recAt!=null&&h.recordedAt()!=null&&recAt.isBefore(h.recordedAt()))
+            return "transfer "+e.transfer()+" recorded before sponsorship "+agent+" v"+version;
+        if(recAt!=null){
+            var day=recAt.atZone(Settings.settlementZone()).toLocalDate();
+            if((h.since()!=null&&day.isBefore(h.since()))||(h.until()!=null&&day.isAfter(h.until())))
+                return "transfer "+e.transfer()+" outside sponsorship validity window for "+agent+" v"+version;
+        }
+        if(debtor&&h.perTransferLimit()!=null&&e.amount().compareTo(h.perTransferLimit())>0)
+            return "transfer "+e.transfer()+" amount "+e.amount()+" exceeds "+agent+" v"+version+" per-transfer limit "+h.perTransferLimit();
+        return null;
     }
 
     private void apply(Entry e,String why){
