@@ -506,6 +506,7 @@ BEGIN
  );
  RETURN NEW;
 END $$;
+REVOKE ALL ON FUNCTION public.record_initial_indirect_sponsorship() FROM PUBLIC;
 CREATE TRIGGER indirect_participants_record_initial
  AFTER INSERT ON public.indirect_participants
  FOR EACH ROW EXECUTE FUNCTION public.record_initial_indirect_sponsorship();
