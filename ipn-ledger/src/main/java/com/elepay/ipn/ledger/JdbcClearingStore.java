@@ -196,7 +196,6 @@ public final class JdbcClearingStore {
         return transact(true,c -> List.copyOf(query(c, """
                 SELECT sequence,transfer,kind,sender,receiver,amount,emitted_at
                 FROM participant_event WHERE recipient=? AND sequence>?
-                  AND emitted_xid < pg_snapshot_xmin(pg_current_snapshot())
                 ORDER BY sequence LIMIT ?
                 """, rs -> new Event(rs.getLong(1),rs.getObject(2,UUID.class),rs.getString(3),
                     rs.getString(4),rs.getString(5),rs.getBigDecimal(6),rs.getObject(7,OffsetDateTime.class)),
