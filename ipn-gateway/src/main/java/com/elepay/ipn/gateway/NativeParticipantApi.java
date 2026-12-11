@@ -529,17 +529,18 @@ public final class NativeParticipantApi {
         }catch(SQLException e){
             if("P0001".equals(e.getSQLState()))return new Reply(429,"{\"error\":\"rate_limit_exceeded\"}");
             if("42501".equals(e.getSQLState()))return new Reply(403,"{\"error\":\"forbidden\"}");
+            if("23505".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"duplicate_active_mark\"}");
             throw e;
         }
     }
     private Reply fraudMarkRetract(String actor,UUID markId,String reason)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_fraud_mark_retract(?,?,?)")){
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_fraud_mark_retract(?,?,?)")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,markId);p.setString(3,reason);
             try(var r=p.executeQuery()){
                 r.next();
                 return new Reply(200,"{\"markId\":"+quote(markId.toString())
-                    +",\"retractedAt\":"+quote(r.getObject(1,java.time.OffsetDateTime.class).toInstant().toString())
-                    +",\"reason\":"+quote(reason)+"}");
+                    +",\"retractedAt\":"+quote(r.getObject("retracted_at",java.time.OffsetDateTime.class).toInstant().toString())
+                    +",\"reason\":"+quote(r.getString("retraction_reason"))+"}");
             }
         }catch(SQLException e){
             if("P0002".equals(e.getSQLState()))return missing();

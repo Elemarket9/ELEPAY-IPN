@@ -55,8 +55,12 @@ class FraudIntelligenceAdversarialTest extends AdversarialFixture {
         var r3 = query(gateC, C, TARGET, acct);
         assertEquals("ADVISORY", r3.tier(), "disputed mark downgrades corroboration");
 
+        // Self-reporting and duplicate active marks for the same (reporter, target, account, typology) are refused.
+        refused(gateT, "22023", "SELECT * FROM gateway_fraud_mark_submit('" + TARGET + "','" + TARGET + "','" + acct + "','MULE','" + "a".repeat(64) + "',NULL)");
+        refused(gateA, "23505", "SELECT * FROM gateway_fraud_mark_submit('" + A + "','" + TARGET + "','" + acct + "','MULE','" + "d".repeat(64) + "',NULL)");
+
         // Only original reporter can retract its own mark.
-        refused(gateA, "P0002", "SELECT gateway_fraud_mark_retract('" + A + "','" + markB + "','FALSE_POSITIVE')");
+        refused(gateA, "P0002", "SELECT * FROM gateway_fraud_mark_retract('" + A + "','" + markB + "','FALSE_POSITIVE')");
         retract(gateA, A, markA, "FALSE_POSITIVE");
         retract(gateB, B, markB, "CUSTOMER_CLEARED");
         var r4 = query(gateC, C, TARGET, acct);
@@ -64,6 +68,7 @@ class FraudIntelligenceAdversarialTest extends AdversarialFixture {
         assertEquals(0, r4.reporters());
 
         // Immutability & zero money movement invariants.
+        refused(owner, "P0001", "UPDATE fraud_marks SET typology='ATO' WHERE mark_id='" + markA + "'");
         refused(owner, "P0001", "DELETE FROM fraud_marks WHERE mark_id='" + markA + "'");
         assertEquals(0, new BigDecimal("1000").compareTo(total(TARGET)), "fraud intelligence never moves money");
         assertTrue(store.reconcile());
@@ -76,7 +81,7 @@ class FraudIntelligenceAdversarialTest extends AdversarialFixture {
         }
     }
     private static void retract(DataSource gate, String actor, UUID markId, String reason) throws SQLException {
-        try (var c = gate.getConnection(); var p = c.prepareStatement("SELECT gateway_fraud_mark_retract(?,?,?)")) {
+        try (var c = gate.getConnection(); var p = c.prepareStatement("SELECT * FROM gateway_fraud_mark_retract(?,?,?)")) {
             p.setString(1, actor); p.setObject(2, markId); p.setString(3, reason);
             try (var r = p.executeQuery()) { assertTrue(r.next()); }
         }

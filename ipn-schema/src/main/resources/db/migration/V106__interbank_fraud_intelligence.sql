@@ -32,14 +32,38 @@ CREATE TABLE public.fraud_marks(
  retraction_reason text CHECK(retraction_reason IS NULL OR retraction_reason IN ('FALSE_POSITIVE','CUSTOMER_CLEARED','DUPLICATE','SUPERSEDED')),
  disputed_at timestamptz,
  disputed_by text REFERENCES public.participants(id),
+ CHECK(reporting_participant <> target_participant),
  CHECK(expires_at > submitted_at),
  CHECK((retracted_at IS NULL)=(retraction_reason IS NULL)),
  CHECK((disputed_at IS NULL)=(disputed_by IS NULL))
 );
 CREATE INDEX fraud_marks_token_active ON public.fraud_marks(target_participant,account_token,expires_at) WHERE retracted_at IS NULL;
+CREATE UNIQUE INDEX fraud_marks_no_duplicate_active ON public.fraud_marks(reporting_participant,target_participant,account_token,typology) WHERE retracted_at IS NULL;
 CREATE INDEX fraud_marks_reporter_time ON public.fraud_marks(reporting_participant,submitted_at DESC);
 CREATE TRIGGER fraud_marks_no_delete BEFORE DELETE OR TRUNCATE ON public.fraud_marks
  FOR EACH STATEMENT EXECUTE FUNCTION public.deny_journal_mutation();
+
+CREATE FUNCTION public.fraud_marks_guard_update() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF NEW.mark_id <> OLD.mark_id OR NEW.reporting_participant <> OLD.reporting_participant
+    OR NEW.target_participant <> OLD.target_participant OR NEW.account_token <> OLD.account_token
+    OR NEW.typology <> OLD.typology OR NEW.evidence_sha256 <> OLD.evidence_sha256
+    OR NEW.related_uetr IS DISTINCT FROM OLD.related_uetr OR NEW.submitted_at <> OLD.submitted_at
+    OR NEW.expires_at <> OLD.expires_at THEN
+   RAISE EXCEPTION 'fraud mark core fields are immutable' USING ERRCODE='P0001';
+ END IF;
+ IF OLD.retracted_at IS NOT NULL AND (NEW.retracted_at IS DISTINCT FROM OLD.retracted_at OR NEW.retraction_reason IS DISTINCT FROM OLD.retraction_reason) THEN
+   RAISE EXCEPTION 'fraud mark retraction is immutable once recorded' USING ERRCODE='P0001';
+ END IF;
+ IF OLD.disputed_at IS NOT NULL AND (NEW.disputed_at IS DISTINCT FROM OLD.disputed_at OR NEW.disputed_by IS DISTINCT FROM OLD.disputed_by) THEN
+   RAISE EXCEPTION 'fraud mark dispute is immutable once recorded' USING ERRCODE='P0001';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.fraud_marks_guard_update() FROM PUBLIC;
+CREATE TRIGGER fraud_marks_immutable_update BEFORE UPDATE ON public.fraud_marks
+ FOR EACH ROW EXECUTE FUNCTION public.fraud_marks_guard_update();
 
 CREATE TABLE public.fraud_mark_query_log(
  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -66,7 +90,7 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.fraud_account_token(text,text) FROM PUBLIC;
 
--- Submit an interbank fraud mark with per-hour rate limiting and related-transfer party check.
+-- Submit an interbank fraud mark with per-hour rate limiting and strict related-transfer binding.
 CREATE FUNCTION public.gateway_fraud_mark_submit(
  actor text, p_target text, p_account text, p_typology text, p_evidence_sha256 text, p_uetr uuid
 ) RETURNS TABLE(mark_id uuid, expires_at timestamptz)
@@ -76,10 +100,16 @@ DECLARE
  v_now timestamptz := clock_timestamp();
  v_recent bigint;
  v_token bytea;
+ v_local_token bytea;
+ v_iban_token bytea;
  v_id uuid;
  v_exp timestamptz;
 BEGIN
- PERFORM public.gateway_assert_actor(actor);
+ PERFORM public.gateway_lock_actor(actor);
+ PERFORM public.gov_read_committed();
+ IF actor = p_target THEN
+   RAISE EXCEPTION 'cannot self-report fraud mark' USING ERRCODE='22023';
+ END IF;
  IF NOT EXISTS(SELECT 1 FROM public.participants WHERE id=p_target) THEN
    RAISE EXCEPTION 'unknown target participant' USING ERRCODE='22023';
  END IF;
@@ -89,10 +119,21 @@ BEGIN
  IF p_evidence_sha256 IS NULL OR p_evidence_sha256 !~ '^[0-9a-f]{64}$' THEN
    RAISE EXCEPTION 'invalid evidence digest' USING ERRCODE='22023';
  END IF;
- IF p_uetr IS NOT NULL AND NOT EXISTS(
-   SELECT 1 FROM public.transfers t WHERE t.id=p_uetr AND (t.sender=actor OR t.receiver=actor)
- ) THEN
-   RAISE EXCEPTION 'related transfer not accessible' USING ERRCODE='42501';
+
+ v_token := public.fraud_account_token(p_target, p_account);
+ IF p_uetr IS NOT NULL THEN
+   IF NOT EXISTS(
+     SELECT 1 FROM public.transfers t WHERE t.id=p_uetr AND t.sender=actor AND t.receiver=p_target
+   ) THEN
+     RAISE EXCEPTION 'related transfer must be sent by actor to target' USING ERRCODE='42501';
+   END IF;
+   v_local_token := public.fraud_account_token(p_target, 'LOCAL:' || p_account);
+   v_iban_token := public.fraud_account_token(p_target, 'IBAN:' || p_account);
+   IF EXISTS(SELECT 1 FROM public.customer_payment_observations o WHERE o.transfer=p_uetr)
+      AND NOT EXISTS(SELECT 1 FROM public.customer_payment_observations o
+                     WHERE o.transfer=p_uetr AND o.payee_token IN (v_token, v_local_token, v_iban_token)) THEN
+     RAISE EXCEPTION 'related transfer payee does not match reported account' USING ERRCODE='42501';
+   END IF;
  END IF;
 
  PERFORM pg_advisory_xact_lock(hashtextextended('fraud-submit:' || actor, 106001));
@@ -102,7 +143,6 @@ BEGIN
    RAISE EXCEPTION 'fraud mark submission rate limit exceeded' USING ERRCODE='P0001';
  END IF;
 
- v_token := public.fraud_account_token(p_target, p_account);
  v_exp := v_now + (public.ipn_setting('fraud_mark_ttl_seconds') * interval '1 second');
 
  INSERT INTO public.fraud_marks(reporting_participant,target_participant,account_token,typology,evidence_sha256,related_uetr,submitted_at,expires_at)
@@ -115,21 +155,23 @@ REVOKE ALL ON FUNCTION public.gateway_fraud_mark_submit(text,text,text,text,text
 GRANT EXECUTE ON FUNCTION public.gateway_fraud_mark_submit(text,text,text,text,text,uuid) TO ipn_gateway,ipn_app;
 
 -- Only the original reporting institution may retract its own mark.
-CREATE FUNCTION public.gateway_fraud_mark_retract(actor text, p_mark_id uuid, p_reason text) RETURNS timestamptz
+CREATE FUNCTION public.gateway_fraud_mark_retract(actor text, p_mark_id uuid, p_reason text)
+RETURNS TABLE(retracted_at timestamptz, retraction_reason text)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE v_at timestamptz;
+#variable_conflict use_column
 BEGIN
- PERFORM public.gateway_assert_actor(actor);
+ PERFORM public.gateway_lock_actor(actor);
+ PERFORM public.gov_read_committed();
  IF p_reason NOT IN ('FALSE_POSITIVE','CUSTOMER_CLEARED','DUPLICATE','SUPERSEDED') THEN
    RAISE EXCEPTION 'invalid retraction reason' USING ERRCODE='22023';
  END IF;
- UPDATE public.fraud_marks
-   SET retracted_at=coalesce(retracted_at, clock_timestamp()),
-       retraction_reason=coalesce(retraction_reason, p_reason)
-   WHERE mark_id=p_mark_id AND reporting_participant=actor
-   RETURNING retracted_at INTO v_at;
+ RETURN QUERY
+ UPDATE public.fraud_marks f
+   SET retracted_at=coalesce(f.retracted_at, clock_timestamp()),
+       retraction_reason=coalesce(f.retraction_reason, p_reason)
+   WHERE f.mark_id=p_mark_id AND f.reporting_participant=actor
+   RETURNING f.retracted_at, f.retraction_reason;
  IF NOT FOUND THEN RAISE EXCEPTION 'fraud mark not found' USING ERRCODE='P0002'; END IF;
- RETURN v_at;
 END $$;
 REVOKE ALL ON FUNCTION public.gateway_fraud_mark_retract(text,uuid,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.gateway_fraud_mark_retract(text,uuid,text) TO ipn_gateway,ipn_app;
@@ -139,7 +181,8 @@ CREATE FUNCTION public.gateway_fraud_mark_dispute(actor text, p_mark_id uuid) RE
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE v_at timestamptz;
 BEGIN
- PERFORM public.gateway_assert_actor(actor);
+ PERFORM public.gateway_lock_actor(actor);
+ PERFORM public.gov_read_committed();
  UPDATE public.fraud_marks
    SET disputed_at=coalesce(disputed_at, clock_timestamp()),
        disputed_by=coalesce(disputed_by, actor)
@@ -176,7 +219,8 @@ DECLARE
  v_guard numeric := public.ipn_setting('fraud_mark_retraction_guard_percent');
  v_thresh integer := public.ipn_setting('fraud_mark_corroboration_threshold')::integer;
 BEGIN
- PERFORM public.gateway_assert_actor(actor);
+ PERFORM public.gateway_lock_actor(actor);
+ PERFORM public.gov_read_committed();
  IF NOT EXISTS(SELECT 1 FROM public.participants WHERE id=p_target) THEN
    RAISE EXCEPTION 'unknown target participant' USING ERRCODE='22023';
  END IF;
@@ -191,27 +235,35 @@ BEGIN
 
  v_token := public.fraud_account_token(p_target, p_account);
 
- WITH reporter_health AS (
-   SELECT m.reporting_participant,
-          count(*) AS total_marks,
-          count(*) FILTER (WHERE m.retracted_at IS NOT NULL) AS retracted_marks
+ WITH active_raw AS (
+   SELECT m.reporting_participant, m.typology, m.related_uetr, m.submitted_at, m.disputed_at
    FROM public.fraud_marks m
-   GROUP BY m.reporting_participant
- ),
- active AS (
-   SELECT m.reporting_participant, m.typology, m.related_uetr, m.submitted_at, m.disputed_at,
-          (coalesce(h.total_marks,0) >= 4 AND (coalesce(h.retracted_marks,0) * 100.0 / h.total_marks) > v_guard) AS downgraded
-   FROM public.fraud_marks m
-   LEFT JOIN reporter_health h ON h.reporting_participant = m.reporting_participant
    WHERE m.target_participant = p_target
      AND m.account_token = v_token
      AND m.retracted_at IS NULL
      AND m.expires_at > v_now
+ ),
+ reporter_health AS (
+   SELECT m.reporting_participant,
+          count(*) AS total_marks,
+          count(*) FILTER (WHERE m.retracted_at IS NOT NULL OR m.disputed_at IS NOT NULL) AS flagged_marks
+   FROM public.fraud_marks m
+   WHERE m.reporting_participant IN (SELECT DISTINCT ar.reporting_participant FROM active_raw ar)
+   GROUP BY m.reporting_participant
+ ),
+ active AS (
+   SELECT ar.reporting_participant, ar.typology, ar.related_uetr, ar.submitted_at, ar.disputed_at,
+          (coalesce(h.total_marks,0) >= 4 AND (coalesce(h.flagged_marks,0) * 100.0 / h.total_marks) > v_guard) AS downgraded
+   FROM active_raw ar
+   LEFT JOIN reporter_health h ON h.reporting_participant = ar.reporting_participant
  )
  SELECT count(DISTINCT a.reporting_participant)::integer,
         count(DISTINCT a.reporting_participant) FILTER (WHERE NOT a.downgraded AND a.disputed_at IS NULL)::integer,
         coalesce(array_agg(DISTINCT a.typology ORDER BY a.typology), ARRAY[]::text[]),
-        EXISTS(SELECT 1 FROM active a2 JOIN public.iso_recall_cases r ON r.original_uetr = a2.related_uetr WHERE r.reason='FRAD' AND NOT a2.downgraded),
+        EXISTS(SELECT 1 FROM active a2
+               JOIN public.iso_recall_cases r ON r.original_uetr = a2.related_uetr
+               JOIN public.iso_recall_resolutions rr ON rr.original_uetr = r.original_uetr AND rr.outcome = 'CNCL'
+               WHERE r.reason='FRAD' AND NOT a2.downgraded AND a2.disputed_at IS NULL),
         max(a.submitted_at)
  INTO v_active_reporters, v_trusted_reporters, v_typos, v_frad, v_latest
  FROM active a;
