@@ -284,6 +284,12 @@ public final class JdbcClearingStore {
             case "P3405" -> "transfer_limit";
             case "P3406" -> "transfer_not_found";
             case "P3407" -> "decision_conflict";
+            case "P3701" -> "same_sponsor_not_allowed";
+            case "P3702" -> "indirect_not_sponsored";
+            case "P3703" -> "indirect_unavailable";
+            case "P3704" -> "indirect_transfer_limit";
+            case "P3705" -> "indirect_daily_limit";
+            case "P3706" -> "sponsor_exposure_limit";
             default -> null;
         };
         if (code != null) throw new ClearingException(code, e);

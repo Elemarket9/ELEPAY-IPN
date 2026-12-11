@@ -61,6 +61,10 @@ public final class DeveloperIntegration {
                 case FRAUD_MARK_RETRACT -> "Mark UUID and retraction reason; reporting institution only";
                 case FRAUD_MARK_DISPUTE -> "Mark UUID; target account-servicing institution disputes mark";
                 case FRAUD_MARK_QUERY -> "Target participant and account ref; privacy-preserving aggregated risk tier";
+                case SPONSOR_INDIRECT_LIST -> "Body 0; own sponsored indirect institutions and daily usage";
+                case SPONSOR_INDIRECT_SUSPEND -> "Indirect institution ID; scoped suspension without suspending sponsor";
+                case SPONSOR_INDIRECT_RESUME -> "Indirect institution ID; resumes own suspended indirect institution";
+                case SPONSOR_INDIRECT_LIMITS -> "Indirect ID, per-transfer limit and daily limit; updates sub-limits";
             };
             rows.add("{\"method\":\"POST\",\"path\":\""+op.path()+"\",\"operation\":\""+op.code()+"\",\"description\":\""+description+"\"}");
         }
