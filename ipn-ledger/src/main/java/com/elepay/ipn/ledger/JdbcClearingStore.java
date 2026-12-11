@@ -268,8 +268,8 @@ public final class JdbcClearingStore {
                 do {
                     moved = transact(false, c -> one(c, "SELECT project_all_participant_events(NULL)", rs -> rs.getInt(1)));
                 } while (moved > 0);
-            } catch (SQLException readOnly) {
-                if (!"25006".equals(readOnly.getSQLState())) throw readOnly;
+            } catch (SQLException ex) {
+                if (!"25006".equals(ex.getSQLState()) && !"42501".equals(ex.getSQLState())) throw ex;
             }
         }
         return transact(true, Settings.Key.RECOVERY_STATEMENT_TIMEOUT_MS, Reconciliation::check);
