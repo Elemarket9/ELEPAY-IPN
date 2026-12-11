@@ -68,7 +68,7 @@ public final class ParticipantProtocol {
                 if(!"-".equals(parts[3])){
                     byte[] noteBytes=Base64.getDecoder().decode(parts[3]);
                     String note=new String(noteBytes,StandardCharsets.UTF_8);
-                    if(!java.util.Arrays.equals(noteBytes,note.getBytes(StandardCharsets.UTF_8))||note.length()>512
+                    if(!java.util.Arrays.equals(noteBytes,note.getBytes(StandardCharsets.UTF_8))||note.length()>ProtocolLimits.MAX_DISPUTE_NOTE_CHARS
                         ||note.codePoints().anyMatch(Character::isISOControl))
                         throw new IllegalArgumentException("evidence note");
                 }

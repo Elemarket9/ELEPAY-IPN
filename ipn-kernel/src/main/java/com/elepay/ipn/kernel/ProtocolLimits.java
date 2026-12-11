@@ -33,4 +33,6 @@ public final class ProtocolLimits {
     public static final int MAX_JOURNAL_SHARD = 63;
     /** Largest encoded scheme-authority key attestation, in characters (also enforced by the database, V039). */
     public static final int MAX_ATTESTATION_CHARS = 16384;
+    /** Largest dispute evidence reference note, in characters (also enforced by the database, V105). */
+    public static final int MAX_DISPUTE_NOTE_CHARS = 512;
 }

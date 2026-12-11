@@ -170,6 +170,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `liquidity_critical_utilisation_percent` | 90 | 2–99 | Utilisation percentage of funded opening balance that triggers a CRITICAL liquidity alert (V104). |
 | `liquidity_alert_cooldown_seconds` | 60 | 0–3600 | Minimum cooldown in seconds before de-escalating a predictive liquidity alert severity; escalations fire immediately (V104). |
 | `liquidity_webhook_lease_seconds` | 30 | 5–600 | Default lease duration in seconds for real-time liquidity alert webhook delivery workers (V104). |
+| `liquidity_webhook_max_retry_seconds` | 86400 | 60–604800 | Maximum backoff retry delay in seconds accepted by `liquidity_outbox_nack` (V108). |
 | `dispute_sla_seconds` | 86400 | 60–2592000 | Default SLA response deadline in seconds for non-fraud interbank recall/dispute cases (V105). |
 | `dispute_fraud_sla_seconds` | 14400 | 60–604800 | Accelerated SLA response deadline in seconds for fraud (FRAD) recall/dispute cases (V105). |
 | `dispute_evidence_retention_seconds` | 157680000 | 2592000–315360000 | Retention period in seconds for dispute evidence reference notes before erasure (V105, Act 843). |
@@ -180,6 +181,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `fraud_mark_submit_per_hour_limit` | 100 | 1–10000 | Maximum interbank fraud marks one institution may submit per hour (V106). |
 | `fraud_mark_query_per_minute_limit` | 60 | 1–10000 | Maximum interbank fraud-mark lookups one institution may perform per minute (V106 anti-harvesting). |
 | `fraud_mark_retraction_guard_percent` | 25 | 5–100 | Retraction percentage above which a reporting institution is downgraded to ADVISORY-only until reviewed (V106 false-accusation safeguard). |
+| `fraud_mark_retraction_min_sample` | 4 | 1–1000 | Minimum total fraud marks filed by a reporting institution before the retraction/dispute guard ratio downgrades it (V108). |
 | `indirect_default_per_transfer_ghs` | 10000 GHS | 1–100000000 | Default per-transfer limit for newly registered indirect institutions (V107). |
 | `indirect_default_daily_limit_ghs` | 1000000 GHS | 1–1000000000 | Default daily limit for newly registered indirect institutions (V107). |
 | `sponsor_default_aggregate_exposure_ghs` | 5000000 GHS | 1–1000000000 | Default aggregate daily indirect-participant exposure cap per direct sponsor when no custom policy is set (V107). |
