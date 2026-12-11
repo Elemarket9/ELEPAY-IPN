@@ -457,6 +457,8 @@ public final class NativeParticipantApi {
             try(var r=p.executeQuery()){r.next();return new Reply(201,"{\"originalUetr\":"+quote(uetr.toString())+",\"sequence\":"+r.getLong(1)+"}",uetr);}
         }catch(SQLException e){
             if("P0002".equals(e.getSQLState()))return missing();
+            if("23514".equals(e.getSQLState()))return new Reply(409,"{\"error\":\"dispute_already_resolved\"}",uetr);
+            if("P0001".equals(e.getSQLState()))return new Reply(429,"{\"error\":\"evidence_limit_reached\"}",uetr);
             throw e;
         }
     }
@@ -482,13 +484,13 @@ public final class NativeParticipantApi {
         return new Reply(200,out.append("]}").toString(),uetr);
     }
     private Reply disputeEscalate(String actor,UUID uetr,String reason)throws SQLException{
-        try(var c=source.getConnection();var p=c.prepareStatement("SELECT gateway_dispute_escalate(?,?,?)")){
+        try(var c=source.getConnection();var p=c.prepareStatement("SELECT * FROM gateway_dispute_escalate(?,?,?)")){
             p.setQueryTimeout(Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,uetr);p.setString(3,reason);
             try(var r=p.executeQuery()){
                 r.next();
                 return new Reply(200,"{\"originalUetr\":"+quote(uetr.toString())
-                    +",\"escalatedAt\":"+quote(r.getObject(1,java.time.OffsetDateTime.class).toInstant().toString())
-                    +",\"reason\":"+quote(reason)+"}",uetr);
+                    +",\"escalatedAt\":"+quote(r.getObject("escalated_at",java.time.OffsetDateTime.class).toInstant().toString())
+                    +",\"reason\":"+quote(r.getString("escalation_reason"))+"}",uetr);
             }
         }catch(SQLException e){
             if("P0002".equals(e.getSQLState()))return missing();

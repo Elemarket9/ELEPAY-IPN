@@ -10,7 +10,9 @@ INSERT INTO public.ipn_settings(key,value,unit,min_value,max_value,description) 
  ('dispute_evidence_retention_seconds',157680000,'seconds',2592000,315360000,
   'Retention period in seconds for dispute evidence reference notes before erasure (V105, Act 843).'),
  ('dispute_overdue_sweep_batch',100,'count',1,1000,
-  'Maximum overdue interbank recall/dispute cases escalated per sweep pass (V105).')
+  'Maximum overdue interbank recall/dispute cases escalated per sweep pass (V105).'),
+ ('dispute_max_evidence_items',50,'count',1,1000,
+  'Maximum hash-bound evidence items permitted per interbank dispute case (V105).')
 ON CONFLICT (key) DO NOTHING;
 
 -- Expand ISO 20022 camt.029 RJCR rejection reason codes beyond AGNT while keeping CNCL/PDCR rules intact.
@@ -31,6 +33,24 @@ CREATE TABLE public.dispute_case_deadlines(
 CREATE INDEX dispute_case_deadlines_open ON public.dispute_case_deadlines(response_deadline_at) WHERE escalated_at IS NULL;
 CREATE TRIGGER dispute_case_deadlines_no_delete BEFORE DELETE OR TRUNCATE ON public.dispute_case_deadlines
  FOR EACH STATEMENT EXECUTE FUNCTION public.deny_journal_mutation();
+
+CREATE FUNCTION public.dispute_case_deadlines_guard_update() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF NEW.original_uetr <> OLD.original_uetr OR NEW.response_deadline_at <> OLD.response_deadline_at THEN
+   RAISE EXCEPTION 'dispute deadline core fields are immutable' USING ERRCODE='P0001';
+ END IF;
+ IF OLD.escalated_at IS NOT NULL AND (
+      NEW.escalated_at IS DISTINCT FROM OLD.escalated_at
+      OR NEW.escalated_by IS DISTINCT FROM OLD.escalated_by
+      OR NEW.escalation_reason IS DISTINCT FROM OLD.escalation_reason) THEN
+   RAISE EXCEPTION 'dispute escalation is immutable once recorded' USING ERRCODE='P0001';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.dispute_case_deadlines_guard_update() FROM PUBLIC;
+CREATE TRIGGER dispute_case_deadlines_immutable_update BEFORE UPDATE ON public.dispute_case_deadlines
+ FOR EACH ROW EXECUTE FUNCTION public.dispute_case_deadlines_guard_update();
 
 -- Backfill any pre-existing recall cases.
 INSERT INTO public.dispute_case_deadlines(original_uetr,response_deadline_at)
@@ -70,6 +90,21 @@ CREATE INDEX dispute_evidence_submitted ON public.dispute_evidence(submitted_at)
 CREATE TRIGGER dispute_evidence_no_delete BEFORE DELETE OR TRUNCATE ON public.dispute_evidence
  FOR EACH STATEMENT EXECUTE FUNCTION public.deny_journal_mutation();
 
+CREATE FUNCTION public.dispute_evidence_guard_update() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF NEW.original_uetr <> OLD.original_uetr OR NEW.sequence <> OLD.sequence
+    OR NEW.submitted_by <> OLD.submitted_by OR NEW.evidence_type <> OLD.evidence_type
+    OR NEW.content_sha256 <> OLD.content_sha256 OR NEW.submitted_at <> OLD.submitted_at
+    OR OLD.erased_at IS NOT NULL OR NEW.erased_at IS NULL OR NEW.reference_note IS NOT NULL THEN
+   RAISE EXCEPTION 'dispute evidence is immutable except one-time note erasure' USING ERRCODE='P0001';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.dispute_evidence_guard_update() FROM PUBLIC;
+CREATE TRIGGER dispute_evidence_immutable_update BEFORE UPDATE ON public.dispute_evidence
+ FOR EACH ROW EXECUTE FUNCTION public.dispute_evidence_guard_update();
+
 REVOKE ALL ON public.dispute_case_deadlines,public.dispute_evidence FROM PUBLIC,ipn_app,ipn_gateway;
 GRANT SELECT ON public.dispute_case_deadlines,public.dispute_evidence TO ipn_recovery_reader;
 
@@ -78,9 +113,12 @@ CREATE FUNCTION public.dispute_escalate_overdue(p_limit integer) RETURNS integer
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
  lim integer := least(greatest(coalesce(p_limit, public.ipn_setting('dispute_overdue_sweep_batch')::integer), 1), 1000);
- moved integer;
+ rec record;
+ moved integer := 0;
 BEGIN
- WITH overdue AS (
+ PERFORM public.ipn_exclusive_service_role('ipn_app');
+ PERFORM public.gov_read_committed();
+ FOR rec IN
    SELECT d.original_uetr
    FROM public.dispute_case_deadlines d
    WHERE d.escalated_at IS NULL
@@ -89,12 +127,15 @@ BEGIN
    ORDER BY d.response_deadline_at, d.original_uetr
    LIMIT lim
    FOR UPDATE OF d SKIP LOCKED
- )
- UPDATE public.dispute_case_deadlines d
-   SET escalated_at=clock_timestamp(), escalated_by='SYSTEM_SLA', escalation_reason='SLA_BREACHED'
-   FROM overdue o
-   WHERE d.original_uetr=o.original_uetr;
- GET DIAGNOSTICS moved = ROW_COUNT;
+ LOOP
+   PERFORM public.lock_ipn_transfer(rec.original_uetr);
+   IF NOT EXISTS(SELECT 1 FROM public.iso_recall_resolutions r WHERE r.original_uetr=rec.original_uetr AND r.outcome<>'PDCR') THEN
+     UPDATE public.dispute_case_deadlines d
+       SET escalated_at=clock_timestamp(), escalated_by='SYSTEM_SLA', escalation_reason='SLA_BREACHED'
+       WHERE d.original_uetr=rec.original_uetr AND d.escalated_at IS NULL;
+     IF FOUND THEN moved := moved + 1; END IF;
+   END IF;
+ END LOOP;
  RETURN moved;
 END $$;
 REVOKE ALL ON FUNCTION public.dispute_escalate_overdue(integer) FROM PUBLIC;
@@ -162,14 +203,23 @@ CREATE FUNCTION public.gateway_dispute_evidence_submit(
  actor text, p_uetr uuid, p_type text, p_sha256 text, p_note text
 ) RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE next_seq bigint;
+DECLARE next_seq bigint; v_cap bigint;
 BEGIN
- PERFORM public.gateway_assert_actor(actor);
+ PERFORM public.gateway_lock_actor(actor);
+ PERFORM public.gov_read_committed();
+ PERFORM public.lock_ipn_transfer(p_uetr);
  PERFORM 1 FROM public.iso_recall_cases c
    WHERE c.original_uetr=p_uetr AND (c.requester=actor OR c.recipient=actor) FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'dispute not found' USING ERRCODE='P0002'; END IF;
+ IF EXISTS(SELECT 1 FROM public.iso_recall_resolutions r WHERE r.original_uetr=p_uetr AND r.outcome<>'PDCR') THEN
+   RAISE EXCEPTION 'dispute already resolved' USING ERRCODE='23514';
+ END IF;
  PERFORM 1 FROM public.dispute_case_deadlines WHERE original_uetr=p_uetr FOR UPDATE;
+ v_cap := public.ipn_setting('dispute_max_evidence_items')::bigint;
  SELECT coalesce(max(sequence),0)+1 INTO next_seq FROM public.dispute_evidence WHERE original_uetr=p_uetr;
+ IF next_seq > v_cap THEN
+   RAISE EXCEPTION 'dispute evidence limit reached' USING ERRCODE='P0001';
+ END IF;
  INSERT INTO public.dispute_evidence(original_uetr,sequence,submitted_by,evidence_type,content_sha256,reference_note)
  VALUES(p_uetr,next_seq,actor,p_type,p_sha256,p_note);
  RETURN next_seq;
@@ -189,33 +239,37 @@ BEGIN
  SELECT e.sequence,e.submitted_by,e.evidence_type,e.content_sha256,e.reference_note,e.submitted_at
  FROM public.dispute_evidence e
  WHERE e.original_uetr=p_uetr
- ORDER BY e.sequence;
+ ORDER BY e.sequence
+ LIMIT public.ipn_setting('event_page_limit')::integer;
 END $$;
 REVOKE ALL ON FUNCTION public.gateway_dispute_evidence_list(text,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.gateway_dispute_evidence_list(text,uuid) TO ipn_gateway,ipn_app;
 
 -- Party-initiated escalation of an unresolved dispute case.
-CREATE FUNCTION public.gateway_dispute_escalate(actor text, p_uetr uuid, p_reason text) RETURNS timestamptz
+CREATE FUNCTION public.gateway_dispute_escalate(actor text, p_uetr uuid, p_reason text)
+RETURNS TABLE(escalated_at timestamptz, escalation_reason text)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE v_at timestamptz;
+#variable_conflict use_column
 BEGIN
- PERFORM public.gateway_assert_actor(actor);
+ PERFORM public.gateway_lock_actor(actor);
+ PERFORM public.gov_read_committed();
  IF p_reason NOT IN ('SLA_BREACHED','FRAUD_ESCALATION','EVIDENCE_DISPUTED','OPERATOR_REVIEW') THEN
    RAISE EXCEPTION 'invalid escalation reason' USING ERRCODE='22023';
  END IF;
+ PERFORM public.lock_ipn_transfer(p_uetr);
  IF NOT EXISTS(SELECT 1 FROM public.iso_recall_cases c WHERE c.original_uetr=p_uetr AND (c.requester=actor OR c.recipient=actor)) THEN
    RAISE EXCEPTION 'dispute not found' USING ERRCODE='P0002';
  END IF;
  IF EXISTS(SELECT 1 FROM public.iso_recall_resolutions r WHERE r.original_uetr=p_uetr AND r.outcome<>'PDCR') THEN
    RAISE EXCEPTION 'dispute already resolved' USING ERRCODE='23514';
  END IF;
+ RETURN QUERY
  UPDATE public.dispute_case_deadlines d
    SET escalated_at=coalesce(d.escalated_at, clock_timestamp()),
        escalated_by=coalesce(d.escalated_by, actor),
        escalation_reason=coalesce(d.escalation_reason, p_reason)
    WHERE d.original_uetr=p_uetr
-   RETURNING d.escalated_at INTO STRICT v_at;
- RETURN v_at;
+   RETURNING d.escalated_at, d.escalation_reason;
 END $$;
 REVOKE ALL ON FUNCTION public.gateway_dispute_escalate(text,uuid,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.gateway_dispute_escalate(text,uuid,text) TO ipn_gateway,ipn_app;
