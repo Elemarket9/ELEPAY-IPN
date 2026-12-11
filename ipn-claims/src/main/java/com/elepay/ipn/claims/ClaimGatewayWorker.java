@@ -63,7 +63,7 @@ public final class ClaimGatewayWorker{
         }
     }
     public Result runOnce(int limit)throws SQLException{
-        if(limit<1||limit>100)throw new IllegalArgumentException("claim gateway page");
+        if(limit<1||limit>Settings.Key.CLAIM_GATEWAY_BATCH.max())throw new IllegalArgumentException("claim gateway page");
         record Item(String actor,UUID request,String operation){}
         var items=new ArrayList<Item>();
         try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM public.claim_gateway_pending(?)")){
@@ -228,8 +228,8 @@ public final class ClaimGatewayWorker{
         try(var in=Files.newInputStream(config,LinkOption.NOFOLLOW_LINKS)){p.load(in);}
         var anchor=TrustAnchor.load(PlatformClaimService.req(p,"anchor.key.id"),Path.of(PlatformClaimService.req(p,"anchor.pq.file")),
             Path.of(PlatformClaimService.req(p,"anchor.ec.file")));
-        int maxLimit=Math.min(100,(int)Settings.Key.CLAIM_GATEWAY_BATCH.max());
-        int limit=PlatformClaimService.integerOrDefault(p,"page.size",Math.min(100,Settings.getInt(Settings.Key.CLAIM_GATEWAY_BATCH)),1,maxLimit);
+        int maxLimit=(int)Settings.Key.CLAIM_GATEWAY_BATCH.max();
+        int limit=PlatformClaimService.integerOrDefault(p,"page.size",Settings.getInt(Settings.Key.CLAIM_GATEWAY_BATCH),1,maxLimit);
         int poll=PlatformClaimService.integerOrDefault(p,"poll.millis",Settings.getInt(Settings.Key.CLAIM_GATEWAY_POLL_MS),
             (int)Settings.Key.CLAIM_GATEWAY_POLL_MS.min(),(int)Settings.Key.CLAIM_GATEWAY_POLL_MS.max());
         Thread main=Thread.currentThread();

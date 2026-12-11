@@ -16,7 +16,7 @@ public final class PlatformFxWorker{
     }
     public record Result(int examined,int recorded,int unavailable){}
     public Result runOnce(String partnerId,ClaimFxQuote.Partner partner,int limit)throws Exception{
-        if(partnerId==null||!partnerId.matches("FXP-[A-Z0-9-]{1,28}")||limit<1||limit>100)throw new IllegalArgumentException("FX worker scope");
+        if(partnerId==null||!partnerId.matches("FXP-[A-Z0-9-]{1,28}")||limit<1||limit>Settings.Key.CLAIM_FX_BATCH.max())throw new IllegalArgumentException("FX worker scope");
         var requests=new ArrayList<ClaimFxQuote.Request>();
         try(var c=db.getConnection()){
             domain.requireDatabase(c);
@@ -53,8 +53,8 @@ public final class PlatformFxWorker{
         var anchor=TrustAnchor.load(PlatformClaimService.req(p,"anchor.key.id"),Path.of(PlatformClaimService.req(p,"anchor.pq.file")),
             Path.of(PlatformClaimService.req(p,"anchor.ec.file")));
         String partner=PlatformClaimService.req(p,"partner.id");
-        int maxLimit=Math.min(100,(int)Settings.Key.CLAIM_FX_BATCH.max());
-        int limit=PlatformClaimService.integerOrDefault(p,"page.size",Math.min(100,Settings.getInt(Settings.Key.CLAIM_FX_BATCH)),1,maxLimit);
+        int maxLimit=(int)Settings.Key.CLAIM_FX_BATCH.max();
+        int limit=PlatformClaimService.integerOrDefault(p,"page.size",Settings.getInt(Settings.Key.CLAIM_FX_BATCH),1,maxLimit);
         int poll=PlatformClaimService.integerOrDefault(p,"poll.millis",Settings.getInt(Settings.Key.CLAIM_FX_POLL_MS),
             (int)Settings.Key.CLAIM_FX_POLL_MS.min(),(int)Settings.Key.CLAIM_FX_POLL_MS.max());
         int timeout=PlatformClaimService.integerOrDefault(p,"partner.timeout.seconds",Settings.getInt(Settings.Key.CLAIM_FX_TIMEOUT_SECONDS),

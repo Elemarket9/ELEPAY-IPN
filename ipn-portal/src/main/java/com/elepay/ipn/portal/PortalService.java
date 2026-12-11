@@ -30,14 +30,13 @@ import java.util.regex.Pattern;
  */
 public final class PortalService {
     private PortalService(){}
-    private static final int MAX_REPLY=2*1024*1024;
     private static final int MAX_COMMAND=2048;
     private static final int MIN_KDF=600_000;
     static final String CONTENT_SECURITY_POLICY=
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "+
         "img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     private static int maxReplyBytes(){
-        return Math.max(MAX_REPLY,Settings.getInt(Settings.Key.CLIENT_MAX_REPLY_BYTES));
+        return Settings.getInt(Settings.Key.PORTAL_MAX_REPLY_BYTES);
     }
     private static int maxBatchBytes(){
         return Math.max(65536,PlatformPayoutClient.maxBatchItems()*656);
@@ -763,15 +762,19 @@ public final class PortalService {
     }
     /** Bounded-TTL, per-instance peppered digest cache for verified staff credentials. Never stores plaintext passwords. */
     static final class VerifiedCredentialCache {
-        static final int MAX_ENTRIES=1024;
+        static final int MAX_ENTRIES=(int)Settings.Key.PORTAL_AUTH_CACHE_MAX_ENTRIES.defaultValue();
         private record CacheEntry(byte[] policyDigest,byte[] credentialDigest,Instant expiresAt){}
         private final long ttlSeconds;
+        private final int maxEntries;
         private final Clock clock;
         private final byte[] pepper=new byte[32];
         private final ConcurrentHashMap<String,CacheEntry> entries=new ConcurrentHashMap<>();
-        VerifiedCredentialCache(){this(Settings.get(Settings.Key.PORTAL_AUTH_CACHE_TTL_SECONDS),Clock.systemUTC());}
+        VerifiedCredentialCache(){this(Settings.get(Settings.Key.PORTAL_AUTH_CACHE_TTL_SECONDS),Settings.getInt(Settings.Key.PORTAL_AUTH_CACHE_MAX_ENTRIES),Clock.systemUTC());}
         VerifiedCredentialCache(long ttlSeconds,Clock clock){
-            this.ttlSeconds=ttlSeconds;this.clock=Objects.requireNonNull(clock);
+            this(ttlSeconds,Settings.getInt(Settings.Key.PORTAL_AUTH_CACHE_MAX_ENTRIES),clock);
+        }
+        VerifiedCredentialCache(long ttlSeconds,int maxEntries,Clock clock){
+            this.ttlSeconds=ttlSeconds;this.maxEntries=Math.max(1,maxEntries);this.clock=Objects.requireNonNull(clock);
             RANDOM.nextBytes(pepper);
         }
         byte[] digest(String fingerprint,byte[] policyDigest,byte[] rawCredential)throws GeneralSecurityException{
@@ -801,9 +804,9 @@ public final class PortalService {
             Instant candidate=now.plusSeconds(ttlSeconds);
             Instant expiresAt=candidate.isBefore(validUntil)?candidate:validUntil;
             if(!now.isBefore(expiresAt))return;
-            if(entries.size()>=MAX_ENTRIES&&!entries.containsKey(fingerprint)){
+            if(entries.size()>=maxEntries&&!entries.containsKey(fingerprint)){
                 entries.entrySet().removeIf(e->!now.isBefore(e.getValue().expiresAt));
-                if(entries.size()>=MAX_ENTRIES){
+                if(entries.size()>=maxEntries){
                     String oldestKey=null;Instant oldest=null;
                     for(var e:entries.entrySet()){
                         if(oldest==null||e.getValue().expiresAt.isBefore(oldest)){
