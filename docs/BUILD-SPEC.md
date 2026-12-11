@@ -24,7 +24,7 @@
 | §6 Fraud marks (`/v1/fraud/marks`) | **Not started** | Rule-based customer alerts and a mandatory sender-review gate exist (V031–V033). |
 | §7 Automated quarantine / fraud hub | **Partial** | Trusted security monitor with scoped automatic pause; bounded graph risk rules; dual-control recovery. No 30-day velocity baseline, no measured 120 ms scoring. |
 | Request to Pay (`pain.013` / `pain.014`) | **Partial** | Clearing-side linkage of RTP to credits; no merchant KYB. |
-| Case manager / disputes | **Partial** | Non-financial `camt.056` / `camt.029` case intake only. |
+| Case manager / disputes | **Built (development, V007/V008/V105)** | Non-financial `camt.056` / `camt.029` recall lifecycle (expanded ISO `RJCR` codes), linked `FOCR` `pacs.004` returns without mutating finalized ledger entries, configurable SLA deadlines (`dispute_sla_seconds` / `dispute_fraud_sla_seconds`) with automated overdue escalation, party-scoped hash-bound evidence exchange, and signed gateway routes (`/v1/disputes/*`). |
 | GhIPSS bridge | **Not started** | — |
 | HSM | **Partial** | PKCS#11 adapter for response signing only; not validated on hardware. Participant and authority keys are software keys. |
 | Striped positions (V047, not in the original spec) | **Built (development)** | Each participant's balance is held in 1–64 stripes set by the owner (`ipn_set_position_stripes`); reserves take any free stripe and rebalance in ascending order only when short; daily quota is striped the same way. Tested with 64 threads on one hot participant: no deadlocks, exact conservation, per-stripe reconciliation; the witness stays silent under 50-thread load. |

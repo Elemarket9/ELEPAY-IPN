@@ -50,8 +50,33 @@ public final class ParticipantProtocol {
                 if(!waitSeconds(value))throw new IllegalArgumentException("wait");
             }
             case "ipn.status","ipn.delivery","ipn.finality","ipn.customer.review.status","ipn.settlement.proof","ipn.claim.local.dispatch",
-                 "ipn.claim.result","ipn.claim.status" -> {
+                 "ipn.claim.result","ipn.claim.status","ipn.disputes.get","ipn.disputes.evidence.list" -> {
                 if(!UUID.fromString(value).toString().equals(value))throw new IllegalArgumentException("uuid");
+            }
+            case "ipn.disputes.list" -> { // "0" or canonical ISO-8601 instant cursor
+                if(!"0".equals(value)){
+                    try{if(!java.time.Instant.parse(value).toString().equals(value))throw new IllegalArgumentException("cursor");}
+                    catch(java.time.DateTimeException e){throw new IllegalArgumentException("cursor",e);}
+                }
+            }
+            case "ipn.disputes.evidence.submit" -> { // uetr|type|sha256|base64NoteOrDash
+                String[] parts=value.split("\\|",-1);
+                if(parts.length!=4||!UUID.fromString(parts[0]).toString().equals(parts[0])
+                    ||!Set.of("POLICE_REPORT","CUSTOMER_AFFIDAVIT","BENEFICIARY_STATEMENT","TRANSACTION_LOG","FRAUD_ANALYSIS","RETURN_RECEIPT").contains(parts[1])
+                    ||!parts[2].matches("[0-9a-f]{64}"))
+                    throw new IllegalArgumentException("evidence");
+                if(!"-".equals(parts[3])){
+                    byte[] noteBytes=Base64.getDecoder().decode(parts[3]);
+                    String note=new String(noteBytes,StandardCharsets.UTF_8);
+                    if(!java.util.Arrays.equals(noteBytes,note.getBytes(StandardCharsets.UTF_8))||note.length()>512)
+                        throw new IllegalArgumentException("evidence note");
+                }
+            }
+            case "ipn.disputes.escalate" -> { // uetr|reason
+                String[] parts=value.split("\\|",-1);
+                if(parts.length!=2||!UUID.fromString(parts[0]).toString().equals(parts[0])
+                    ||!Set.of("SLA_BREACHED","FRAUD_ESCALATION","EVIDENCE_DISPUTED","OPERATOR_REVIEW").contains(parts[1]))
+                    throw new IllegalArgumentException("escalation");
             }
             case "ipn.events","ipn.customer.alerts" -> {
                 if(!value.matches("0|[1-9][0-9]{0,18}")||Long.parseLong(value)<0)

@@ -170,6 +170,10 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `liquidity_critical_utilisation_percent` | 90 | 2–99 | Utilisation percentage of funded opening balance that triggers a CRITICAL liquidity alert (V104). |
 | `liquidity_alert_cooldown_seconds` | 60 | 0–3600 | Minimum cooldown in seconds before de-escalating a predictive liquidity alert severity; escalations fire immediately (V104). |
 | `liquidity_webhook_lease_seconds` | 30 | 5–600 | Default lease duration in seconds for real-time liquidity alert webhook delivery workers (V104). |
+| `dispute_sla_seconds` | 86400 | 60–2592000 | Default SLA response deadline in seconds for non-fraud interbank recall/dispute cases (V105). |
+| `dispute_fraud_sla_seconds` | 14400 | 60–604800 | Accelerated SLA response deadline in seconds for fraud (FRAD) recall/dispute cases (V105). |
+| `dispute_evidence_retention_seconds` | 157680000 | 2592000–315360000 | Retention period in seconds for dispute evidence reference notes before erasure (V105, Act 843). |
+| `dispute_overdue_sweep_batch` | 100 | 1–1000 | Maximum overdue interbank recall/dispute cases escalated per sweep pass (V105). |
 | `liquidity_alert_utilisation_percent` | 75 | 1–99 | Warn a bank when this share of its funded opening balance is in use (reserved or paid out). With 75, a bank funded with 1,000 GHS is warned below 250 GHS available. The owner-set absolute minimum in native_liquidity_threshold applies too; the higher floor wins. |
 | `scheme_fee_fixed_ghs` | 0 | 0–100 | Fixed scheme fee accrued to the sending bank for each settled payment. 0 until the rulebook sets the tariff. A billing record only; balances are not debited. |
 | `scheme_fee_basis_points` | 0 | 0–100 | Scheme fee rate on each settled payment's amount, in hundredths of a percent, added to the fixed fee. 0 until the rulebook sets the tariff. |

@@ -39,7 +39,12 @@ public final class ParticipantClient {
         CLAIM_CREDIT("/v1/claims/credit","ipn.claim.credit.submit"),
         CLAIM_RESULT("/v1/claims/result","ipn.claim.result"),
         CLAIM_LOCAL_DISPATCH("/v1/claims/local-dispatch","ipn.claim.local.dispatch"),
-        CLAIM_STATUS("/v1/claims/status","ipn.claim.status");
+        CLAIM_STATUS("/v1/claims/status","ipn.claim.status"),
+        DISPUTES_LIST("/v1/disputes/list","ipn.disputes.list"),
+        DISPUTES_GET("/v1/disputes/get","ipn.disputes.get"),
+        DISPUTES_EVIDENCE_SUBMIT("/v1/disputes/evidence","ipn.disputes.evidence.submit"),
+        DISPUTES_EVIDENCE_LIST("/v1/disputes/evidence/list","ipn.disputes.evidence.list"),
+        DISPUTES_ESCALATE("/v1/disputes/escalate","ipn.disputes.escalate");
         private final String path, code;
         Operation(String path,String code){this.path=path;this.code=code;}
         public String path(){return path;}
