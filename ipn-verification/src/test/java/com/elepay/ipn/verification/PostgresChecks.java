@@ -187,7 +187,7 @@ public final class PostgresChecks {
                +"WHERE n.nspname='public' AND p.prosrc ~* 'pg_notify|\\mNOTIFY\\M'")){
             while(r.next())found.add(r.getString(1)+(r.getBoolean(2)?" (trigger)":""));
         }
-        verify(found.equals(java.util.Set.of("authority_wake","clearing_wake_cop","gateway_wake")),"only after-commit wake functions notify: "+found);
+        verify(found.equals(java.util.Set.of("authority_wake","clearing_wake_cop","gateway_wake","liquidity_wake")),"only after-commit wake functions notify: "+found);
     }
 
     private void duplicate() throws Exception {
