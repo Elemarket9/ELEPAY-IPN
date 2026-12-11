@@ -58,7 +58,7 @@ public final class NativeClearingService {
             catch(Exception failure){failed=true;System.err.println("Payee dispatch deferred for "+actor+": "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
             try{for(int i=0;i<Settings.get(Settings.Key.CLEARING_REVIEW_BATCH)&&reviews.runOnce(actor);i++){progressed=true;}}
             catch(Exception failure){failed=true;System.err.println("Customer review deferred for "+actor+": "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
-            try{if(workers==0)for(int i=0;i<Settings.get(Settings.Key.CLEARING_PAYMENT_BATCH)&&dispatch.runOnce(actor);i++){progressed=true;}}
+            try{if(workers==0&&dispatch.runBatch(actor,Settings.getInt(Settings.Key.CLEARING_PAYMENT_BATCH))>0){progressed=true;}}
             catch(Exception failure){failed=true;System.err.println("Native dispatch deferred for "+actor+": "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));}
             return progressed&&!failed;
         };
@@ -88,10 +88,11 @@ public final class NativeClearingService {
             var running=new java.util.concurrent.atomic.AtomicBoolean(true);
             var loops=new java.util.ArrayList<Thread>();
             loops.add(startLane("control",actor,pass,running,alive,wakeups,stop,laneTelemetry,0));
+            int laneBatch=Math.max(1,Settings.getInt(Settings.Key.CLEARING_PAYMENT_BATCH)/Math.max(1,workers));
             for(int i=0;i<workers;i++){
                 var paymentDispatch=new NativeDispatch(db,new IsoProfile());
                 loops.add(startLane("payment-"+i,actor,()->{
-                    try{return paymentDispatch.runOnce(actor);}
+                    try{return paymentDispatch.runBatch(actor,laneBatch)>0;}
                     catch(Exception failure){System.err.println("Payment dispatch deferred: "+com.elepay.ipn.kernel.AuditLog.failureCode(failure));return false;}
                 },running,alive,wakeups,stop,laneTelemetry,i+1));
             }

@@ -28,7 +28,11 @@ public final class RecoveryChecks {
         check(checks.stream().anyMatch(x->x.control().equals("financial_role_separation")&&x.passed()),"financial authority separation verified");
         var initial=RecoveryCheckpoint.capture(reader);
         check(initial.equals(RecoveryCheckpoint.capture(reader)),"stable checkpoint");
+        var fastInitial=RecoveryCheckpoint.captureShardAnchor(reader);
+        check(fastInitial.equals(RecoveryCheckpoint.captureShardAnchor(reader))&&fastInitial.shards()==64,"stable fast shard checkpoint");
         try{RecoveryCheckpoint.capture(core);throw new AssertionError("core accepted as recovery reader");}
+        catch(java.security.GeneralSecurityException expected){/* denied */}
+        try{RecoveryCheckpoint.captureShardAnchor(core);throw new AssertionError("core accepted as fast recovery reader");}
         catch(java.security.GeneralSecurityException expected){/* denied */}
         try(var c=reader.getConnection();var s=c.createStatement()){
             expect("42501",()->s.execute("UPDATE positions SET available=0"));

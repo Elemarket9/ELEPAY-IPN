@@ -72,8 +72,9 @@ public final class IsoAccountReports {
                 Settings.applyStatementTimeout(c,Settings.Key.DB_STATEMENT_TIMEOUT_MS);
                 Position p=one(c,"""
                     SELECT p.opening,p.available,p.reserved,p.opened_at,
-                           coalesce(k.last_sequence,0) AS head,clock_timestamp() AS snapshot_time
-                    FROM positions p LEFT JOIN participant_event_cursor k ON k.recipient=p.participant
+                           coalesce((SELECT max(e.sequence) FROM participant_event e WHERE e.recipient=p.participant),0) AS head,
+                           clock_timestamp() AS snapshot_time
+                    FROM positions p
                     WHERE p.participant=?
                     """,r->new Position(r.getBigDecimal(1),r.getBigDecimal(2),r.getBigDecimal(3),
                         r.getObject(4,OffsetDateTime.class),r.getLong(5),r.getObject(6,OffsetDateTime.class)),actor);
@@ -121,8 +122,7 @@ public final class IsoAccountReports {
         if(p.opening().add(journalNet).compareTo(p.available().add(p.reserved()))!=0||
                 holds.compareTo(p.reserved())!=0)throw new ClearingException("report_ledger_mismatch");
         boolean bad=Boolean.TRUE.equals(one(c,"""
-            SELECT (SELECT count(*) FROM participant_event WHERE recipient=?)<>?
-            OR (SELECT coalesce(max(sequence),0) FROM participant_event WHERE recipient=?)<>?
+            SELECT (SELECT coalesce(max(sequence),0) FROM participant_event WHERE recipient=?)<>?
             OR EXISTS (
               SELECT 1 FROM journal j LEFT JOIN participant_event e ON e.recipient=? AND e.transfer=j.transfer
                 AND e.kind='TRANSFER_SETTLED'
@@ -133,7 +133,7 @@ public final class IsoAccountReports {
               WHERE e.recipient=? AND e.kind='TRANSFER_SETTLED' AND
                 (j.transfer IS NULL OR e.sender<>j.debit OR e.receiver<>j.credit OR e.amount<>j.amount)
             )
-            """,r->r.getBoolean(1),actor,p.head(),actor,p.head(),actor,actor,actor,actor));
+            """,r->r.getBoolean(1),actor,p.head(),actor,actor,actor,actor));
         if(bad)throw new ClearingException("report_ledger_mismatch");
     }
     private static OffsetDateTime boundary(Connection c,String actor,long sequence,Position p)throws SQLException{

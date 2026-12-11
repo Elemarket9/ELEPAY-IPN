@@ -111,6 +111,9 @@ Example: `IPN_GATEWAY_WORKERS=8 IPN_GATEWAY_REQUESTS_PER_SECOND=500 java -jar ip
 | `IPN_CLIENT_MAX_REPLY_BYTES` | 1048576 | 4096–16777216 | Maximum HTTP reply size in bytes read by ParticipantClient. |
 | `IPN_CLIENT_MAX_TIMEOUT_SECONDS` | 30 | 1–300 | Maximum HTTP request timeout in seconds for ParticipantClient. |
 | `IPN_EVIDENCE_MAX_PAYLOAD_BYTES` | 262144 | 4096–16777216 | Maximum payload size in bytes for signed evidence publications. |
+| `IPN_VERIFIED_INBOX_KEY_CACHE_SIZE` | 4096 | 0–65536 | Maximum decoded public keys cached in memory by VerifiedInbox (0 disables caching). |
+| `IPN_DB_HOST_RECHECK_SECONDS` | 2 | 1–60 | Seconds pgJDBC caches a PostgreSQL host's primary/standby status before re-checking during multi-host failover. |
+| `IPN_NOTIFY_RECONNECT_MAX_MS` | 30000 | 1000–300000 | Maximum exponential backoff in milliseconds before a notification listener reconnects after repeated database failures. |
 | `IPN_SETTLEMENT_CURRENCY` | `GHS` | ISO 4217 alpha-3 (`^[A-Z]{3}$`) | Domestic settlement currency code. |
 | `IPN_CURRENCY_NUMERIC_CODE` | `936` | ISO 4217 numeric-3 (`^[0-9]{3}$`) | Domestic settlement currency numeric code for ISO 8583 DE 49. |
 | `IPN_SETTLEMENT_TIMEZONE` | `Africa/Accra` | Valid IANA ZoneId | IANA timezone used for settlement business-day and ISO timestamp formatting. |
@@ -132,6 +135,7 @@ Database connection details stay in the existing per-role variables (`IPN_DB_URL
 | `payee_response_deadline_seconds` | 3 | 1–60 | Time the receiving bank has to answer before a transfer moves to PENDING_INQUIRY. Funds stay reserved either way. |
 | `debit_mandate_window_seconds` | 120 | 10–900 | How long a bank's signed debit instruction stays usable after admission. Older instructions fail as `instruction_expired`. |
 | `dispatch_lease_seconds` | 15 | 1–300 | How long a worker holds a queued message before another worker may retry it (clearing, customer review, CoP). |
+| `dispatch_claim_max_batch` | 64 | 1–256 | Maximum pending payment messages claimed in a single batched native dispatch call (V103). |
 | `authority_batch_size` | 64 | 1–1000 | How many unverified messages the independent authority takes per poll. |
 | `authority_claim_lease_seconds` | 15 | 1–600 | How long an independent authority process holds the messages it took from the queue (V063). A crashed process's messages are taken again after this; a failed verification releases them at once. |
 | `name_enquiry_ttl_seconds` | 300 | 30–3600 | How long a name enquiry stays answerable by the receiving institution (V040). |

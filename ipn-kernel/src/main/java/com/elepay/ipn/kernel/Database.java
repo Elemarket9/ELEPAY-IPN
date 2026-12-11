@@ -32,6 +32,18 @@ public final class Database {
         config.setMaxLifetime(lifetime);
         if (keepalive > 0) config.setKeepaliveTime(keepalive);
         config.setRegisterMbeans(false);
+        // Immediately evict pooled connections pointing at a demoted primary or severed backend on failover.
+        config.setExceptionOverride(new com.zaxxer.hikari.SQLExceptionOverride() {
+            @java.lang.Override
+            public Override adjudicate(java.sql.SQLException sqlException) {
+                String state = sqlException.getSQLState();
+                if ("25006".equals(state) || "57P01".equals(state) || "57P02".equals(state) || "57P03".equals(state)
+                        || (state != null && state.startsWith("08"))) {
+                    return Override.MUST_EVICT;
+                }
+                return Override.CONTINUE_EVICT;
+            }
+        });
         // A reconnect must not quietly select a database with the wrong trust domain.
         String network=SigningDomain.current().networkId();
         config.setConnectionInitSql("SELECT public.ipn_assert_connection_network("+(network==null?"NULL":"\'"+network+"\'")+")");
@@ -62,6 +74,7 @@ public final class Database {
         if(RuntimeMode.isProduction())requireProductionUrl(prefix,url);
         db.setURL(url);
         if(RuntimeMode.isProduction())db.setTargetServerType("primary"); // never prefer a standby or arbitrary host
+        if(!url.contains("hostRecheckSeconds="))db.setHostRecheckSeconds(Settings.getInt(Settings.Key.DB_HOST_RECHECK_SECONDS));
         db.setUser(required(prefix+"_USER"));
         var password = System.getenv(prefix+"_PASSWORD");
         var file = System.getenv(prefix+"_PASSWORD_FILE");
@@ -89,9 +102,13 @@ public final class Database {
         String message=prefix+" requires an explicit PostgreSQL URL, unique approved properties and sslmode=verify-full";
         if(url==null||!url.startsWith("jdbc:postgresql://"))throw new IllegalStateException(message);
         int q=url.indexOf('?'),slash=url.indexOf('/',"jdbc:postgresql://".length());
-        if(q<0||slash<0||slash>=q||slash=="jdbc:postgresql://".length()||
-            url.substring("jdbc:postgresql://".length(),slash).contains("@"))throw new IllegalStateException(message);
-        var allowed=java.util.Set.of("sslmode","sslrootcert","sslcert","sslkey","targetServerType","ApplicationName");
+        if(q<0||slash<0||slash>=q||slash=="jdbc:postgresql://".length())throw new IllegalStateException(message);
+        String authority=url.substring("jdbc:postgresql://".length(),slash);
+        if(authority.contains("@"))throw new IllegalStateException(message);
+        for(String hostPort:authority.split(",",-1)){
+            if(hostPort.isBlank())throw new IllegalStateException(message);
+        }
+        var allowed=java.util.Set.of("sslmode","sslrootcert","sslcert","sslkey","targetServerType","hostRecheckSeconds","ApplicationName");
         var properties=new java.util.HashMap<String,String>();
         for(String option:url.substring(q+1).split("&",-1)){
             int equal=option.indexOf('=');
@@ -107,6 +124,13 @@ public final class Database {
         if(!"verify-full".equals(properties.get("sslmode")))throw new IllegalStateException(message);
         if(!"primary".equals(properties.getOrDefault("targetServerType","primary")))
             throw new IllegalStateException(prefix+" requires targetServerType=primary in production");
+        if(properties.containsKey("hostRecheckSeconds")){
+            long recheck;
+            try{recheck=Long.parseLong(properties.get("hostRecheckSeconds"));}
+            catch(NumberFormatException invalid){throw new IllegalStateException(message);}
+            if(recheck<Settings.Key.DB_HOST_RECHECK_SECONDS.min()||recheck>Settings.Key.DB_HOST_RECHECK_SECONDS.max())
+                throw new IllegalStateException(message);
+        }
     }
 
     /** Database traffic that leaves the host must be encrypted and the server authenticated: any non-loopback

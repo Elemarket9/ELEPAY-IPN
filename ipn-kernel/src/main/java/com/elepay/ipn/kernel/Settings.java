@@ -128,7 +128,10 @@ public final class Settings {
         STATISTICS_MAX_PERIOD_DAYS(366, 1, 3660, "Maximum date range in days accepted for published statistics queries."),
         CLIENT_MAX_REPLY_BYTES(1048576, 4096, 16777216, "Maximum HTTP reply size in bytes read by ParticipantClient."),
         CLIENT_MAX_TIMEOUT_SECONDS(30, 1, 300, "Maximum HTTP request timeout in seconds for ParticipantClient."),
-        EVIDENCE_MAX_PAYLOAD_BYTES(262144, 4096, 16777216, "Maximum payload size in bytes for signed evidence publications.");
+        EVIDENCE_MAX_PAYLOAD_BYTES(262144, 4096, 16777216, "Maximum payload size in bytes for signed evidence publications."),
+        VERIFIED_INBOX_KEY_CACHE_SIZE(4096, 0, 65536, "Maximum decoded public keys cached in memory by VerifiedInbox (0 disables caching)."),
+        DB_HOST_RECHECK_SECONDS(2, 1, 60, "Seconds pgJDBC caches a PostgreSQL host's primary/standby status before re-checking during multi-host failover."),
+        NOTIFY_RECONNECT_MAX_MS(30000, 1000, 300000, "Maximum exponential backoff in milliseconds before a notification listener reconnects after repeated database failures.");
 
         private final long defaultValue, min, max;
         private final String description;

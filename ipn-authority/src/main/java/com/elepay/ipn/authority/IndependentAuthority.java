@@ -210,7 +210,16 @@ public final class IndependentAuthority {
         try(var wakeups=new com.elepay.ipn.kernel.DatabaseWakeups("authority",Database.dataSource("IPN_AUTHORITY_DB"),c->{
                 try(var p=c.prepareStatement("SELECT authority_notify_channel()");var r=p.executeQuery()){r.next();return r.getString(1);}});
             var pool=java.util.concurrent.Executors.newFixedThreadPool(threads,Thread.ofPlatform().name("ipn-authority-verify-",0).factory())){
+        var inFlight=new java.util.concurrent.atomic.AtomicInteger();
+        var slot=new Object();
         while(!Thread.currentThread().isInterrupted()){
+            synchronized(slot){
+                while(inFlight.get()>=threads&&!Thread.currentThread().isInterrupted()){
+                    try{slot.wait();}
+                    catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
+                }
+            }
+            if(Thread.currentThread().isInterrupted())break;
             long seen=wakeups.generation();
             var pending=new java.util.ArrayList<Map.Entry<String,UUID>>();
             try(var c=db.getConnection();var p=c.prepareStatement("SELECT * FROM authority_pending()")){
@@ -222,28 +231,25 @@ public final class IndependentAuthority {
                 catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
                 continue;
             }
-            var progressed=new java.util.concurrent.atomic.AtomicBoolean();var failed=new java.util.concurrent.atomic.AtomicBoolean();
-            var jobs=new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            if(pending.isEmpty()){
+                try{wakeups.awaitAfter(seen,Settings.get(Settings.Key.AUTHORITY_POLL_MS));}
+                catch(InterruptedException e){Thread.currentThread().interrupt();break;}
+                continue;
+            }
             for(var next:pending){
                 long submitted=System.nanoTime();
-                jobs.add(pool.submit(()->{
-                long started=System.nanoTime();executorWait.record(started-submitted);
-                try{service.verify(next.getKey(),next.getValue());progressed.set(true);
-                    com.elepay.ipn.kernel.AuditLog.event("authority.verify",next.getKey(),next.getValue(),null,"VERIFIED",started,null);}
-                catch(SQLException e){failed.set(true);System.err.println("Authority deferred: "+e.getSQLState());}
-                catch(RuntimeException e){failed.set(true);System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
-            }));}
-            boolean interrupted=false;
-            for(var job:jobs){
-                try{job.get();}
-                catch(java.util.concurrent.ExecutionException e){failed.set(true);}
-                catch(InterruptedException e){Thread.currentThread().interrupt();interrupted=true;break;}
+                inFlight.incrementAndGet();
+                pool.submit(()->{
+                    long started=System.nanoTime();executorWait.record(started-submitted);
+                    try{service.verify(next.getKey(),next.getValue());
+                        com.elepay.ipn.kernel.AuditLog.event("authority.verify",next.getKey(),next.getValue(),null,"VERIFIED",started,null);}
+                    catch(SQLException e){System.err.println("Authority deferred: "+e.getSQLState());}
+                    catch(RuntimeException e){System.err.println("Authority deferred: "+e.getClass().getSimpleName());} // one message must not stop verification for every bank
+                    finally{
+                        if(inFlight.decrementAndGet()<threads){synchronized(slot){slot.notifyAll();}}
+                    }
+                });
             }
-            if(interrupted)break;
-            // A full batch may have more behind it: go again at once. Otherwise wait for a wake-up or the fallback poll.
-            if(progressed.get()&&!failed.get())continue;
-            try{wakeups.awaitAfter(seen,Settings.get(Settings.Key.AUTHORITY_POLL_MS));}
-            catch(InterruptedException e){Thread.currentThread().interrupt();break;}
         }
         }
         }

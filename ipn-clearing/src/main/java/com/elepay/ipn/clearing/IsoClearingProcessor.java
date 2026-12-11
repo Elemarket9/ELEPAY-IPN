@@ -72,7 +72,7 @@ public final class IsoClearingProcessor {
                     SecurityEvents.record(c,actor,requestId,"MESSAGE_REJECTED");
                     answer=new Result(null,null,e.code());insertResult(c,actor,requestId,answer);c.commit();audit(actor,requestId,answer,started,inbox.operation());return answer;
                 }
-                answer=handle(c,actor,requestId,inbox.operation(),message,inbox.body());
+                answer=handle(c,actor,requestId,inbox.operation(),message,inbox.body(),accepted);
                 if("iso_message_id_conflict".equals(answer.error()))SecurityEvents.record(c,actor,requestId,"IDENTITY_CONFLICT");
                 insertResult(c,actor,requestId,answer);
                 c.commit();audit(actor,requestId,answer,started,inbox.operation());return answer;
@@ -89,6 +89,10 @@ public final class IsoClearingProcessor {
 
     /** Receipt-bound processing inside the caller's transaction. Shared by the native ISO 20022 inbox processing path. */
     Result handle(Connection c,String actor,UUID sourceRequest,String operation,IsoProfile.Message message,byte[] body)throws SQLException{
+        return handle(c,actor,sourceRequest,operation,message,body,null);
+    }
+
+    Result handle(Connection c,String actor,UUID sourceRequest,String operation,IsoProfile.Message message,byte[] body,VerifiedInbox.Entry accepted)throws SQLException{
         Result answer;
         String hash=IsoProfile.digest(body);
         lock(c,"message:"+actor+":"+message.messageId());
@@ -105,7 +109,7 @@ public final class IsoClearingProcessor {
             }
             var savepoint=c.setSavepoint();
             try{
-                answer=apply(c,actor,sourceRequest,message,hash);
+                answer=apply(c,actor,sourceRequest,message,hash,accepted);
             }catch(ClearingException e){
                 c.rollback(savepoint);
                 answer=new Result(null,null,e.code());
@@ -117,13 +121,13 @@ public final class IsoClearingProcessor {
         return answer;
     }
 
-    private Result apply(Connection c,String actor,UUID sourceRequest,IsoProfile.Message message,String hash)throws SQLException{
+    private Result apply(Connection c,String actor,UUID sourceRequest,IsoProfile.Message message,String hash,VerifiedInbox.Entry accepted)throws SQLException{
         JdbcClearingStore ledger=new JdbcClearingStore(source).boundTo(c);
         Result r;
         if((r=RequestToPayFlow.apply(c,actor,sourceRequest,message,hash,ledger))!=null)return r;
-        if((r=CreditFlow.apply(c,actor,sourceRequest,message,hash,ledger))!=null)return r;
+        if((r=CreditFlow.apply(c,actor,sourceRequest,message,hash,ledger,accepted))!=null)return r;
         if((r=RecallFlow.apply(c,actor,sourceRequest,message,hash,ledger))!=null)return r;
-        if((r=ReturnFlow.apply(c,actor,sourceRequest,message,hash,ledger))!=null)return r;
+        if((r=ReturnFlow.apply(c,actor,sourceRequest,message,hash,ledger,accepted))!=null)return r;
         return StatusFlow.apply(c,actor,message,ledger);
     }
 }
