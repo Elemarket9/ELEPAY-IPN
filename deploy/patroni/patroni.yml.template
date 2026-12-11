@@ -29,10 +29,10 @@ bootstrap:
     ttl: ${PATRONI_TTL}
     loop_wait: ${PATRONI_LOOP_WAIT}
     retry_timeout: ${PATRONI_RETRY_TIMEOUT}
-    maximum_lag_on_failover: ${PATRONI_MAX_LAG_ON_FAILOVER}
+    maximum_lag_on_failover: 0
     maximum_lag_on_syncnode: ${PATRONI_MAX_LAG_ON_SYNCNODE}
     # Financial safety invariants:
-    # - synchronous_mode_strict guarantees RPO = 0 (refuse commits if no sync standby is attached).
+    # - synchronous_mode_strict + maximum_lag_on_failover: 0 + synchronous_commit: "on" guarantee RPO = 0.
     # - failsafe_mode MUST remain false so a partitioned primary never stays writable without etcd quorum.
     synchronous_mode: true
     synchronous_mode_strict: true
@@ -46,7 +46,7 @@ bootstrap:
         wal_log_hints: "on"
         fsync: "on"
         full_page_writes: "on"
-        synchronous_commit: ${PG_SYNCHRONOUS_COMMIT}
+        synchronous_commit: "on"
         hot_standby: "on"
         max_connections: ${PG_MAX_CONNECTIONS}
         max_wal_senders: ${PG_MAX_WAL_SENDERS}
@@ -70,7 +70,9 @@ bootstrap:
     - data-checksums
     - locale: C
   pg_hba:
+    - local all ${PG_SUPERUSER} peer
     - hostssl replication ${PG_REPLICATION_USER} ${PG_CLUSTER_CIDR} scram-sha-256 clientcert=verify-full
+    - hostssl postgres ${PG_REWIND_USER} ${PG_CLUSTER_CIDR} scram-sha-256 clientcert=verify-full
     - hostssl all all ${APP_CLUSTER_CIDR} scram-sha-256 clientcert=verify-ca
     - hostssl all all ${OPS_ADMIN_CIDR} scram-sha-256 clientcert=verify-full
     - host all all 0.0.0.0/0 reject
@@ -86,12 +88,24 @@ postgresql:
     replication:
       username: ${PG_REPLICATION_USER}
       password: ${PG_REPLICATION_PASSWORD}
+      sslmode: verify-full
+      sslrootcert: ${PG_TLS_CA_FILE}
+      sslcert: ${PG_REPLICATION_TLS_CERT_FILE}
+      sslkey: ${PG_REPLICATION_TLS_KEY_FILE}
     superuser:
       username: ${PG_SUPERUSER}
       password: ${PG_SUPERUSER_PASSWORD}
+      sslmode: verify-full
+      sslrootcert: ${PG_TLS_CA_FILE}
+      sslcert: ${PG_SUPERUSER_TLS_CERT_FILE}
+      sslkey: ${PG_SUPERUSER_TLS_KEY_FILE}
     rewind:
       username: ${PG_REWIND_USER}
       password: ${PG_REWIND_PASSWORD}
+      sslmode: verify-full
+      sslrootcert: ${PG_TLS_CA_FILE}
+      sslcert: ${PG_REWIND_TLS_CERT_FILE}
+      sslkey: ${PG_REWIND_TLS_KEY_FILE}
   create_replica_methods:
     - pgbackrest
     - basebackup

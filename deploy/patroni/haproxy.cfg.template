@@ -5,6 +5,7 @@
 global
     maxconn ${HAPROXY_MAXCONN}
     log stdout format raw local0 info
+    ssl-server-verify required
 
 defaults
     mode tcp
@@ -22,5 +23,5 @@ backend pg_primary_out
     option httpchk GET /primary
     http-check expect status 200
     default-server inter ${HAPROXY_CHECK_INTER} fall ${HAPROXY_CHECK_FALL} rise ${HAPROXY_CHECK_RISE} on-marked-down shutdown-sessions
-    server pg-dc1 ${PG_DC1_HOST}:${PG_PORT} check check-ssl ca-file ${PATRONI_TLS_CA_FILE} crt ${HAPROXY_PATRONI_CLIENT_PEM} port ${PATRONI_REST_PORT}
-    server pg-dc2 ${PG_DC2_HOST}:${PG_PORT} check check-ssl ca-file ${PATRONI_TLS_CA_FILE} crt ${HAPROXY_PATRONI_CLIENT_PEM} port ${PATRONI_REST_PORT}
+    server pg-dc1 ${PG_DC1_HOST}:${PG_PORT} check check-ssl verify required ca-file ${PATRONI_TLS_CA_FILE} crt ${HAPROXY_PATRONI_CLIENT_PEM} port ${PATRONI_REST_PORT}
+    server pg-dc2 ${PG_DC2_HOST}:${PG_PORT} check check-ssl verify required ca-file ${PATRONI_TLS_CA_FILE} crt ${HAPROXY_PATRONI_CLIENT_PEM} port ${PATRONI_REST_PORT}

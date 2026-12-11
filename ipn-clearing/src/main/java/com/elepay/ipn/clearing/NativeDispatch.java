@@ -41,6 +41,7 @@ public final class NativeDispatch {
         }
         if(claimed.isEmpty())return 0;
         int handled=0;
+        Exception deferred=null;
         for(UUID request:claimed){
             long started=System.nanoTime();
             try{
@@ -58,9 +59,13 @@ public final class NativeDispatch {
                 catch(SQLException secondary){failure.addSuppressed(secondary);throw failure;}
                 if(com.elepay.ipn.kernel.RuntimeMode.isProduction()){
                     if(isExhausted)System.err.println("Production dispatch requires operator investigation: "+actor+" request "+request);
-                    throw failure;
+                    if(deferred==null)deferred=failure; else deferred.addSuppressed(failure);
+                    continue;
                 }
-                if(!isExhausted)throw failure;
+                if(!isExhausted){
+                    if(deferred==null)deferred=failure; else deferred.addSuppressed(failure);
+                    continue;
+                }
                 try(var c=source.getConnection();var p=c.prepareStatement(
                         "INSERT INTO iso_processing_results(participant,request_id,uetr,status,error_code) VALUES(?,?,NULL,NULL,'processing_failed') ON CONFLICT DO NOTHING")){
                     p.setQueryTimeout(com.elepay.ipn.kernel.Settings.queryTimeoutSeconds());p.setString(1,actor);p.setObject(2,request);p.executeUpdate();
@@ -71,6 +76,12 @@ public final class NativeDispatch {
                     +(failure instanceof SQLException s?s.getSQLState():failure.getClass().getSimpleName()));
                 handled++;
             }
+        }
+        if(deferred!=null){
+            if(deferred instanceof SQLException s)throw s;
+            if(deferred instanceof IOException io)throw io;
+            if(deferred instanceof ParserConfigurationException pc)throw pc;
+            throw (RuntimeException)deferred;
         }
         return handled;
     }

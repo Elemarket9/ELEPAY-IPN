@@ -998,7 +998,7 @@ public final class IsoChecks {
         var other=reports.report(e,0);
         check(other.closing().toPlainString().equals("109.25")&&other.entries()==3,"counterparty own report");
         check(reports.report("BANK-F",0).entries()==0&&!new String(reports.report("BANK-F",0).xml(),StandardCharsets.UTF_8).contains(outbound.toString().replace("-","")),"foreign posting excluded");
-        try{reports.statement(d,0,999999);throw new AssertionError("future cursor");}catch(ClearingException x){check("invalid_report_range".equals(x.code()),x.code());}
+        try{reports.statement(d,0,seqAfterThirdSettle+999999);throw new AssertionError("future cursor");}catch(ClearingException x){check("invalid_report_range".equals(x.code()),x.code());}
         try{reports.report("BANK-UNKNOWN",0);throw new AssertionError("unknown account");}catch(ClearingException x){check("report_account_not_found".equals(x.code()),x.code());}
         execute("UPDATE positions SET available=available+1 WHERE participant='BANK-D'");
         try{reports.report(d,0);throw new AssertionError("drift report");}catch(ClearingException x){check("report_ledger_mismatch".equals(x.code()),x.code());}

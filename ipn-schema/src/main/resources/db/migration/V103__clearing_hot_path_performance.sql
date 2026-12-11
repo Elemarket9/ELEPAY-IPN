@@ -1,18 +1,15 @@
--- V103: Clearing hot-path performance — lock-free participant event sequencing with
--- xid8 snapshot visibility, plus batched native dispatch claiming.
+-- V103: Clearing hot-path performance — lock-free, xid8-ordered participant event sequencing
+-- with snapshot visibility, plus batched native dispatch claiming.
 --
 -- Before: record_participant_transfer_event() took an exclusive row lock on
 -- participant_event_cursor(recipient) at COMMIT for both sender and receiver, creating
 -- a per-bank commit bottleneck and cascading lock convoys onto journal_heads.
--- Now: events allocate strictly increasing sequences from a lock-free PostgreSQL sequence
--- and record pg_current_xact_id() in emitted_xid. Readers filter
--- emitted_xid < pg_snapshot_xmin(pg_current_snapshot()), guaranteeing that no later
--- transaction's event ever becomes visible ahead of an in-flight earlier transaction.
-
-CREATE SEQUENCE public.participant_event_seq CACHE 64;
-SELECT setval('public.participant_event_seq',
-  GREATEST(1, COALESCE((SELECT max(sequence) FROM public.participant_event), 0) + 1), false);
-REVOKE ALL ON SEQUENCE public.participant_event_seq FROM PUBLIC;
+-- Now: events derive their sequence directly from (pg_current_xact_id()::text::bigint * 10000 + tx_ord)
+-- where tx_ord is a transaction-local ordinal (1..9999) and record pg_current_xact_id() in emitted_xid.
+-- Readers filter emitted_xid < pg_snapshot_xmin(pg_current_snapshot()). Because every uncommitted or
+-- future transaction has xid >= xmin, every future event has sequence >= xmin * 10000 > any visible
+-- event's sequence — mathematically preventing sequence/xid inversion and permanent event loss with
+-- zero lock contention.
 
 ALTER TABLE public.participant_event
   ADD COLUMN emitted_xid xid8 NOT NULL DEFAULT pg_current_xact_id();
@@ -24,6 +21,8 @@ DECLARE
   event_kind text;
   event_sequence bigint;
   tx_xid xid8;
+  tx_xid_num bigint;
+  tx_ord integer;
 BEGIN
   IF TG_OP='UPDATE' AND OLD.state=NEW.state THEN RETURN NEW; END IF;
   event_kind := CASE NEW.state
@@ -32,9 +31,15 @@ BEGIN
     WHEN 'SETTLED_FINAL' THEN 'TRANSFER_SETTLED'
     WHEN 'REJECTED' THEN 'TRANSFER_REJECTED' END;
   tx_xid := pg_current_xact_id();
+  tx_xid_num := tx_xid::text::bigint;
 
   FOR party IN SELECT identity FROM unnest(ARRAY[NEW.sender,NEW.receiver]) AS p(identity) ORDER BY identity LOOP
-    event_sequence := nextval('public.participant_event_seq');
+    tx_ord := coalesce(nullif(current_setting('ipn.tx_ev_ord', true), ''), '0')::integer + 1;
+    IF tx_ord >= 10000 THEN
+      RAISE EXCEPTION 'per-transaction event ordinal limit exceeded' USING ERRCODE='54000';
+    END IF;
+    PERFORM set_config('ipn.tx_ev_ord', tx_ord::text, true);
+    event_sequence := tx_xid_num * 10000 + tx_ord;
     INSERT INTO public.participant_event(recipient,sequence,transfer,kind,sender,receiver,amount,emitted_xid)
     VALUES (party,event_sequence,NEW.id,event_kind,NEW.sender,NEW.receiver,NEW.amount,tx_xid);
   END LOOP;

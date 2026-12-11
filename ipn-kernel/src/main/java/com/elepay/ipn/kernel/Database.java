@@ -74,7 +74,7 @@ public final class Database {
         if(RuntimeMode.isProduction())requireProductionUrl(prefix,url);
         db.setURL(url);
         if(RuntimeMode.isProduction())db.setTargetServerType("primary"); // never prefer a standby or arbitrary host
-        db.setHostRecheckSeconds(Settings.getInt(Settings.Key.DB_HOST_RECHECK_SECONDS));
+        if(!url.contains("hostRecheckSeconds="))db.setHostRecheckSeconds(Settings.getInt(Settings.Key.DB_HOST_RECHECK_SECONDS));
         db.setUser(required(prefix+"_USER"));
         var password = System.getenv(prefix+"_PASSWORD");
         var file = System.getenv(prefix+"_PASSWORD_FILE");
